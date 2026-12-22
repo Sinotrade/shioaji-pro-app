@@ -28,6 +28,7 @@ vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live' }));
 vi.mock('../lib/shioaji', () => ({ fetchHealth: (...args: unknown[]) => mocks.health(...args), fetchInfo: mocks.info, fetchAccounts: async () => [], fetchCaExpire: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
 import { EMPTY_DESKTOP_SETTINGS, type DesktopSettings } from '../lib/desktop-credentials';
+import { startLoginWait } from '../lib/login-wait';
 import { ServerManager } from './server-manager';
 import { ServerSettingsDialog } from './server-settings-dialog';
 import { ServerEnvNotice } from './server-env-notice';
@@ -79,6 +80,24 @@ describe('credential profiles in server settings', () => {
         expect(rowText(rows[0]!)).toContain('運行中');
         expect(rowText(rows[1]!)).toContain('即時');
         expect(rowText(rows[1]!)).toContain('LIVE');
+    });
+    it('券商要求等一分鐘：寫明原因，啟動鈕鎖住並倒數，時間到才能再按', async () => {
+        vi.useFakeTimers();
+        try {
+            mocks.status.mockResolvedValue({ running: false });
+            const output = 'Authentication failed: 503 操作異常，請1分鐘後再重新登入';
+            mocks.start.mockImplementationOnce(async () => { startLoginWait(); return { ok: false, output, port: 12345, attached: false, error: { kind: 'login_limited', lastLines: [] } }; });
+            await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); await vi.advanceTimersByTimeAsync(0); });
+            await click('啟動');
+            expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '請稍候再登入', body: expect.stringContaining('請等 60 秒再啟動') }));
+            expect(button('啟動（60 秒後）').props.disabled).toBe(true);
+            await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+            expect(button('啟動（40 秒後）').props.disabled).toBe(true);
+            await act(async () => { await vi.advanceTimersByTimeAsync(41_000); });
+            expect(text()).not.toContain('秒後');
+            expect(button('啟動').props.disabled).toBe(false);
+            expect(mocks.start).toHaveBeenCalledTimes(1);
+        } finally { vi.useRealTimers(); }
     });
     it('伺服器狀態未確認但串流有資料：黃點、伺服器那一列是「連線中」，不是紅的「未運行」', async () => {
         mocks.status.mockResolvedValue({ running: false });

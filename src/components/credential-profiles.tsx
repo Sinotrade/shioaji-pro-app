@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Circle, CircleCheck, FileKey, FileUp, FolderOpen, KeyRound, Loader2, Pencil, Play, Plus, RotateCw, ShieldAlert, ShieldCheck, ShieldOff, Signpost, Trash2, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { loginWaitLabel, useLoginWait } from '../lib/login-wait';
 import { importEnvCandidate, loadDesktopSettings, pickCaFile, pickEnvFile, type CredentialDraft, type CredentialProfile, type DesktopSettings, type EnvImportResult, type EnvSelection } from '../lib/tauri';
 import * as s from './server-settings-dialog.css';
 
@@ -58,6 +59,7 @@ export function CredentialProfiles({ settings, busy, running, applyOnSwitch = fa
     onEditingChange?: (editing: boolean) => void;
 }) {
     const ids = useId();
+    const loginWait = useLoginWait();
     const migrating = !!settings.migrationError;
     const initialEdit = initialEditId && !settings.migrationError
         ? settings.profiles.find(p => p.id === initialEditId && p.secretState === 'stored') : undefined;
@@ -247,7 +249,7 @@ export function CredentialProfiles({ settings, busy, running, applyOnSwitch = fa
                 <p className={s.startText}>{activeProfile
                     ? <>以<span className={s.inlineBadge}><EnvBadge environment={activeProfile.environment} /></span>「{activeProfile.name}」啟動伺服器{ready ? '' : '；這個帳號需要先修復'}</>
                     : '先選一個帳號，按「切換使用」後再啟動。'}</p>
-                <button ref={reg('start')} className={s.primary} disabled={locked || !ready || !!confirmation} onClick={() => void operation(onStart)}><Play size={15} />啟動</button>
+                <button ref={reg('start')} className={s.primary} disabled={locked || !ready || !!confirmation || loginWait > 0} onClick={() => void operation(onStart)}><Play size={15} />{loginWaitLabel('啟動', loginWait)}</button>
             </div>;
         })()}
         {onOpenGuide && <div className={s.guideBar}>

@@ -31,6 +31,7 @@ import { useRevealText } from '../lib/privacy-text';
 import { EXPECTED_SERVER_VERSION, sameServerVersion } from '../lib/runtime';
 import { diagnoseOutput, errorLines, validateDesktopSettings, validateProfileSettings } from '../lib/server-diagnostics';
 import { describeServerEnvNotice, type ServerSwitchTarget } from '../lib/server-env-notice';
+import { loginWaitLabel, useLoginWait } from '../lib/login-wait';
 import { serverStartErrorCopy } from '../lib/server-start-error';
 import { clearStoredSpawnKeyHash } from '../lib/spawn-keys';
 import { orderTraceDiagnostics } from '../lib/order-trace';
@@ -202,6 +203,7 @@ export function ServerManager({
     // new server, or the user takes over with 啟動／重啟／停止 after a failure
     const [switchTarget, setSwitchTarget] = useState<ServerSwitchTarget | null>(null);
     const restartError = useRef('');
+    const loginWait = useLoginWait();
     // in-flight start/restart/stop/switch run (issue #142) + a 1 s tick so
     // the elapsed seconds move while it lasts
     const timingRun = useSyncExternalStore(
@@ -988,19 +990,19 @@ export function ServerManager({
                         <div className={styles.settingGroup}>
                             <button
                                 className={styles.opt.off}
-                                disabled={busy || switching || !settingsLoaded || !!status?.running}
+                                disabled={busy || switching || !settingsLoaded || !!status?.running || loginWait > 0}
                                 onClick={() => { setSwitchTarget(null); void doStart(); }}
                             >
                                 <Play size={11} style={{ verticalAlign: '-1px' }} />{' '}
-                                啟動
+                                {loginWaitLabel('啟動', loginWait)}
                             </button>
                             <button
                                 className={styles.opt.off}
-                                disabled={busy || switching || !settingsLoaded || !status?.running}
+                                disabled={busy || switching || !settingsLoaded || !status?.running || loginWait > 0}
                                 onClick={() => { setSwitchTarget(null); void doRestart(); }}
                             >
                                 <RotateCcw size={11} style={{ verticalAlign: '-1px' }} />{' '}
-                                重啟
+                                {loginWaitLabel('重啟', loginWait)}
                             </button>
                             <button
                                 className={styles.opt.off}
