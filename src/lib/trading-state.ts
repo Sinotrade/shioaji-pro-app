@@ -846,12 +846,6 @@ function idlessKey(t: Trade): string {
         t.status.order_ts ?? null, t.status.status_code ?? null, t.status.msg ?? null]);
 }
 
-/** Merge one account's HTTP rows and replay reports received meanwhile.
- *  Returns whether the merge was applied; false keeps the previous view
- *  (a replay could not connect, or too many reports raced the read).
- *  `replace` (authoritative update_status) rebuilds the account's rows;
- *  `upsert` (cache-only) only adds/updates rows and never deletes a local
- *  order — a restarted sidecar's cache can simply lack it. */
 /** 結果未確認、使用者已核對並釋放的委託；之後的更新若還是同一個樣子，照樣不算。只在這次執行期間有效。 */
 const releasedOrders = new Set<string>();
 const releaseKey = (account: Account, t: Trade) => `${accountKey(account)}:${t.order.id}:${t.status.order_ts ?? ''}`;
@@ -870,6 +864,12 @@ export function releaseUnconfirmedOrder(trade: AccountedTrade): void {
     publish();
 }
 
+/** Merge one account's HTTP rows and replay reports received meanwhile.
+ *  Returns whether the merge was applied; false keeps the previous view
+ *  (a replay could not connect, or too many reports raced the read).
+ *  `replace` (authoritative update_status) rebuilds the account's rows;
+ *  `upsert` (cache-only) only adds/updates rows and never deletes a local
+ *  order — a restarted sidecar's cache can simply lack it. */
 function mergeOrders(account: Account, trades: Trade[], accounts: Account[], problems: Problem[], mode: 'replace' | 'upsert' = 'replace') {
     const matches = (a: Account | undefined) => a && accountKey(a) === accountKey(account);
     const incoming = trades
