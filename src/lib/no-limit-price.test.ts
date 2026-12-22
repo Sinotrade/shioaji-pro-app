@@ -1,0 +1,98 @@
+// Stocks without daily limits (foreign ETFs): the one price every
+// market-style order goes at. No order is sent here.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ContractBase } from './types/contract';
+
+const m = vi.hoisted(() => ({ snapshots: vi.fn(), quote: undefined as unknown }));
+vi.mock('./shioaji', () => ({ fetchSnapshots: m.snapshots }));
+vi.mock('./stream', () => ({ getQuote: () => m.quote }));
+
+import { hasNoDailyLimits, noLimitOrderProblem } from './no-limit';
+import { marketableTick, noLimitOrderType, noLimitPrice, noQuoteText, readNoLimitPrice, SNAPSHOT_WAIT_MS } from './no-limit-price';
+
+const ETF = { code: '00646', security_type: 'STK', exchange: 'TSE', limit_up: 99999.95, limit_down: 0.01, reference: 60 } as unknown as ContractBase & { reference: number };
+const at = (hms: string) => vi.setSystemTime(new Date(`2026-10-08T${hms}+08:00`));
+const snap = (over: Record<string, unknown> = {}) => [{ code: '00646', datetime: '2026-10-08 10:00:00', buy_price: 60.1, sell_price: 60.2, close: 60.15, ...over }];
+
+beforeEach(() => { vi.useFakeTimers(); at('10:00:05'); m.quote = undefined; m.snapshots.mockReset().mockResolvedValue(snap()); });
+afterEach(() => { vi.useRealTimers(); });
+
+describe('which stocks', () => {
+    it('placeholder limits of a stock; never a warrant, a future or a stock with limits', () => {
+        expect(hasNoDailyLimits(ETF)).toBe(true);
+        expect(hasNoDailyLimits({ ...ETF, limit_up: 99995 })).toBe(true);
+        expect(hasNoDailyLimits({ ...ETF, code: '6999' })).toBe(true); // a stock in its first days of listing
+        expect(hasNoDailyLimits({ ...ETF, limit_up: 66, limit_down: 54 })).toBe(false);
+        expect(hasNoDailyLimits({ ...ETF, limit_up: 0, limit_down: 0 })).toBe(false);
+        expect(hasNoDailyLimits({ ...ETF, code: '030001', security_type: 'WRT' })).toBe(false);
+        expect(hasNoDailyLimits({ ...ETF, security_type: 'FUT' })).toBe(false);
+        expect(hasNoDailyLimits(undefined)).toBe(false);
+    });
+    it('neither a market order nor a placeholder price goes out', () => {
+        expect(noLimitOrderProblem(ETF, { price_type: 'MKT', price: 0 })).toContain('不收市價單');
+        expect(noLimitOrderProblem(ETF, { price_type: 'LMT', price: 99999.95 })).toContain('不是漲跌停價');
+        expect(noLimitOrderProblem(ETF, { price_type: 'LMT', price: 0.01 })).toContain('不是漲跌停價');
+        expect(noLimitOrderProblem(ETF, { price_type: 'LMT', price: 60 })).toBeNull();
+        expect(noLimitOrderProblem({ ...ETF, limit_up: 66, limit_down: 54 }, { price_type: 'MKT' })).toBeNull();
+    });
+});
+
+describe('the price', () => {
+    it('rounds the way that fills: a buy up, a sell down', () => {
+        expect(marketableTick(ETF, 33.33 * 1.1, 'Buy')).toBe(36.67);
+        expect(marketableTick(ETF, 33.33 * 0.9, 'Sell')).toBe(29.99);
+        expect(marketableTick(ETF, 61.91, 'Buy')).toBe(61.95);
+        expect(marketableTick(ETF, 61.94, 'Sell')).toBe(61.9);
+        expect(marketableTick(ETF, 33.3, 'Buy')).toBe(33.3); // on the grid: unchanged
+    });
+    it('best opposite ±3%, then the last ±10%, then the reference ±10%, else none', () => {
+        const q = { bid: 60, ask: 61, last: 60.5, reference: 59 };
+        expect(noLimitPrice(ETF, 'Sell', q)).toEqual({ price: 58.2, from: 'opposite' });
+        expect(noLimitPrice(ETF, 'Buy', q)).toEqual({ price: 62.85, from: 'opposite' });
+        expect(noLimitPrice(ETF, 'Sell', { ...q, bid: 0 })).toEqual({ price: 54.45, from: 'last' });
+        expect(noLimitPrice(ETF, 'Buy', { ...q, ask: 99999.95, last: 0 })).toEqual({ price: 64.9, from: 'reference' });
+        expect(noLimitPrice(ETF, 'Sell', { bid: 0.01, last: null, reference: 0 })).toBeNull();
+    });
+});
+
+describe('reading it', () => {
+    it('uses a snapshot read for this order', async () => {
+        expect(await readNoLimitPrice(ETF, 'Sell', 55)).toEqual({ price: 58.25, from: 'opposite' });
+        expect(m.snapshots).toHaveBeenCalledOnce();
+    });
+    it.each([
+        ['from another day', { datetime: '2026-10-07 13:30:00' }],
+        ['minutes old', { datetime: '2026-10-08 09:50:00' }],
+        ['without a time', { datetime: undefined }],
+    ])('a snapshot %s has no opposite price', async (_n, over) => {
+        m.snapshots.mockResolvedValue(snap(over));
+        expect(await readNoLimitPrice(ETF, 'Sell', 60)).toEqual({ price: 54, from: 'last' });
+    });
+    it('quotes of trial matching are not used', async () => {
+        m.quote = { bidask: { simtrade: true } };
+        expect((await readNoLimitPrice(ETF, 'Sell')).from).toBe('last');
+        m.quote = undefined;
+        at('13:26:00');
+        m.snapshots.mockResolvedValue(snap({ datetime: '2026-10-08 13:25:59' }));
+        expect((await readNoLimitPrice(ETF, 'Sell')).from).toBe('last');
+    });
+    it('a snapshot that does not answer holds nothing up', async () => {
+        m.snapshots.mockReturnValue(new Promise(() => undefined));
+        const read = readNoLimitPrice(ETF, 'Sell', 60);
+        await vi.advanceTimersByTimeAsync(SNAPSHOT_WAIT_MS);
+        expect(await read).toEqual({ price: 54, from: 'last' });
+        expect(SNAPSHOT_WAIT_MS).toBeLessThanOrEqual(1000);
+    });
+    it('no price at all: nothing was sent', async () => {
+        m.snapshots.mockRejectedValue(new Error('offline'));
+        await expect(readNoLimitPrice({ ...ETF, reference: 0 }, 'Sell')).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(await readNoLimitPrice(ETF, 'Sell')).toEqual({ price: 54, from: 'reference' });
+    });
+    it('IOC in continuous trading, ROD into the closing auction; asks when nobody quoted', () => {
+        expect(noLimitOrderType()).toBe('IOC');
+        at('13:24:55');
+        expect(noLimitOrderType()).toBe('ROD');
+        expect(noQuoteText({ price: 1, from: 'opposite' })).toBeUndefined();
+        expect(noQuoteText({ price: 1, from: 'last' })).toContain('沒有買賣報價');
+    });
+});

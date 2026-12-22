@@ -25,6 +25,7 @@ const m = vi.hoisted(() => ({
     fresh: null as Record<string, unknown> | null,
     cached: {} as Record<string, unknown>,
     warrants: [] as unknown[],
+    snapshots: [] as unknown[],
 }));
 vi.mock('../stream', () => ({ onOrderEvent: (f: (e: OrderEventReport) => void) => { m.listeners.add(f); return () => m.listeners.delete(f); } }));
 vi.mock('../server-info-store', () => ({ captureServerMode: () => () => m.same }));
@@ -34,6 +35,7 @@ vi.mock('../account-query', () => ({ createAccountQuery: () => ({ read: (_t: str
 vi.mock('../contracts-cache', () => ({ getCachedContract: (code: string) => ({ security_type: code === '2330' ? 'STK' : 'FUT' }), ensureContract: async (code: string) => m.contract ? await m.contract : code === '2330'
     ? { code, security_type: 'STK', ...m.cached } : { code, security_type: 'FUT', target_code: code } }));
 vi.mock('../shioaji', () => ({
+    fetchSnapshots: async () => m.snapshots,
     fetchWarrants: async (u: string, f: { code?: string }) => { m.order.push(`warrants:${u}:${f.code}`); return m.warrants; },
     resolveContract: async (code: string, security_type: string) => { m.order.push(`contract:${code}`); if (!m.fresh) throw new Error('timeout'); return { code, security_type, ...m.fresh, ...(m.cached.security_type ? m.cached : {}) }; },
     fetchTrades: (t: string, a: Account, o: unknown) => { m.tradesOpts = o; m.order.push(`trades:${a.account_id}`); return m.trades(a); },
@@ -59,7 +61,7 @@ beforeEach(() => {
     m.fresh = { limit_up: 1100, limit_down: 900, reference: 1000 };
     // the App's copy: from yesterday
     m.cached = { limit_up: 990, limit_down: 810, reference: 900, update_date: '2026-10-07' };
-    m.order = [];
+    m.order = []; m.snapshots = [];
     for (const f of [m.trades, m.positions, m.cancel, m.place]) f.mockReset();
     m.trades.mockResolvedValue([]);
     m.positions.mockResolvedValue([]);
@@ -247,6 +249,15 @@ describe('executeFlatten', () => {
         expect((await sell(AUCTION, 1000, { last_price: 0 })).prices).toEqual([]);
     });
 
+    it('an ETF without daily limits: 3% through the best opposite price of a snapshot read now', async () => {
+        m.cached = m.fresh = NO_BAND;
+        m.snapshots = [{ code: '2330', datetime: '2026-10-08 10:00:00', buy_price: 970, sell_price: 975, close: 972 }];
+        expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 940, 1]]);
+        m.place.mockClear();
+        m.snapshots = [{ code: '2330', datetime: '2026-10-07 13:30:00', buy_price: 970, sell_price: 975, close: 972 }];
+        expect((await sell('2026-10-08T02:00:00Z', 1000)).prices).toEqual([['Sell', 882, 1]]); // yesterday's quote
+    });
+
     it('an ETF without daily limits takes no market order at any time: a limit IOC in continuous trading, ROD into the auction', async () => {
         m.cached = m.fresh = NO_BAND;
         const type = () => (m.place.mock.calls[0]![4] as { orderType?: string }).orderType;
@@ -387,6 +398,7 @@ describe('read-back after sending (2330 QA 10/12)', () => {
         expect(closeHowText('futures', 1)).toBe('範圍市價');
         expect(closeHowText('stock', 8006, true)).toBe('限價（漲跌停價），13:30 收盤撮合');
         expect(closeHowText('futures', 1, true)).toBe('範圍市價');
+        expect(closeHowText('stock', 8006, false, true)).toMatch(/^限價.*不收市價/);
     });
 });
 
@@ -399,6 +411,14 @@ describe('loadFlattenPreview (QA 10/12: preview showed 2 lots when 1 was held)',
         expect(planFlatten(d.positions, { type: 'all' }).orders).toMatchObject([{ code: 'TXFJ6', quantity: 1 }]);
         expect(d.trades).toHaveLength(1);
         expect(d.failed).toEqual([]);
+    });
+
+    it('a stock without daily limits: the limit each close would go at', async () => {
+        m.cached = { limit_up: 99999.95, limit_down: 0.01, reference: 1000 };
+        m.positions.mockImplementation(async (a: Account) => a === S ? [{ id: 1, code: '2330', direction: 'Buy', quantity: 1000, last_price: 980 }] : []);
+        expect((await loadFlattenPreview({ type: 'all' })).noLimit).toEqual({ '2330:Sell': { price: 882, from: 'last' } });
+        m.cached = { limit_up: 1100, limit_down: 900 };
+        expect((await loadFlattenPreview({ type: 'all' })).noLimit).toBeUndefined();
     });
 
     it('a failed account is reported, the others still load', async () => {

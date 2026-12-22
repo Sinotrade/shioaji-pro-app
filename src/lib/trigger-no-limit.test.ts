@@ -1,0 +1,141 @@
+// Stops of a stock without daily limits (foreign ETFs): never at market, never
+// at the placeholder limits. All broker I/O is mocked: no order is sent.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Account } from './types/portfolio';
+
+const S1: Account = { account_type: 'S', broker_id: 'fixture-broker-S', account_id: 'fixture-account-S',
+    person_id: '', signed: true, username: '' };
+const F1: Account = { ...S1, account_type: 'F', account_id: 'fixture-account-F' };
+const STK = { code: '00646', security_type: 'STK', exchange: 'TSE', limit_up: 99999.95, limit_down: 0.01, reference: 1000 };
+const SIM = 'http://sim.invalid|simulation';
+const ACCT = { account_type: 'S' as const, broker_id: S1.broker_id, account_id: S1.account_id };
+
+const m = vi.hoisted(() => ({
+    tick: null as ((t: { code: string; close: number; simtrade?: boolean }) => void) | null,
+    oddTick: null as ((t: { code: string; close: number; simtrade?: boolean }) => void) | null,
+    accounts: [] as Account[],
+    positions: [] as unknown[],
+    positionsAt: null as number | null,
+    trades: [] as unknown[],
+    rows: [] as unknown[],
+    ordersAt: null as number | null,
+    ordersReconcile: false,
+    place: vi.fn(),
+    notify: vi.fn(),
+    ensure: vi.fn(),
+    retain: vi.fn(),
+    snapshots: vi.fn(),
+}));
+
+vi.mock('./runtime', () => ({ getApiBase: () => 'http://sim.invalid' }));
+vi.mock('./stream', () => ({
+    getStreamStatus: () => 'live',
+    subscribeStatusStore: () => () => undefined,
+    onOrderEvent: () => () => undefined,
+    onAnyTick: (cb: typeof m.tick) => { m.tick = cb; return () => undefined; },
+    onOddLotTick: (cb: typeof m.tick) => { m.oddTick = cb; return () => undefined; },
+    onAnyBidAsk: (cb: (b: unknown) => void) => { (m as Record<string, unknown>).bidask = cb; return () => undefined; },
+    onStreamEvent: () => () => undefined,
+}));
+vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts,
+    selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null,
+    selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null }) }));
+vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
+vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
+vi.mock('./quote-ownership', () => ({ retainQuote: (...args: unknown[]) => { m.retain(...args); return () => undefined; } }));
+vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: m.positions, trades: m.trades,
+    queries: { positions: { updatedAt: m.positionsAt, needsReconcile: false, error: null },
+        orders: { updatedAt: m.ordersAt, needsReconcile: m.ordersReconcile, error: null } } }) }));
+vi.mock('./shioaji', () => ({ fetchTrades: async () => m.rows, fetchSnapshots: m.snapshots }));
+vi.mock('./protection-env', () => ({
+    currentProtectionEnv: () => SIM,
+    refreshProtectionEnv: async () => undefined,
+    onProtectionEnvChange: () => () => undefined,
+    envBase: (env: string) => env.slice(0, env.lastIndexOf('|')),
+    reportEnvMatches: () => true,
+    watchProtectionEnv: () => undefined,
+}));
+
+let engine: typeof import('./trigger-engine');
+async function flush() { for (let i = 0; i < 6; i++) await Promise.resolve(); await vi.advanceTimersByTimeAsync(0); }
+async function boot() {
+    vi.resetModules();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
+    vi.stubGlobal('location', { search: '' });
+    vi.stubGlobal('navigator', { locks: { request: (_n: string, a: unknown, b?: (lock: object | null) => unknown) => {
+        const cb = (typeof a === 'function' ? a : b) as (lock: object | null) => unknown;
+        if (typeof a === 'function' || !(a as { ifAvailable?: boolean }).ifAvailable) return new Promise(() => undefined);
+        const r = cb({}); return Promise.resolve(r instanceof Promise ? undefined : r); } } });
+    engine = await import('./trigger-engine');
+    engine.startTriggerEngine();
+    await flush();
+    // the first tick after start decides (#144): not past → normal firing
+    m.tick!({ code: '00646', close: 70 });
+    await flush();
+}
+const tick = async (close: number) => { m.tick!({ code: '00646', close }); await flush(); };
+// 盤中零股成交（intraday_odd）：零股觸價單只看這個價格來源
+const oddTick = async (close: number) => { m.oddTick!({ code: '00646', close }); await flush(); };
+const bodies = () => m.notify.mock.calls.map(([n]) => `${(n as { title: string }).title}：${(n as { body: string }).body}`.replace(/[\u2061\u2062\u2063]/g, ''));
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-08T10:00:05+08:00'));
+    m.rows = [];
+    m.snapshots.mockReset().mockResolvedValue([{ code: '00646', datetime: '2026-10-08 10:00:00', buy_price: 60, sell_price: 60.1, close: 60.05 }]);
+    vi.stubGlobal('BroadcastChannel', undefined);
+    m.accounts = [S1, F1]; m.positions = []; m.positionsAt = null; m.trades = []; m.ordersAt = null; m.ordersReconcile = false;
+    for (const f of [m.place, m.notify, m.ensure, m.retain]) f.mockReset();
+    m.ensure.mockResolvedValue(STK);
+    let n = 0;
+    m.place.mockImplementation(async () => ({ order: { id: `exit-${++n}` }, status: { status: 'PendingSubmit' } }));
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('stops of a stock without daily limits', () => {
+    const stop = (over = {}) => engine.addTrigger({ code: '00646', condition: 'below', price: 61, action: 'Sell', quantity: 3, kind: 'stop', ...over }, STK as never);
+    const call = () => { const [, action, price, qty, opts] = m.place.mock.calls[0]!; return { action, price, qty, orderType: opts.orderType, source: opts.source }; };
+
+    it('whole lots: a limit through the best bid, IOC; the notice says the price', async () => {
+        await boot();
+        await stop();
+        await tick(60.5);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(call()).toEqual({ action: 'Sell', price: 58.2, qty: 3, orderType: 'IOC', source: 'auto' });
+        expect(bodies().join()).toContain('限價 58.2 賣');
+        expect(bodies().join()).not.toContain('市價');
+    });
+    it('零股: the same limit, never 0.01', async () => {
+        await boot();
+        await stop({ quantity: 300, orderLot: 'IntradayOdd' });
+        await oddTick(60.5);
+        expect(call()).toMatchObject({ price: 58.2, qty: 300, orderType: 'ROD' });
+    });
+    it('into the closing auction: ROD', async () => {
+        vi.setSystemTime(new Date('2026-10-08T13:24:55+08:00'));
+        await boot();
+        await stop();
+        await tick(60.5);
+        expect(call()).toMatchObject({ orderType: 'ROD' });
+    });
+    it('no quote in a second: sent at 10% through the trade that fired it', async () => {
+        m.snapshots.mockReturnValue(new Promise(() => undefined));
+        await boot();
+        await stop();
+        await tick(60);
+        expect(m.place).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(call()).toMatchObject({ price: 54, orderType: 'IOC' });
+    });
+    it('what an IOC leaves unfilled is told, and not sent again', async () => {
+        await boot();
+        await stop();
+        await tick(60.5);
+        m.rows = [{ contract: { code: '00646' }, order: { id: 'exit-1', account: ACCT, quantity: 3, action: 'Sell' },
+            status: { status: 'Cancelled', deal_quantity: 1, cancel_quantity: 2, deals: [{ seq: 'd1', price: 60, quantity: 1, ts: 1 }] } }];
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(bodies().join()).toMatch(/出場單沒有全部成交：00646 剩餘 2 張沒有成交/);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+});

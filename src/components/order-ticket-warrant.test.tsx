@@ -92,6 +92,15 @@ it('外國標的權證：價別列下直接寫出不能市價的原因；國內�
     expect(note()).toHaveLength(0);
 });
 
+it('沒有漲跌幅限制的 ETF：市價停用並寫原因；一般股票照常', async () => {
+    const note = () => view.root.findAll(n => n.props['data-testid'] === 'ticket-warrant-market');
+    await mount({ ...stk, code: '00646', limit_up: 99999.95, limit_down: 0.01 } as ContractInfo);
+    expect(btn('MKT')!.props.disabled).toBe(true);
+    expect(text(note()[0]!)).toBe('這檔沒有漲跌幅限制，不能下市價，請用限價');
+    await act(async () => { view.update(createElement(OrderTicket, { contract: stk, onPlaced: vi.fn() })); });
+    expect(btn('MKT')!.props.disabled).toBe(false);
+});
+
 it('括號單：國內標的權證可開（出場市價有漲跌幅）；外國標的停用並寫原因', async () => {
     const toggle = () => view.root.findAll(n => n.type === 'button' && n.props['data-testid'] === 'ticket-bracket-toggle')[0]!;
     await mount(wrt);
