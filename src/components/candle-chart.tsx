@@ -73,7 +73,6 @@ import {
     useDrawingNotices,
     useDrawingsSaveFailed,
 } from '../lib/chart-drawings';
-import { useLastOpen } from '../hooks/use-session-values';
 import { useQuote } from '../hooks/use-stream';
 import { onAnyTick, onUsTickStreamReset, streamConnectionEpoch } from '../lib/stream';
 import { useChartFills } from '../hooks/use-chart-fills';
@@ -127,8 +126,7 @@ import { changeNotAppliedLater, changeResult, changeUnconfirmedNotice } from '..
 import { isSharedOrder, orderRowId } from '../lib/shared-order';
 import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
-import { sessionPrices } from '../lib/session-price';
-import { sidePrice } from '../lib/side-price';
+import { sideOddPrice, sidePrice, type SidePrice } from '../lib/side-price';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import {
@@ -858,9 +856,15 @@ export function CandleChart({
         orderMarket === 'S' && orderSettings.lot === 'IntradayOdd' ? contract.code : null,
         { oddLot: true },
     );
-    const opened = useLastOpen(contract);
-    const oddLastRef = useRef<number | null>(null);
-    oddLastRef.current = sessionPrices(oddChartQuote, undefined, opened).traded; // 試撮、上一個時段的價不算成交
+    const oddQuoteRef = useRef(oddChartQuote);
+    oddQuoteRef.current = oddChartQuote;
+    /** 停損、停利、警示各點過幾次：等現價的期間又點了同一種，只有最後一次算 */
+    const armSeqRef = useRef({ stop: 0, take: 0, alert: 0 });
+    const aliveRef = useRef(true);
+    useEffect(() => {
+        aliveRef.current = true;
+        return () => { aliveRef.current = false; };
+    }, []);
 
     // legend readout — crosshair position when hovering, latest bar otherwise
     const fmtLegendVal = (v: number, precision?: number) =>
@@ -1000,7 +1004,6 @@ export function CandleChart({
             const settings = orderSettingsRef.current;
             const qty = settings.qty;
             const last = lastPriceRef.current;
-            const oddLast = oddLastRef.current;
             const odd = market === 'S' && settings.lot === 'IntradayOdd';
             const view = orderAccountRef.current;
             const account: Account | undefined = view.active;
@@ -1021,12 +1024,13 @@ export function CandleChart({
             // stop / take triggers — direction inferred from click vs last
             // alerts stay on the round-lot price; odd-lot stops/takes decide
             // their side from the odd-lot trade price they will fire on
-            const arm = (ref: number | null) => {
-                if (ref === null) {
+            const arm = (ref: SidePrice) => {
+                if (typeof ref !== 'number') {
                     notify({
                         kind: 'err',
                         title: '無法掛觸價單',
-                        body: m !== 'alert' && odd ? '等待零股行情：尚未收到盤中零股成交價'
+                        body: ref === 'unread' ? '目前讀不到現價，沒有建立；請稍後再點一次'
+                            : m !== 'alert' && odd ? '等待零股行情：尚未收到盤中零股成交價'
                             : `這個時段還沒有成交價，無法判斷這個價位在現價的哪一邊。請等第一筆成交後再點${m === 'alert' ? '' : '，或到條件單面板新增觸價單，自己選方向'}`,
                     });
                     return;
@@ -1078,12 +1082,27 @@ export function CandleChart({
                 }, c, fixed);
             };
             // 指數沒有成交時段的分別，照用最新的值
-            if (m !== 'alert' && odd) arm(oddLast);
-            else if (quoteRef.current?.index && !quoteRef.current.tick) arm(last);
-            else void sidePrice(c, () => quoteRef.current).then(ref => {
-                // 查快照的期間換了商品或帳戶：不建立，並說明
-                if (contractRef.current.code !== c.code || (m !== 'alert' && !(account && isAccountCurrent()))) {
-                    notify({ kind: 'err', title: '觸價單未建立', body: '等待行情時切換了商品或帳戶，沒有建立；請重新點選' });
+            if (quoteRef.current?.index && !quoteRef.current.tick) {
+                arm(last ?? 'unread');
+                return;
+            }
+            // 按下當時的模式、帳戶、商品、設定；可能要等快照，期間任何一項變了就不建立
+            const serverMode = captureServerMode();
+            const pressed = JSON.stringify(settings);
+            const seq = ++armSeqRef.current[m];
+            void (m !== 'alert' && odd ? sideOddPrice(c, () => oddQuoteRef.current, () => quoteRef.current)
+                : sidePrice(c, () => quoteRef.current)).then(ref => {
+                // 較早點的停損／停利不蓋掉後來點的；警示每一個都留
+                if (m !== 'alert' && armSeqRef.current[m] !== seq) return;
+                const now = contractRef.current;
+                const changed = !aliveRef.current ? '圖表已經關閉'
+                    : !serverMode() ? '伺服器或模擬／正式模式已切換'
+                    : now.code !== c.code || now.target_code !== c.target_code ? '商品已切換'
+                    : m === 'alert' ? null
+                    : !account || !isAccountCurrent() ? '帳戶已切換'
+                    : JSON.stringify(orderSettingsRef.current) !== pressed ? '下單設定已更改' : null;
+                if (changed) {
+                    notify({ kind: 'err', title: m === 'alert' ? '警示未建立' : `${m === 'stop' ? '停損' : '停利'}未建立`, body: `${c.code}：等待現價時${changed}，沒有建立；請重新點選` });
                     return;
                 }
                 arm(ref);

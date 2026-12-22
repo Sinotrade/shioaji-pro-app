@@ -24,6 +24,7 @@ vi.mock('../hooks/use-esc-close', () => ({ useEscClose: () => undefined }));
 vi.mock('../lib/trading-state', () => ({ getTradingState: () => m.state }));
 vi.mock('../lib/conditional/panel-bracket', () => ({ placePanelBracket: m.bracket, derivedPriceProblem: () => null }));
 
+const { beginServerInfoRequest, observeServerInfo } = await import('../lib/server-info-store');
 const { NewConditionalDialog } = await import('./conditional-form');
 const { WARRANT_FLASH_TEXT } = await import('../lib/warrant-rules');
 await import('../lib/conditional/exit-intent');
@@ -257,10 +258,33 @@ describe('NewConditionalDialog', () => {
             expect(m.bracket.mock.calls[0]![0].entry).toMatchObject({ type: 'touch', price: 48150, condition: 'below' });
         });
         it('已經開盤、還沒有成交：說明原因，不建立', async () => {
+            m.snapshots.mockResolvedValue([{ code: 'TXFJ6', datetime: '2026-12-22T13:44:59', close: 48000 }]);
             m.quote = { ...old, bidask: { date: '2026-12-22', time: '15:04:00', bid_price: ['48299'], ask_price: ['48300'] } };
             const r = await make();
             expect(m.bracket).not.toHaveBeenCalled();
             expect(text(r.root)).toContain('這個時段還沒有成交價');
+        });
+        it.each([['切換模擬／正式', '模式已切換'], ['改了價格', '改了內容'], ['關閉表單', null], ['什麼都沒改', undefined]])('等現價的時候%s', async (what, said) => {
+            m.quote = old;
+            const setMode = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as never);
+            setMode(true);
+            let answer!: (v: unknown[]) => void;
+            m.snapshots.mockReturnValue(new Promise(r => { answer = r; }));
+            const r = await make();
+            expect(m.bracket).not.toHaveBeenCalled();
+            if (what === '切換模擬／正式') await act(async () => setMode(false));
+            if (what === '改了價格') await type(r, '進場觸發價', '48250');
+            if (what === '關閉表單') act(() => r.unmount());
+            await act(async () => { answer([{ code: 'TXFJ6', datetime: '2026-12-22T15:04:00', close: 48300 }]); await new Promise(res => setTimeout(res, 0)); });
+            expect(m.bracket).toHaveBeenCalledTimes(what === '什麼都沒改' ? 1 : 0);
+            if (said) expect(text(r.root)).toContain(said);
+            // 送出前再比對的也是按下當時的模式
+            if (what === '什麼都沒改') {
+                const guard = m.bracket.mock.calls[0]![0].order.serverMode;
+                expect(guard()).toBe(true);
+                setMode(false);
+                expect(guard()).toBe(false);
+            }
         });
     });
 

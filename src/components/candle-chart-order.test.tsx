@@ -115,6 +115,7 @@ vi.mock('lightweight-charts', async () => {
     return { ...base, createChart: chart };
 });
 
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import { getPickedPrice } from '../lib/price-sync';
 import { Lock, LockOpen } from 'lucide-react';
 import { CandleChart } from './candle-chart';
@@ -1690,15 +1691,55 @@ describe('chart order settings button', () => {
             await stopAt100();
             expect(m.addChartExit).toHaveBeenCalledTimes(1);
         });
-        it('等快照的時候換了商品：不建立，並說明', async () => {
+        const fresh = () => [{ code: '2330', datetime: `${now.date}T${now.time}`, close: 105 }];
+        const waiting = () => {
             let answer!: (v: unknown[]) => void;
             m.snapshots.mockReturnValue(new Promise(r => { answer = r; }));
+            return async () => { await act(async () => { answer(fresh()); }); await flush(); };
+        };
+        it.each([
+            ['換了商品', '商品已切換', () => view.update(createElement(CandleChart, { contract: { ...stk, code: '2317' }, trades: [] } as any))],
+            ['換了帳戶', '帳戶已切換', () => { m.accounts = [S2, S1, ...m.accounts.slice(2)]; view.update(createElement(CandleChart, { contract: stk, trades: [] } as any)); }],
+            ['切換模擬／正式', '模式已切換', () => { observeServerInfo(beginServerInfoRequest(), { simulation: false } as never); }],
+            ['關閉圖表', '圖表已經關閉', () => view.unmount()],
+        ] as const)('等現價的時候%s：不建立，並說明', async (_what, said, change) => {
+            observeServerInfo(beginServerInfoRequest(), { simulation: true } as never);
+            const answer = waiting();
             await stopAt100();
-            await act(async () => { view.update(createElement(CandleChart, { contract: { ...stk, code: '2317' }, trades: [] } as any)); });
-            await act(async () => { answer([{ code: '2330', datetime: `${now.date}T${now.time}`, close: 105 }]); });
-            await flush();
+            await act(async () => { change(); });
+            await answer();
             expect(m.addChartExit).not.toHaveBeenCalled();
-            expect(operationNotice(m.notify, '觸價單未建立')).toMatchObject({ body: expect.stringContaining('切換了商品或帳戶') });
+            expect(operationNotice(m.notify, '停損未建立')).toMatchObject({ body: expect.stringContaining(said) });
+        });
+        it('等現價的時候改了下單設定：不建立，並說明', async () => {
+            const answer = waiting();
+            await stopAt100();
+            await act(async () => { chip().props.onClick(); });
+            await act(async () => { button(pop()!, '5').props.onClick(); });
+            await answer();
+            expect(m.addChartExit).not.toHaveBeenCalled();
+            expect(operationNotice(m.notify, '停損未建立')).toMatchObject({ body: expect.stringContaining('下單設定已更改') });
+        });
+        it('先點的還在等、後點的已經建立：先點的不蓋過後點的', async () => {
+            const answer = waiting();
+            await stopAt100();
+            m.tradedAt = now;
+            m.roundClose = 105;
+            await act(async () => { view.update(createElement(CandleChart, { contract: stk, trades: [] } as any)); });
+            await act(async () => { button(view.root, '停損').props.onClick(); });
+            await clickChart();
+            expect(m.addChartExit).toHaveBeenCalledTimes(1);
+            await answer();
+            expect(m.addChartExit).toHaveBeenCalledTimes(1);
+        });
+        it('零股：昨天的零股價，今天已經開盤，不用它', async () => {
+            m.oddClose = 105;
+            m.snapshots.mockResolvedValue(fresh());
+            await mount({ contract: stk, orderSettings: { S: { qty: 300, lot: 'IntradayOdd', orderType: 'ROD', octype: 'Auto' } }, onOrderSettingsChange: vi.fn() });
+            await act(async () => { button(view.root, '停損').props.onClick(); });
+            await clickChart();
+            expect(m.addChartExit).not.toHaveBeenCalled();
+            expect(operationNotice(m.notify, '無法掛觸價單')).toMatchObject({ body: expect.stringContaining('等待零股行情') });
         });
     });
 

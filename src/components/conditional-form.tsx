@@ -4,7 +4,7 @@
 // condition is met it goes out without asking again.
 
 import { Info, Plus, Shield, X } from 'lucide-react';
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { canTrade } from '../lib/account-tradable';
 import { useAccounts } from '../lib/account-store';
 import { isUsKey } from '../lib/contract-key';
@@ -20,6 +20,7 @@ import { futuresGap } from '../lib/futures-gap';
 import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
 import { optionTypoAgainst } from '../lib/limit-state';
 import { contractLabel } from '../lib/pending-trigger-view';
+import { captureServerMode } from '../lib/server-info-store';
 import { sidePrice } from '../lib/side-price';
 import { getQuote } from '../lib/stream';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
@@ -692,21 +693,38 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
         ?? (c && ref !== null ? derivedPriceProblem({ contract: c, action, plan, refPrice: ref }) : null)
         ?? (tierSum !== total ? `各層數量合計 ${tierSum}，要等於進場 ${total} ${unit}` : null)
         ?? (entryType === 'touch' && typeof validityValue === 'string' ? validityValue : null);
+    /** 表單目前的內容；關閉後是 null */
+    const inputs = JSON.stringify([target.resolved, c?.target_code, target.account && accountKey(target.account), target.lot,
+        action, qty, entryType, price, stopTicks, tiers, trailOn, trail, beOn, beOffset, timeOn, timeMode, timeAt, afterMin, validity]);
+    const inputsRef = useRef<string | null>(inputs);
+    useLayoutEffect(() => {
+        inputsRef.current = inputs;
+        return () => { inputsRef.current = null; };
+    }, [inputs]);
     const setTier = (i: number, patch: Partial<TierRow>) => setTiers(ts => ts.map((t, j) => (j === i ? { ...t, ...patch } : t)));
     const create = () => void submit(async () => {
         if (problem || !c || !target.account || ref === null) return false;
         const late = timeExitProblem({ contract: c, plan, entry: { type: entryType } });
         if (late) throw new Error(late);
         // 方向看現價在觸發價的哪一邊；沒有這個時段的成交價就不猜（#677）
-        const now = entryType === 'touch' ? await sidePrice(c, () => getQuote(c.code)) : null;
-        if (entryType === 'touch' && now === null) throw new Error('這個時段還沒有成交價，無法判斷是漲到還是跌到觸發價才進場；請等第一筆成交後再建立，或改用限價進場');
-        const touchCondition: 'below' | 'above' = now !== null && p! < now ? 'below' : 'above';
+        // 可能要等快照：模式以按下當時為準，期間關閉表單或改了任何一項就不建立
+        const serverMode = captureServerMode();
+        let touchCondition: 'below' | 'above' = 'above';
+        if (entryType === 'touch') {
+            const now = await sidePrice(c, () => getQuote(c.code));
+            if (inputsRef.current === null) return true; // 已經取消
+            if (!serverMode()) throw new Error('等待現價時伺服器或模擬／正式模式已切換，沒有建立；請確認後再按一次建立');
+            if (inputsRef.current !== inputs) throw new Error('等待現價時改了內容，沒有建立；請確認後再按一次建立');
+            if (now === 'unread') throw new Error('目前讀不到現價，沒有建立；請稍後再按一次建立');
+            if (now === 'noTrade') throw new Error('這個時段還沒有成交價，無法判斷是漲到還是跌到觸發價才進場；請等第一筆成交後再建立，或改用限價進場');
+            if (p! < now) touchCondition = 'below';
+        }
         const touchValidity: TriggerValidity = typeof validityValue === 'string' || !validityValue ? { type: 'session', until: sessionEnd(Date.now(), market) } : validityValue;
         const entry: PanelEntry = entryType === 'LMT' ? { type: 'LMT', price: p! } : entryType === 'MKT' ? { type: 'MKT' }
             : { type: 'touch', price: p!, condition: touchCondition, send: { type: target.futures ? 'MKP' : 'MKT' },
                 // 指定時間 時間出場: a 觸價 entry lapses at that time (no entry after the exit time)
                 validity: timeExit && 'at' in timeExit && timeExit.at < touchValidity.until ? { ...touchValidity, until: timeExit.at } : touchValidity };
-        const r = await placePanelBracket({ contract: c, account: target.account, action, entry, plan, refPrice: ref });
+        const r = await placePanelBracket({ contract: c, account: target.account, action, entry, plan, refPrice: ref, order: { serverMode } });
         if (typeof r === 'object') throw new Error(r.error);
         onClose();
         return true;
