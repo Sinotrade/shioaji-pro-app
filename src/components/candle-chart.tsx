@@ -164,9 +164,7 @@ import { usePrivacyMode } from '../lib/privacy';
 import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/risk';
 import type { Account } from '../lib/types/portfolio';
 import { ChartOrderButton, chartAccountLabel, type ChartOrderAccountView } from './chart-order-popover';
-import { isCancelUnconfirmed } from '../lib/cancel-verification';
-import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
-import { cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_WAITING_NOTICE, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import {
     addChartExit,
     addTrigger,
@@ -3089,7 +3087,7 @@ export function CandleChart({
                                         className={styles.orderCancel}
                                         title='刪單'
                                         onClick={() =>
-                                            cancelOrder(t.order.id)
+                                            cancelOrder(t.order.id, { waitForUpdate: { onWaiting: () => notify(CANCEL_WAITING_NOTICE) } })
                                                 .then((trade) => {
                                                     // Cancelled, filled first, or a working-looking
                                                     // broker status whose cancel covers everything.
@@ -3102,14 +3100,7 @@ export function CandleChart({
                                                     onOrdersChangedRef.current?.();
                                                 })
                                                 .catch((e) =>
-                                                    notify(isNoTradePermissionError(e) ? noTradePermissionNotice('刪單') : {
-                                                        kind: 'err',
-                                                        title: isCancelUnconfirmed(e) ? '刪單未確認' : '刪單失敗',
-                                                        body:
-                                                            e instanceof Error
-                                                                ? e.message
-                                                                : String(e),
-                                                    }),
+                                                    notify(cancelErrorNotice(e)),
                                                 )
                                         }
                                     >
