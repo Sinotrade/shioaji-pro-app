@@ -54,9 +54,9 @@
   不經過 `placeQuickOrder` 與「手動下單確認」（判斷：背景執行是否檢查風控，程式不在本 repo，沒有核對）。
 - 「手動下單確認」預設關閉（`src/lib/risk.ts` 的預設值 `confirmManualOrders: false`），所以經 `placeQuickOrder` 接上確認的入口預設不跳確認視窗。`requestOrderConfirm` 本身不看這個設定，自己呼叫時要先判斷 `getRiskSettings().confirmManualOrders`（例：`order-ticket.tsx`）。這個設定在設定視窗叫「手動下單確認」，在條件單設定裡的名稱是「下單確認（含平倉）」（`src/components/conditional-dialogs.tsx`），兩處名稱不同。
 - 結果不明（UX-TRADE-8）：手動單由 `src/lib/order-outcome.ts` 的 `reportOrderError` 跳錯誤通知，內容是 `OUTCOME_UNKNOWN_GUIDANCE`
-- 證券下單回應 `PendingSubmit`／`"0"`／書號 `00000`：預約單與被風控擋下的單欄位相同，只看 `msg`。`src/lib/order-status-label.ts` 的 `unbookedKind` 只認得預約單的固定文字；其他文字一律當結果不明，顯示原文，不計入未成交、不佔可賣數量，由回報或更新委託決定。
   （請到「委託」分頁確認，確認前請勿重新下單），並自動更新委託一次；本視窗的觸價單改成結果未知狀態並跳通知
   （`src/lib/trigger-engine.ts` 的 `exitUnknown`，通知寫「系統不會自動重送」）；「委託待確認」（`src/lib/execution/pending-confirm.ts`）只接背景執行的單。
+- 證券下單回應 `PendingSubmit`／`"0"`／書號 `00000`：預約單與被風控擋下的單欄位相同，只看 `msg`。`src/lib/order-status-label.ts` 的 `unbookedKind` 只認得預約單的固定文字；其他文字一律當結果不明，顯示原文，不計入未成交、不佔可賣數量，由回報或更新委託決定。
 - 手動下單確認：[`requestOrderConfirm`](../../src/lib/order-confirm.ts)，一次只處理一筆。上面用 `source: 'auto'` 的單、背景執行送出的單、
   Agent 下單（[order-confirm-split.md](order-confirm-split.md)）不經過它：Agent 的下單、刪單、改單在獨立的核可視窗（`src/approval/main.tsx`）同意或拒絕，按鈕呼叫 Tauri 命令 `agent_approval_respond`。另外：
   - 組合單（`src/components/combo-ticket.tsx`）手動送出用自己的兩段式按鈕，到價監控自動送出，都不經過它。
