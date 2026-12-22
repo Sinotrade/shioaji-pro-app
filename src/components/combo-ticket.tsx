@@ -56,6 +56,7 @@ import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { fmtPrice } from '../lib/utils/format';
 import { marketTime } from '../lib/display-book';
+import { sessionOpened } from '../lib/session-price';
 import { lastOpen } from '../lib/limit-state';
 import * as dock from './bottom-dock.css';
 import { OptionStrategyBuilder } from './combo-strategy';
@@ -445,7 +446,8 @@ export function ComboTicket() {
     })();
     const snapL1 =
         comboSnapshot &&
-        !(marketTime(comboSnapshot.datetime) < lastOpen('FUT')) && // 上一個時段的不帶價
+        // 已經開盤就不用上一個時段的帶價
+        !(marketTime(comboSnapshot.datetime) < lastOpen('FUT') && sessionOpened(nativeQuote, undefined, lastOpen('FUT'))) &&
         sideOk(comboSnapshot.buy_price, comboSnapshot.buy_volume) &&
         sideOk(comboSnapshot.sell_price, comboSnapshot.sell_volume)
             ? {

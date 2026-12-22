@@ -47,7 +47,9 @@ import {
     useState,
 } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
-import { displayBook, marketTime } from '../lib/display-book';
+import { displayBook } from '../lib/display-book';
+import { getMarketSnapshot } from '../lib/market-snapshot-store';
+import { beforeOpen, sessionPrices } from '../lib/session-price';
 import { flashOrderSummary, loadFlashOrderDefault, normalizeChartOrder, saveFlashOrderDefault } from '../lib/chart-order-settings';
 import { OrderSettingsButton } from './chart-order-popover';
 import { useBookLock } from '../hooks/use-book-lock';
@@ -814,17 +816,13 @@ function FlashOrderTw({
     const [, force] = useReducer((c: number) => c + 1, 0);
 
     // 整股成交價：持倉損益估值與零股尚無成交前的梯形置中都用它
-    const lotLast = quote?.tick
-        ? Number(quote.tick.close)
-        : initialSnapshot?.close || contract.reference || null;
-    const priced = !!(quote?.tick || initialSnapshot?.close); // 不是參考價
-    const last = odd
-        ? (oddTrade ? Number(oddTrade.close) : null)
-        : lotLast;
+    // initialSnapshot 只有這個時段的；還沒開盤（例如國定假日）時用存著的
+    const lotPrices = sessionPrices(quote, initialSnapshot ?? getMarketSnapshot(contract), opened);
+    const lotLast = lotPrices.last ?? (contract.reference || null);
+    const priced = lotPrices.last !== null; // 不是參考價
+    const last = odd ? sessionPrices(oddQuote, undefined, opened).traded : lotLast;
     // 價差對照與觸價方向只用成交價（即時或快照），不拿參考價充數；試撮中用當天最後一筆真成交，沒有就沒有
-    const current = (t: ReturnType<typeof realTrade>) => (t && marketTime(t.date, t.time) < opened ? undefined : t);
-    const lotTrade = current(realTrade(quote));
-    const tradedLast = lotTrade ? Number(lotTrade.close) : quote?.tick ? null : initialSnapshot?.close || null;
+    const tradedLast = lotPrices.traded;
     const lastVol = odd
         ? (oddTrade?.volume ?? 0)
         : quote?.tick ? quote.tick.volume : 0;
@@ -1100,7 +1098,8 @@ function FlashOrderTw({
     // 點價買在賣價之上（賣在買價之下）會照最佳價成交：百分比停損停利用它換算才準
     // 只用即時五檔：快照一檔可能是舊的，照舊價換算還不如用點的價
     const bestRef = useRef<{ bid: number | null; ask: number | null }>({ bid: null, ask: null });
-    const liveBook = display?.source !== 'snapshot';
+    // 上一個時段的五檔也不算
+    const liveBook = display?.source !== 'snapshot' && !beforeOpen((odd ? oddQuote : quote)?.bidask, opened);
     bestRef.current = {
         bid: liveBook && display?.bids?.length ? Math.max(...display.bids.map(b => b.price)) : null,
         ask: liveBook && display?.asks?.length ? Math.min(...display.asks.map(a => a.price)) : null,
@@ -1226,7 +1225,7 @@ function FlashOrderTw({
     heldRef.current = { held: pos ? (market === 'S' && !odd ? pos.net / 1000 : pos.net) : 0, exitSafe: !!pos?.safeExit, coverRoom };
     // 觸價方向只看真正的成交價（零股看零股成交），不拿參考價充數
     const triggerPriceRef = useRef<number | null>(null);
-    triggerPriceRef.current = odd ? Number(current(oddTrade)?.close) || null : tradedLast;
+    triggerPriceRef.current = odd ? last : tradedLast;
     const lastTradeRef = useRef<number | null>(null);
     lastTradeRef.current = tradedLast;
     const ladder = useFlashLadder({ code: contract.code, odd, account: activeAccount }, market === 'F');
