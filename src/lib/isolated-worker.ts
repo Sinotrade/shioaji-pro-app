@@ -129,7 +129,10 @@ export function createIsolatedWorker(code: string, limitMs?: number): IsolatedWo
         worker.terminate();
         worker.onerror?.({ message });
     };
-    let cancel = whenOverdue(START_TIMEOUT_MS, () => fail(ISOLATED_START_ERROR));
+    let cancel = whenOverdue(START_TIMEOUT_MS, () => {
+        framePromise = null; // 框架可能已經壞了，下一次用新的
+        fail(ISOLATED_START_ERROR);
+    });
     const worker: IsolatedWorker = {
         onmessage: null,
         onerror: null,
@@ -146,8 +149,7 @@ export function createIsolatedWorker(code: string, limitMs?: number): IsolatedWo
     port.onmessage = (e: MessageEvent<FrameMessage>) => {
         if (stopped) return;
         if (e.data.ready) {
-            started = true;
-            cancel();
+            started = true; // 啟動計時到開始處理第一則訊息（began）才結束
         } else if (e.data.began) {
             cancel();
             if (limitMs !== undefined) cancel = whenOverdue(limitMs, () => {
