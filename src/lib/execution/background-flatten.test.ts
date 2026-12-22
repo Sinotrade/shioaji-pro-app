@@ -16,6 +16,7 @@ const m = vi.hoisted(() => {
         listen: async (name: string, fn: (e: { payload: unknown }) => void) => { handlers[name] = fn; return () => undefined; },
     };
 });
+vi.mock('../protection-env', () => ({ currentProtectionEnv: () => 'http://s|production', onProtectionEnvChange: () => () => undefined }));
 vi.mock('../trade', () => ({ notify: vi.fn() }));
 vi.mock('../main-window-commands', () => ({ isMainWindow: () => true }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: m.listen }));
@@ -39,7 +40,7 @@ beforeEach(() => {
 it('the engine names the products to leave alone; an answer without them (true / false) reads as before', async () => {
     begin = { granted: true, paused: [{ account: A, code: 'TXFJ6' }] };
     expect(await bg.beginWindowFlatten()).toBe(true);
-    expect(calls('execution_flatten_begin')).toEqual([{ pausable: true }]);
+    expect(calls('execution_flatten_begin')).toEqual([{ pausable: true, env: 'http://s|production' }]);
     expect(bg.flattenPausedCloses()).toEqual([{ account: F, code: 'TXFJ6' }]);
     await bg.endWindowFlatten([{ account: F as never, code: 'MXFJ6' }]);
     expect(calls('execution_flatten_end')).toEqual([{ unknown: [{ account: A, code: 'MXFJ6' }] }]);
@@ -55,7 +56,8 @@ it('the engine names the products to leave alone; an answer without them (true /
 it("the engine's flatten leaves a product alone: so does this window, and its unknown exit does not stop the rest", async () => {
     bg.startBackgroundExecution();
     await vi.waitFor(() => expect(m.handlers['execution://notice']).toBeTruthy());
-    m.exits = [{ status: 'unknown', account: F, orderCode: 'TXFJ6' }];
+    const env = 'http://s|production';
+    m.exits = [{ status: 'unknown', env, account: F, orderCode: 'TXFJ6' }];
     const started = (except?: string[], ackExcept?: boolean) => m.handlers['execution://notice']!({ payload: [{ code: 'flatten.started',
         detail: JSON.stringify({ programId: 'f2', account: A, codes: null, except, ackExcept }) }] });
     started(['TXFJ6']);
@@ -66,7 +68,8 @@ it("the engine's flatten leaves a product alone: so does this window, and its un
     started(); // none left alone: the unknown exit is the user's to decide first
     await vi.waitFor(() => expect(calls('execution_flatten_ack')[1]).toMatchObject({ ok: false }));
     // an engine that can leave it alone too is told the product instead; another account's does not count
-    m.exits.push({ status: 'unknown', account: { ...F, account_id: '2' }, orderCode: 'MXFJ6' }, { status: 'unknown', acknowledged: true, account: F, orderCode: 'EXFJ6' });
+    m.exits.push({ status: 'unknown', env, account: { ...F, account_id: '2' }, orderCode: 'MXFJ6' }, { status: 'unknown', env, acknowledged: true, account: F, orderCode: 'EXFJ6' },
+        { status: 'unknown', env: 'http://s|simulation', account: F, orderCode: 'ZEFJ6' }); // nor one of the other mode
     m.stop.mockClear();
     started(undefined, true);
     await vi.waitFor(() => expect(calls('execution_flatten_ack')[2]).toEqual({ programId: 'f2', ok: true, detail: '', except: ['TXFJ6'] }));

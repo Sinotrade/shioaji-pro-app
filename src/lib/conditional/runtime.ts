@@ -26,7 +26,7 @@ const codesOf = (t: Pick<TriggerOrder, 'code' | 'orderCode'>) => [t.code, t.orde
 /** A product this run leaves alone: the result of its last close is not known (#585). */
 type LeftAlone = (account: AccountRef, code: string) => boolean;
 const none: LeftAlone = () => false;
-const CLOSE_UNKNOWN = '前一張委託的結果不明或尚未結束，未刪單也未平倉；請核對委託與持倉（「委託待確認」有列出的，請在那裡處理）';
+const CLOSE_UNKNOWN = '前一張委託的結果不明或尚未結束，未刪單也未平倉；請核對委託與持倉（「委託待確認」有列出的，請在那裡處理）；急需平倉請用持倉或下單面板';
 
 /** The product a trigger orders. One saved without it: its real month is looked
  * up; not known, the code itself (it is then stopped like the others — left
@@ -48,11 +48,15 @@ export async function stopConditionalInScope(scope: FlattenScope, canClose: (acc
     };
     const groups = new Map<string, string[]>();
     const now = Date.now();
+    // looked up side by side: the engine waits for the whole answer only so long
+    const codes = new Map(left === none ? [] : await Promise.all(getDisplayTriggers()
+        .filter(t => !t.orderCode && codesOf(t).some(c => inScope(scope, t.account, c)))
+        .map(async t => [t.id, await orderCodeOf(t)] as const)));
     for (const t of getDisplayTriggers()) {
         // a due 收盤前平倉 waits for its turn: it still runs after this one (#571)
         if (t.time?.kind === 'flatten' && !t.paused && t.time.at <= now) continue;
         if (t.bracketId || !codesOf(t).some(c => inScope(scope, t.account, c)) || (t.account && !canClose(t.account))) continue;
-        if (left !== none && t.account && left(t.account, await orderCodeOf(t))) continue;
+        if (left !== none && t.account && left(t.account, t.orderCode ?? codes.get(t.id) ?? t.code)) continue;
         // 二擇一: both legs in one step, so neither can fire in between
         if (t.group) { groups.set(`${t.env}|${t.group}`, [...(groups.get(`${t.env}|${t.group}`) ?? []), t.id]); continue; }
         await tryDo(`${t.code} 觸價單`, () => removeTriggerStrict(t.id));

@@ -69,7 +69,7 @@ it('named once when the run already said so, and not when out of scope', async (
 
 it('its own 此商品: nothing runs — a manual one is refused, a 收盤前平倉 waits without a word; the hold is given back', async () => {
     m.paused = [TXF];
-    await expect(runFlatten({ type: 'code', codes: ['TXFR1', 'TXFJ6'], account: F })).rejects.toThrow('前一張委託的結果不明');
+    await expect(runFlatten({ type: 'code', codes: ['TXFR1', 'TXFJ6'], account: F })).rejects.toThrow(/前一張委託的結果不明.*急需平倉請用持倉或下單面板/);
     const begin = vi.fn(() => NOW + 300_000);
     await m.handler(timed('code'), begin);
     expect(begin).not.toHaveBeenCalled();
@@ -103,6 +103,19 @@ it('a stop saved without its order month: the month is looked up; not known, it 
     c.ensure.mockRejectedValueOnce(new Error('x'));
     await stopConditionalInScope({ type: 'account', account: F }, undefined, left);
     expect(m.remove).toHaveBeenCalledTimes(1);
+});
+
+it('the months of several stops are looked up side by side: one time limit for all', async () => {
+    m.triggers = [1, 2, 3, 4].map(i => stop({ id: `s${i}`, code: `X${i}R1`, orderCode: undefined }));
+    c.ensure.mockImplementation(() => new Promise(() => undefined)); // no answer
+    try {
+        const run = stopConditionalInScope({ type: 'account', account: F }, undefined, () => false);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(m.remove).toHaveBeenCalledTimes(4);
+        await run;
+    } finally {
+        c.ensure.mockImplementation(async () => ({ code: 'TXFR1', target_code: 'TXFJ6' }));
+    }
 });
 
 it('an order of it still leaving holds up nothing else', async () => {

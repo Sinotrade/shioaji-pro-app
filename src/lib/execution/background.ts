@@ -577,7 +577,9 @@ async function stopWindowConditionals(detail: string): Promise<void> {
         const scope = d.codes ? { type: 'code' as const, codes: d.codes, account } : { type: 'account' as const, account };
         const { getExits } = await import('../trigger-engine');
         const { inScope } = await import('../conditional/flatten');
-        const unknownExits = () => getExits().filter(e => e.status === 'unknown' && !e.acknowledged && inScope(scope, e.account, e.orderCode));
+        // one of the other mode (the account id may be the same) holds nothing up
+        const env = currentProtectionEnv();
+        const unknownExits = () => getExits().filter(e => e.status === 'unknown' && !e.acknowledged && (!env || e.env === env) && inScope(scope, e.account, e.orderCode));
         // an exit whose outcome is unknown may still be live at the broker: its product is left alone (the engine is told)
         if (d.ackExcept) own = [...new Set(unknownExits().map(e => e.orderCode))];
         // products the engine leaves alone (their last order has no result, #585): their orders stay
@@ -619,7 +621,7 @@ export async function beginWindowFlatten(): Promise<boolean> {
     if (!isTauri) return true;
     let r: boolean | { granted: boolean; paused: EngineClose[] };
     try {
-        r = await invoke<typeof r>('execution_flatten_begin', { pausable: true });
+        r = await invoke<typeof r>('execution_flatten_begin', { pausable: true, env: currentProtectionEnv() });
     } catch {
         return true; // the engine is not running: it runs none
     }
