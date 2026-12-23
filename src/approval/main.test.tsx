@@ -63,6 +63,13 @@ describe('Agent 核可視窗：刪改單（A-03）', () => {
         expect(html).not.toContain('報價已變動');
     });
 
+    it.each(['     ', '00000', 'a1b2c3d4'])('預約單還沒有書號（%j）時顯示序號', (ordno) => {
+        const base = APPROVAL_FIXTURES.cancel!;
+        const payload = base.payload as { order: object };
+        const request = { ...base, payload: { ...payload, order: { ...payload.order, ordno } } };
+        expect(summarizeApproval(request as ApprovalRequest)).toMatchObject({ orderNo: '000123' });
+    });
+
     it('舊版 native payload（無 operation 欄）仍是刪單卡，剩餘量由狀態推算', () => {
         const summary = summarizeApproval(APPROVAL_FIXTURES['cancel-legacy']!);
         expect(summary).toMatchObject({ kind: 'modify', operation: 'cancel_order', remaining: 2 });
