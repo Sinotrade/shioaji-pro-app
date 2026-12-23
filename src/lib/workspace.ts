@@ -1511,3 +1511,9 @@ export function withBlockPatch(w: Workspace, id: string, patch: Partial<Block>):
         blocks: w.blocks.map((block) => (block.id === id ? { ...block, ...patch } : block)),
     };
 }
+
+/** 清單改名後 id 會變：綁著舊 id 的走勢牆改綁新的。沒有面板要改時回傳原物件。 */
+export function withWallListRenamed(w: Workspace, from: string, to: string): Workspace {
+    if (!w.blocks.some((block) => block.wallList === from)) return w;
+    return { ...w, blocks: w.blocks.map((block) => (block.wallList === from ? { ...block, wallList: to } : block)) };
+}

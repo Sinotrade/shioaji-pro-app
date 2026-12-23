@@ -29,7 +29,7 @@ import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '.
 import { cachedUsIndexInfo, loadUsIndexInfo, toUsIndexContractInfo } from '../lib/us/us-indices';
 import { onContractEvent } from '../lib/stream';
 import { notify } from '../lib/trade';
-import { onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
+import { emitListRenamed, onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
 import { expiredMembers, failedLookups, isExpiredMember } from '../lib/watchlist-expired';
 import { relocateView } from '../lib/watchlist-prefs';
 import { sameMember, sameMembers, watchlistDoubt, WatchlistWriteError } from '../lib/watchlist-confirm';
@@ -1224,6 +1224,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                     saveActiveList(created.id);
                     applyLocalLists(serverListsRef.current.flatMap((candidate) => candidate.id === id
                         ? (oldKept ? [candidate, created] : [created]) : [candidate]));
+                    emitListRenamed({ from: id, to: created.id, name: trimmed, oldKept });
                     await refreshLists().catch(() => undefined);
                     if (deferredContractEvents.current.delete(id) || reloadRows) {
                         reloadRows = true;

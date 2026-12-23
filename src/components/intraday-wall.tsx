@@ -43,6 +43,7 @@ import {
 } from '../lib/shioaji';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
 import type { ContractInfo } from '../lib/types/contract';
+import { onListRenamed, withListRenamed, type ListRenamed } from '../lib/watchlist-sync';
 import type { KBars, Snapshot } from '../lib/types/market';
 import { fmtPrice } from '../lib/utils/format';
 import {
@@ -969,6 +970,14 @@ export function IntradayWallPanel({
                   dispStore.perCode[editTarget.code],
               );
 
+    // 清單改名後 id 會變：跟到新的那一份。改名後才回來的舊讀取結果也照樣換過
+    const renames = useRef<ListRenamed[]>([]);
+    useEffect(() => onListRenamed((renamed) => {
+        renames.current.push(renamed);
+        setLists((shown) => withListRenamed(shown, renamed));
+        setListId((id) => (id === renamed.from ? renamed.to : id));
+    }), []);
+
     // load server watchlists（重試 — server 可能還在暖機）
     useEffect(() => {
         let cancelled = false;
@@ -976,8 +985,10 @@ export function IntradayWallPanel({
             for (let attempt = 0; attempt < 5; attempt++) {
                 try {
                     const ls = await fetchWatchlists();
+                    // 伺服器出錯時也可能回空陣列：再讀，不當成沒有清單
+                    if (!ls.length && attempt < 4) throw new Error('empty');
                     if (cancelled) return;
-                    setLists(ls);
+                    setLists(renames.current.reduce(withListRenamed, ls));
                     setPhase('ready');
                     return;
                 } catch {
