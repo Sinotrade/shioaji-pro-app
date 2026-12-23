@@ -4,7 +4,6 @@
 
 import { Info, OctagonX, Settings2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { hasNoDailyLimits } from '../lib/no-limit';
 import { noQuoteText } from '../lib/no-limit-price';
 import { useAccounts } from '../lib/account-store';
 import type { AccountRef } from '../lib/bracket-core';
@@ -295,7 +294,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         ② 刪除 <b>{preview.working.length}</b> 張未成交委託
                         {preview.kept.length > 0 && <span className={styles.tone.warn}>；{[...new Set(preview.kept.map(t => t.contract.target_code || t.contract.code))].join('、')} 未刪單 {preview.kept.length} 筆（{SHARED_ORDER_REASON}），該商品不平倉</span>}<br />
                         ③ 平倉 {closes.length ? closes.map((o, i) => (
-                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity, inStockClosingAuction(), hasNoDailyLimits(getCachedContract(o.code)))}{noLimitCloseText(source, o)}）</span>
+                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity, inStockClosingAuction(), getCachedContract(o.code))}{noLimitCloseText(source, o)}）</span>
                         )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
                         {uncheckedCloses.length > 0 && <><br /><b className={styles.tone.err}>{codes(uncheckedCloses)} 前一張平倉結果不明，可能已成立，請先核對委託；確認全平會再送一次</b></>}
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}

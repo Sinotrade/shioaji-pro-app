@@ -44,7 +44,7 @@ import {
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
 import { holdManualExit, manualExitCheck, type ManualExitCheck } from '../lib/conditional/exit-intent';
 import { isWarrantContract } from '../lib/contract-market';
-import { NO_LIMIT_TEXT, noLimitMarketBlock, noLimitOrderProblem } from '../lib/no-limit';
+import { matchIntervalMin, noLimitMarketBlock, noLimitOrderProblem, ticketMarketNote } from '../lib/no-limit';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
@@ -184,9 +184,10 @@ function TwOrderTicket({
         contract.security_type === 'FUT' || contract.security_type === 'OPT';
     // 權證：只有整張現股（不得零股、不適用信用），外國標的不收市價（docs/qa/warrant-rules.md）
     const warrant = isWarrantContract(contract);
-    // 沒有漲跌幅限制的股票（海外、債券 ETF、新上市前五日）同樣不收市價
+    // 沒有漲跌幅限制的股票（海外、債券 ETF、新上市前五日）與分盤集合競價的股票同樣不收市價
     const noLimitBlock = noLimitMarketBlock(contract);
     const warrantMarketBlock = warrantMarketOrderBlock(contract) ?? noLimitBlock;
+    const rodOnly = (type: OrderType) => type !== 'ROD' && matchIntervalMin(contract) !== null ? noLimitBlock : null;
     // 外國標的權證不能掛括號單：停損停利的出場是市價單，交易所不收
     const warrantBracketBlock = warrantProtectProblem(contract);
     const quote = useQuote(contract.code);
@@ -429,7 +430,7 @@ function TwOrderTicket({
                 if (problem) throw new Error(problem);
             }
             if (!isFutures) {
-                const problem = noLimitOrderProblem(contract, { price_type: priceType, price: Number(price) }) ?? warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
+                const problem = noLimitOrderProblem(contract, { price_type: priceType, price: Number(price), order_type: orderType, order_lot: orderLot }) ?? warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
                     ?? stockOrderProblem({ quantity: qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade });
                 if (problem) throw new Error(problem);
             }
@@ -766,7 +767,7 @@ function TwOrderTicket({
             }
             if (!isFutures) {
                 for (const e of allocation) {
-                    const problem = noLimitOrderProblem(contract, { price_type: priceType, price: Number(price) }) ?? warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
+                    const problem = noLimitOrderProblem(contract, { price_type: priceType, price: Number(price), order_type: orderType, order_lot: orderLot }) ?? warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
                         ?? stockOrderProblem({ quantity: e.qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade });
                     if (problem) throw new Error(problem);
                 }
@@ -1140,7 +1141,7 @@ function TwOrderTicket({
                 {warrantMarketBlock && (
                     <div className={styles.ruleNote} data-testid='ticket-warrant-market' title={warrantMarketBlock}>
                         <Lock size={10} aria-hidden />
-                        <span>{noLimitBlock ? NO_LIMIT_TEXT.ticket : WARRANT_TICKET_TEXT.foreignMarket}</span>
+                        <span>{noLimitBlock ? ticketMarketNote(contract) : WARRANT_TICKET_TEXT.foreignMarket}</span>
                     </div>
                 )}
 
@@ -1153,8 +1154,8 @@ function TwOrderTicket({
                                 className={
                                     styles.seg[orderType === ot ? 'on' : 'off']
                                 }
-                                disabled={!!orderTypeDisabledReason(ot, odd)}
-                                title={orderTypeDisabledReason(ot, odd) ?? undefined}
+                                disabled={!!(orderTypeDisabledReason(ot, odd) ?? rodOnly(ot))}
+                                title={orderTypeDisabledReason(ot, odd) ?? rodOnly(ot) ?? undefined}
                                 onClick={() => {
                                     setOrderType(ot);
                                     setArmed(false);

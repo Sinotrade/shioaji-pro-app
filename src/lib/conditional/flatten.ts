@@ -24,8 +24,9 @@ import { onOrderEvent } from '../stream';
 import { ensureContract, getCachedContract } from '../contracts-cache';
 import { secretAccount } from '../privacy';
 import { cancelVerifiedOrder, fetchPositions, fetchTrades, fetchWarrants, resolveContract } from '../shioaji';
-import { hasNoDailyLimits } from '../no-limit';
+import { hasNoDailyLimits, matchIntervalMin } from '../no-limit';
 import { type NoLimitPrice, noLimitOrderType, readNoLimitPrice } from '../no-limit-price';
+import { todaysContract } from '../todays-contract';
 import { oddLotMarketablePrice } from '../odd-lot';
 import type { ContractInfo } from '../types/contract';
 import { taipeiParts } from './session';
@@ -709,7 +710,7 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
         if (rests) sent.rests = true;
         if (rests && inStockClosingAuction()) sent.auction = true;
     };
-    const contract = await bounded(ensureContract(o.code)).catch(e => {
+    const contract = await bounded(ensureContract(o.code).then(todaysContract)).catch(e => {
         throw Object.assign(new Error(`商品資料查詢失敗：${e instanceof Error ? e.message : String(e)}`), { mutationNotStarted: true });
     });
     if (o.market === 'futures') {
@@ -734,12 +735,13 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     // takes part in the 13:30 match instead), nor without daily limits
     const auction = inStockClosingAuction();
     const unlimited = hasNoDailyLimits(contract);
-    const lotPrice = lots > 0 && (auction || unlimited) ? await price() : null;
-    if (lots > 0 && lotPrice === null && (unlimited || inStockClosingAuction(Date.now(), 0)))
-        throw Object.assign(new Error(unlimited ? '沒有漲跌幅限制的商品不收市價單，又查不到報價、成交價或參考價，未送出' : '收盤集合競價不收市價單，又查不到今天的漲跌停價，未送出'), { mutationNotStarted: true });
+    const periodic = matchIntervalMin(contract) !== null;
+    const lotPrice = lots > 0 && (auction || unlimited || periodic) ? await price() : null;
+    if (lots > 0 && lotPrice === null && (unlimited || periodic || inStockClosingAuction(Date.now(), 0)))
+        throw Object.assign(new Error(unlimited ? '沒有漲跌幅限制的商品不收市價單，又查不到報價、成交價或參考價，未送出' : `${periodic ? '分盤' : '收盤'}集合競價不收市價單，又查不到今天的漲跌停價，未送出`), { mutationNotStarted: true });
     if (lots > 0) {
         // like a market order it does not rest, except into the auction
-        const orderType = lotPrice === null ? undefined : unlimited ? noLimitOrderType(contract.code) : inStockClosingAuction() ? 'ROD' as const : 'IOC' as const;
+        const orderType = lotPrice === null ? undefined : noLimitOrderType(contract);
         note(await placeQuickOrder(contract, o.action, lotPrice, lots, { source: 'auto', bypassRisk: true, account, serverMode, beforeSend,
             ...(orderType ? { orderType } : {}) }), 1000, orderType === 'ROD');
     }

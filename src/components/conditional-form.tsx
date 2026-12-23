@@ -5,7 +5,7 @@
 
 import { Info, Plus, Shield, X } from 'lucide-react';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { hasNoDailyLimits, NO_LIMIT_TEXT } from '../lib/no-limit';
+import { hasNoDailyLimits, marketStyleText, matchIntervalMin, NO_LIMIT_TEXT, restingOcoProblem } from '../lib/no-limit';
 import { canTrade } from '../lib/account-tradable';
 import { useAccounts } from '../lib/account-store';
 import { isUsKey } from '../lib/contract-key';
@@ -347,7 +347,7 @@ function orderWords(target: Target, action: 'Buy' | 'Sell', qty: number, send: T
         const p = send.ticks === 0 ? price : stepPrice(target.contract, price, send.ticks);
         return `${side} 限價 ${fmtNum(p)}`;
     }
-    return `${side} ${noLimit ? NO_LIMIT_TEXT.style : '市價'}`;
+    return `${side} ${marketStyleText(target.contract) ?? '市價'}`;
 }
 
 function useSubmit() {
@@ -519,7 +519,8 @@ function OcoForm({ target, onClose, defaults }: { target: Target; onClose: () =>
     const problem = commonProblem(target) ?? priceProblem(target, pu, '上方價', odd ? 'MKT' : send.type) ?? priceProblem(target, pd, '下方價', odd ? 'MKT' : send.type)
         ?? (pu !== null && pd !== null && pu <= pd ? '上方價必須高於下方價' : null)
         ?? (![qu, qd].every(n => Number.isSafeInteger(n) && n > 0) ? '數量必須是正整數' : null) ?? lotProblem(target, [qu, qd])
-        ?? (typeof sendValue === 'string' ? sendValue : null) ?? warrantSendProblem(target, sendValue) ?? (typeof validityValue === 'string' ? validityValue : null);
+        ?? (typeof sendValue === 'string' ? sendValue : null) ?? warrantSendProblem(target, sendValue) ?? (typeof sendValue === 'string' ? null : restingOcoProblem(target.contract, { ocoMode: mode, send: sendValue, ...lotFields(target) }))
+        ?? (typeof validityValue === 'string' ? validityValue : null);
     const outside = last !== undefined && pu !== null && pd !== null && (last >= pu || last <= pd);
     const unit = unitOf(target);
     const create = () => void submit(async () => {
@@ -572,7 +573,8 @@ function OcoForm({ target, onClose, defaults }: { target: Target; onClose: () =>
                         <b className={down.action === 'Buy' ? styles.up : styles.down}>跌到 {fmtNum(pd)} {orderWords(target, down.action, qd, sendValue, pd)}</b>；
                         {mode === 'trigger' ? '任一邊觸發，另一邊立刻刪除。' : odd
                             ? '任一邊成交多少，另一邊就扣掉多少股；零股以漲跌停價限價（ROD）送出，這筆委託結束前另一邊暫停盯價。'
-                            : `任一邊成交多少，另一邊就扣掉多少${unit === '張' ? '張' : '口數'}，其餘繼續盯價（限價以 IOC 送出）。`}
+                            : `任一邊成交多少，另一邊就扣掉多少${unit === '張' ? '張' : '口數'}，其餘繼續盯價${matchIntervalMin(target.contract) !== null
+                                ? '。這檔採分盤集合競價，只收限價 ROD：這筆委託成交或取消前，另一邊先不盯價。' : '（限價以 IOC 送出）。'}`}
                         {APPROVAL}
                         {outside && <span className={styles.tone.err}> 目前價不在兩個價格之間，建立後下一筆成交就會觸發一邊。</span>}
                     </>
@@ -954,7 +956,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
                     </div>
                     <div className={styles.formRow}>
                         <span className={styles.label}>做法</span>
-                        <span>先刪未成交委託與條件單，再以{target.futures ? '範圍市價' : scope === 'code' && hasNoDailyLimits(target.contract) ? NO_LIMIT_TEXT.style : '整股市價、零股限價'}平掉剩餘部位</span>
+                        <span>先刪未成交委託與條件單，再以{target.futures ? '範圍市價' : (scope === 'code' ? marketStyleText(target.contract) : null) ?? '整股市價、零股限價'}平掉剩餘部位</span>
                     </div>
                 </>
             )}
@@ -963,7 +965,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
                     <><b>{when}</b> 送出 <b className={action === 'Buy' ? styles.up : styles.down}>{orderWords(target, action, q, sendValue, null)}</b>（{code}）。
                         時間已過（例如 App 當時沒開）就不補送。{APPROVAL}</>
                 ) : (
-                    <><b>{when}</b> 先刪除{scope === 'code' ? ` ${code} ` : '此帳戶'}未成交的委託與條件單，再以{target.futures ? '範圍市價' : scope === 'code' && hasNoDailyLimits(target.contract) ? NO_LIMIT_TEXT.style : '整股市價、零股限價'}平掉
+                    <><b>{when}</b> 先刪除{scope === 'code' ? ` ${code} ` : '此帳戶'}未成交的委託與條件單，再以{target.futures ? '範圍市價' : (scope === 'code' ? marketStyleText(target.contract) : null) ?? '整股市價、零股限價'}平掉
                         {scope === 'code' ? ` ${code} ` : '此帳戶'}剩餘部位。只在當日有效；到時若無部位就不送單，不會反手開倉。{APPROVAL}</>
                 )}
             </Summary>

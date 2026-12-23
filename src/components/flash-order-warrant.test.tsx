@@ -350,6 +350,20 @@ describe('平倉：權證先確認能平倉，才取消停損停利', () => {
         expect(JSON.stringify(mocks.notify.mock.calls)).not.toContain('未受保護');
     });
 
+    it('只送出整張、零股沒送（讀不到今天的漲跌停價）：說明留下的零股沒有保護，不說結果不明', async () => {
+        mocks.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 1 }] });
+        mocks.stockExit.mockImplementation(async (...a: unknown[]) => {
+            await (a[4] as { beforeOrders: () => Promise<void> }).beforeOrders();
+            throw Object.assign(new Error('整張分單已送出，零股 200 股未送出'), { oddNotSent: true });
+        });
+        const r = await mount(stk, held(stk, 1200));
+        await arm(r);
+        await act(async () => { await button(r, '平倉').props.onClick(); });
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '平倉只送出整張', body: expect.stringContaining('零股 200 股未送出') }));
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '⚡ 停損停利已取消（未受保護）', body: expect.stringContaining('留下的零股') }));
+        expect(JSON.stringify(mocks.notify.mock.calls)).not.toMatch(/結果不明|結果未知/);
+    });
+
     it('停損停利取消不了：不送出', async () => {
         const sent = vi.fn();
         mocks.stop.mockResolvedValue({ stopped: 0, blocked: ['出場委託處理中'], failed: [], restore: [] });

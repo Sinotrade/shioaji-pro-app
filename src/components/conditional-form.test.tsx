@@ -205,6 +205,20 @@ describe('NewConditionalDialog', () => {
         expect(legs[0]!.send).toEqual({ type: 'MKP' });
     });
 
+    it('二擇一 of a stock matched by periodic auction: 限價 with 成交後刪對應口數 cannot be created, and says what to choose', async () => {
+        const r = render({ code: '6116', security_type: 'STK', exchange: 'TSE', reference: 60, limit_up: 66, limit_down: 54, disposition_match_interval_min: 5 });
+        await click(r, '二擇一');
+        await type(r, '上方價', '65');
+        await type(r, '下方價', '55');
+        await click(r, '成交後刪對應口數');
+        expect(text(r.root)).not.toContain('任一觸發就刪除」');
+        await click(r, '限價');
+        expect(text(r.root)).toContain('任一觸發就刪除」');
+        expect(button(r, '建立').props.disabled).toBe(true);
+        await click(r, '任一觸發就刪除');
+        expect(button(r, '建立').props.disabled).toBe(false);
+    });
+
     it('括號單: tiers must add up; stop / tiers / 移動停損 / 保本 go out as one plan', async () => {
         const r = render();
         await click(r, '括號單');

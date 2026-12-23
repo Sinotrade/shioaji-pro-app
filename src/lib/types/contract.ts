@@ -73,6 +73,8 @@ export interface ContractInfo extends Contract {
     exercise_ratio?: number;
     listing_date?: string;
     issue_size?: number;
+    /** 股票：分盤集合競價約每幾分鐘撮合一次（處置、變更交易分盤、管理股票）；沒有或 0＝逐筆交易 */
+    disposition_match_interval_min?: number | null;
     financial?: string;
     // 組合商品的合成合約（見 ContractComboMeta）— 有此欄位的合約
     // 走組合行情路徑，且不可用一般下單面板下單

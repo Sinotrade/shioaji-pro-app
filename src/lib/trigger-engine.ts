@@ -128,8 +128,9 @@ import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
-import { hasNoDailyLimits } from './no-limit';
+import { hasNoDailyLimits, matchIntervalMin, nextMatchText, refusesMarket, restingOcoProblem } from './no-limit';
 import { noLimitOrderType, noQuoteText, readNoLimitPrice } from './no-limit-price';
+import { todaysContract } from './todays-contract';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
@@ -1175,7 +1176,7 @@ function handleCommand(cmd: Command): unknown {
             ? withHistory({ ...x, group, ocoMode: 'fill' as const }, `與${other} ${t.price} 配成二擇一`) : x), paired];
         commit();
         notify({ kind: 'info', title: old ? `${exitWord(t)}已取代，仍與另一邊二擇一` : '停損停利已配成二擇一',
-            body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量` });
+            body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量${restingPairNote(getCachedContract(t.code), [t, partner])}` });
         return paired;
     }
     if (cmd.op === 'remove') {
@@ -1264,7 +1265,7 @@ export async function addTrigger(t: NewTrigger, contract?: ContractBase, opts?: 
 export async function addTriggerGroup(legs: NewTrigger[], contract: ContractBase, opts?: { account?: Account }): Promise<TriggerOrder[] | null> {
     const prepared: NewTrigger[] = [];
     for (const leg of legs) {
-        const p = withContext(leg, contract, opts?.account);
+        const p = restingOcoProblem(contract, leg) ?? restingOcoProblem(getCachedContract(leg.code), leg) ?? withContext(leg, contract, opts?.account);
         if (typeof p === 'string') {
             notify({ kind: 'err', title: '二擇一未建立', body: p });
             return null;
@@ -1458,12 +1459,18 @@ async function addBackgroundChartExitNow(prepared: NewTrigger, contract: Contrac
         return null;
     }
     const made = backgroundRows().filter(r => r.background.programId === program.id);
-    if (old) notify({ kind: 'info', title: partner ? `${word}已取代，仍與另一邊二擇一（背景執行）` : `${word}已取代（背景執行）`, body: `${old.price} → ${describe(t)}` });
+    if (old) notify({ kind: 'info', title: partner ? `${word}已取代，仍與另一邊二擇一（背景執行）` : `${word}已取代（背景執行）`, body: `${old.price} → ${describe(t)}${partner ? restingPairNote(contract, [t, partner]) : ''}` });
     else if (partner) notify({ kind: 'info', title: '停損停利已配成二擇一（背景執行）',
-        body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量` });
+        body: `${t.code} ${t.kind === 'stop' ? `停損 ${t.price}／停利 ${partner.price}` : `停損 ${partner.price}／停利 ${t.price}`}：一邊成交後，另一邊自動扣掉成交的數量${restingPairNote(contract, [t, partner])}` });
     else notify({ kind: 'info', title: `${kindLabel(t)}（背景執行）`, body: describe(t) });
     return made.find(r => r.kind === t.kind) ?? { ...t, id: backgroundRowId(program.id, t.id) };
 }
+
+/** A chart pair is never refused for a 觸價後限價 side; it is said that the
+ * other side waits while that limit rests (分盤集合競價). */
+const restingPairNote = (contract: Parameters<typeof restingOcoProblem>[0], legs: readonly Pick<TriggerOrder, 'send' | 'orderLot'>[]): string =>
+    legs.some(l => restingOcoProblem(contract, { ...l, ocoMode: 'fill' }))
+        ? '。這檔採分盤集合競價，觸價後限價的那一邊送出後會掛著；成交或取消前，另一邊先不盯價' : '';
 
 /** The contract's tick table for the engine (bands loaded if needed). */
 async function backgroundTickTable(contract: ContractBase) {
@@ -1578,6 +1585,15 @@ export async function setTriggerPaused(id: string, paused: boolean): Promise<voi
  * replaced in one engine step (`execution_replace`), so it is never armed
  * twice, and never left unarmed by a half-done edit. */
 export async function modifyTrigger(id: string, patch: TriggerPatch): Promise<void> {
+    // changed to 觸價後限價 now: as a new one (one saved so keeps it)
+    const list = isBackgroundId(id) ? backgroundRows() : getTriggers();
+    const now = list.find(t => t.id === id);
+    // (a leg left alone has no other side that would wait)
+    const paired = now?.group && list.some(t => t.id !== id && t.group === now.group && t.env === now.env && t.ocoMode === now.ocoMode);
+    if (now && paired && patch.send && now.send?.type !== 'LMT') {
+        const problem = restingOcoProblem(getCachedContract(now.code), { ...now, send: patch.send });
+        if (problem) throw new Error(problem);
+    }
     if (!isBackgroundId(id)) {
         await bus.send({ op: 'modify', id, patch });
         return;
@@ -2708,9 +2724,11 @@ export interface OrderPlan {
     price: number | null;
     futuresPriceType?: 'MKP';
     orderType?: 'ROD' | 'IOC';
-    /** A stock without daily limits: no market order (nor limit prices for
-     * 零股) — priced right before sending, see pricedPlan. */
+    /** No market order of it (no daily limits — nor limit prices for 零股 —
+     * or matched by periodic call auction) — priced right before sending, see pricedPlan. */
     noLimit?: true;
+    /** It waits for the next call auction: minutes between them. */
+    every?: number;
     /** Why a manual send must be confirmed at this price. */
     confirmReason?: string;
 }
@@ -2723,7 +2741,7 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
         return p === null || p === undefined ? ODD_PRICE_MISSING : { price: p };
     }
     const send = t.send ?? { type: 'MKT' as const };
-    if (send.type === 'MKT') return noLimit ? { price: null, noLimit } : { price: null };
+    if (send.type === 'MKT') return refusesMarket(contract) ? { price: null, noLimit: true } : { price: null };
     if (send.type === 'MKP') {
         if (contract.security_type !== 'FUT' && contract.security_type !== 'OPT') return '範圍市價只適用期貨選擇權，未送出';
         return { price: null, futuresPriceType: 'MKP' };
@@ -2744,8 +2762,11 @@ export function orderPlanFor(t: Pick<TriggerOrder, 'orderLot' | 'action' | 'pric
         // only: a stop in a fast market must still go out
         if (beyondWidenedLimits(contract, price, Date.now())) return `限價 ${price} 離參考價太遠，未送出`;
     } else if ((up > 0 && price > up) || (down > 0 && price < down)) return `限價 ${price} 超出漲跌停（${down}～${up}），未送出`;
-    // a 'fill' OCO takes off what filled: the order must end (IOC), not rest
-    return { price, orderType: t.group && t.ocoMode === 'fill' ? 'IOC' : 'ROD' };
+    // a 'fill' OCO takes off what filled: the order must end (IOC), not rest —
+    // except 分盤集合競價, which takes ROD only: the other side waits for it
+    if (!t.group || t.ocoMode !== 'fill') return { price, orderType: 'ROD' };
+    const every = matchIntervalMin(contract);
+    return every === null ? { price, orderType: 'IOC' } : { price, orderType: 'ROD', every };
 }
 /** The limit of a plan without one (no daily limits), read now. */
 async function pricedPlan(op: OrderPlan, t: TriggerOrder, contract: ContractBase, lastPrice: number | undefined): Promise<OrderPlan | string> {
@@ -2753,7 +2774,9 @@ async function pricedPlan(op: OrderPlan, t: TriggerOrder, contract: ContractBase
         // (a time condition is fired by the clock, not by a price)
         const p = t.time ? await readNoLimitPrice(contract, t.action, lastPrice) : await readNoLimitPrice(contract, t.action, undefined, lastPrice);
         if (currentProtectionEnv() !== t.env) return '伺服器或模擬／正式模式已切換';
-        return { ...op, price: p.price, orderType: isOddLot(t.orderLot) ? 'ROD' : noLimitOrderType(contract.code), confirmReason: noQuoteText(p) };
+        const every = isOddLot(t.orderLot) ? null : matchIntervalMin(contract);
+        return { ...op, price: p.price, orderType: isOddLot(t.orderLot) ? 'ROD' : noLimitOrderType(contract), confirmReason: noQuoteText(p),
+            ...(every !== null ? { every } : {}) };
     } catch (e) {
         return e instanceof Error ? e.message : String(e);
     }
@@ -2816,7 +2839,7 @@ function updateExit(id: string, patch: (e: ExitRecord) => ExitRecord) {
 async function sendContext(t: TriggerOrder, env: string): Promise<{ contract: ContractBase; account: Account } | string> {
     let contract: ContractBase;
     try {
-        contract = await readWithin(ensureContract(t.code), ORDER_CONTRACT_WAIT_MS);
+        contract = await todaysContract(await readWithin(ensureContract(t.code), ORDER_CONTRACT_WAIT_MS));
     } catch {
         return '商品資料取得失敗';
     }
@@ -2845,6 +2868,10 @@ const notSentExit = (t: TriggerOrder, rec: ExitRecord, detail: string, held = tr
     if (warn) void sendExitProblemSystemNotification(t.code, roleWord(t), 'not-sent');
 };
 
+/** A limit in place of a market order: remembered also when the send has no
+ * answer, the order may be found later. */
+const limitMarks = (op?: OrderPlan) => (op?.noLimit ? { noLimit: true as const, ...(op.orderType === 'ROD' ? { rests: true as const } : {}) } : {});
+
 function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: number, op?: OrderPlan) {
     const orderId = trade.order.id;
     const odd = isOddLot(t.orderLot);
@@ -2852,8 +2879,8 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
     updateExit(rec.id, e => ({ ...e, status: e.filled >= e.quantity ? 'filled' : 'working', orderId, at: Date.now(),
         // odd-lot exits are ROD limits at the price limit: the rest keeps
         // working until filled or cancelled (reports / 對帳), no IOC settle
-        ...(op?.noLimit ? { noLimit: true as const } : {}),
-        ...(op?.noLimit && op.orderType === 'ROD' ? { rests: true as const } : {}),
+        ...limitMarks(op),
+        ...(op?.every && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}分盤集合競價：限價 ${op.price} ROD，${nextMatchText(op.every)}` } : {}),
         ...(odd && e.filled < e.quantity ? { detail: `${e.detail ? `${e.detail}；` : ''}零股以${op?.noLimit ? `限價 ${op.price}` : '漲跌停價限價'} ROD 送出，依成交回報更新` } : {}) }));
     for (const report of recentReportsFor(envBase(rec.env), orderId)) applyExitReport(report, envBase(rec.env));
     // a resting 觸價後限價 (ROD) settles by its reports / 對帳, not the IOC check
@@ -2864,13 +2891,13 @@ function exitSent(t: TriggerOrder, rec: ExitRecord, trade: Trade, lastPrice: num
         }
     }
     if (getConditionalSettings().notify) notify({ kind: 'ok', title: `${roleWord(t)}${t.time ? '已送出' : '觸發'}`,
-        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.noLimit ? `限價 ${op.price} ` : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）` });
+        body: `${t.code} ${t.time ? '時間到' : `@${lastPrice}`} → ${op?.noLimit ? `限價 ${op.price} ` : exitStyleLabel(t)}${t.action === 'Buy' ? '買' : '賣'} ${qtyText(t, rec.quantity)}${creditNote(t)}（${orderStatusWithNumber(trade)}）${op?.every ? `；${nextMatchText(op.every)}${t.group && t.ocoMode === 'fill' ? '。成交或取消前，另一邊先不盯價' : ''}` : ''}` });
 }
 
-function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, e: unknown) {
+function exitUnknown(t: TriggerOrder, rec: ExitRecord, message: string, e: unknown, op?: OrderPlan) {
     const orderId = unknownOrderId(e);
     const sent = sentOrderOf(e);
-    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now(), ...(orderId ? { orderId } : {}), ...(sent ? { sent } : {}) }));
+    updateExit(rec.id, x => ({ ...x, status: 'unknown', detail: `送單結果未知：${message}`, at: Date.now(), ...limitMarks(op), ...(orderId ? { orderId } : {}), ...(sent ? { sent } : {}) }));
     notify({ kind: 'err', title: `${t.time ? roleWord(t) : '觸價單'}結果未知`,
         body: `${t.code} ${protects(t) ? `${unknownExitText(roleWord(t))}；系統不會自動重送（${message}）` : `${message} — 請至委託／持倉手動對帳；系統不會自動重送`}${triggers.some(x => x.bracketId && x.ocoLock === rec.id) ? '。停損停利先暫停' : ''}` });
     if (protects(t)) void sendExitProblemSystemNotification(t.code, roleWord(t), 'unknown');
@@ -2983,7 +3010,7 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         if (notStarted(e)) notSentExit(t, rec, message, !opens);
-        else exitUnknown(t, rec, message, e);
+        else exitUnknown(t, rec, message, e, op);
     }
 }
 
@@ -3084,7 +3111,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
         const message = e instanceof Error ? e.message : String(e);
         const f = box.fired;
         if (!f) { refused(message); return; } // nothing fired: still 待確認 (if it was)
-        if (!notStarted(e)) { exitUnknown(f.t, f.rec, message, e); return; }
+        if (!notStarted(e)) { exitUnknown(f.t, f.rec, message, e, op); return; }
         if (f.t.bracketId) { notSentExit(f.t, f.rec, message); return; }
         // refused after firing, nothing sent: back to 待確認; the siblings are
         // re-armed and re-evaluated against the latest price

@@ -101,6 +101,13 @@ it('沒有漲跌幅限制的 ETF：市價停用並寫原因；一般股票照常
     expect(btn('MKT')!.props.disabled).toBe(false);
 });
 
+it('分盤集合競價的股票：市價、IOC、FOK 停用並寫原因', async () => {
+    await mount({ ...stk, limit_up: 110, limit_down: 90, disposition_match_interval_min: 5 } as ContractInfo);
+    for (const label of ['MKT', 'IOC', 'FOK']) expect(btn(label)!.props.disabled).toBe(true);
+    expect(btn('ROD')!.props.disabled).toBe(false);
+    expect(text(view.root.findAll(n => n.props['data-testid'] === 'ticket-warrant-market')[0]!)).toContain('約每 5 分鐘');
+});
+
 it('括號單：國內標的權證可開（出場市價有漲跌幅）；外國標的停用並寫原因', async () => {
     const toggle = () => view.root.findAll(n => n.type === 'button' && n.props['data-testid'] === 'ticket-bracket-toggle')[0]!;
     await mount(wrt);

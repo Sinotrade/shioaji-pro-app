@@ -1,4 +1,4 @@
-import { hasNoDailyLimits, NO_LIMIT_TEXT } from '../lib/no-limit';
+import { refusesMarket, restText } from '../lib/no-limit';
 import { canTrade } from '../lib/account-tradable';
 import { voiceIntentSend } from '../lib/broadcast/broadcast-intent';
 // src/components/bottom-dock-positions.tsx — 持倉 tab：響應式欄位、
@@ -342,7 +342,7 @@ export function PositionsPane({
                 throw e;
             }
         }
-        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity, noLimit: hasNoDailyLimits(contract) };
+        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity, rest: refusesMarket(contract) ? restText(contract) : null };
     };
 
     // 平/反 are one-click market orders on the whole position — locked by
@@ -351,14 +351,14 @@ export function PositionsPane({
         if (busyCode || busy) return;
         setBusyCode(p.code);
         try {
-            const { exit, qty, noLimit } = await closeOne(p, mode2);
+            const { exit, qty, rest } = await closeOne(p, mode2);
             notify({
                 kind: 'ok',
                 title: mode2 === 'close' ? '⏹ 平倉單已送出' : '🔄 反手單已送出',
                 // 平倉／反手量＝持倉數量：遮金額時不露，之後才開也會重遮（#268）
-                body: `${p.code} ${noLimit ? '限價' : '市價'}${exit === 'Buy' ? '買' : '賣'} ${secretMoney(
+                body: `${p.code} ${rest ? '限價' : '市價'}${exit === 'Buy' ? '買' : '賣'} ${secretMoney(
                     isStockPosition(p) ? fmtStockLots(qty) : `${qty} 口`,
-                )}${noLimit ? `（這檔不收市價）；${NO_LIMIT_TEXT.rest}` : ''}`,
+                )}${rest ? `（這檔不收市價）；${rest}` : ''}`,
             });
             onChanged();
         } catch (e) {

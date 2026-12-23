@@ -1,0 +1,57 @@
+// src/lib/todays-contract.ts — the App's copy of a stock may be yesterday's
+// (the computer slept through the day's update): its price limits, and whether
+// it is matched by periodic call auction, may have changed overnight. Read
+// again right before an order that depends on them.
+
+import { taipeiParts } from './conditional/session';
+import { primeContract } from './contracts-cache';
+import { resolveContract } from './shioaji';
+import type { ContractBase, ContractInfo } from './types/contract';
+
+/** An exit does not wait longer for it: then the copy is used. */
+export const CONTRACT_WAIT_MS = 1000;
+
+export function isTodays(date: string): boolean {
+    const p = taipeiParts(Date.now());
+    return date.replaceAll('/', '-') === `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
+}
+
+/** Reads by code. One order asks more than once (the engine, then the order
+ * helper): it waits once, and a read that did not help is not repeated at
+ * once. An answer after the wait still updates the App's copy. */
+const reads = new Map<string, { at: number; until: number; read: Promise<ContractInfo | null> }>();
+const RETRY_MS = 5000;
+
+function readContract(code: string): { until: number; read: Promise<ContractInfo | null> } {
+    const now = Date.now();
+    const known = reads.get(code);
+    // (a clock set back does not keep an old read)
+    if (known && now >= known.at && now < known.at + RETRY_MS) return known;
+    const read = Promise.resolve().then(() => resolveContract(code, 'STK')).then(fresh => {
+        if (!fresh || fresh.code !== code || !fresh.update_date) return null;
+        try { primeContract(fresh); } catch { /* the copy in the App stays as it is */ }
+        return fresh;
+    }).catch(() => null);
+    const entry = { at: now, until: now + CONTRACT_WAIT_MS, read };
+    reads.set(code, entry);
+    return entry;
+}
+
+/** null: the App's copy is old and reading it again from the server failed or
+ * took too long. What the server answers is taken as today's. */
+export async function readTodaysContract<T extends ContractBase>(contract: T): Promise<T | null> {
+    const date = (contract as Partial<ContractInfo>).update_date;
+    if (contract.security_type !== 'STK' || contract.region === 'US' || !date || isTodays(date)) return contract;
+    const { until, read } = readContract(contract.code);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fresh = await Promise.race([
+        read,
+        new Promise<null>(done => { timer = setTimeout(() => done(null), Math.max(0, until - Date.now())); }),
+    ]).finally(() => clearTimeout(timer));
+    return fresh ? { ...contract, ...fresh } : null;
+}
+
+/** For an order that goes out even so (a stop): the App's copy when today's is not read. */
+export async function todaysContract<T extends ContractBase>(contract: T): Promise<T> {
+    return await readTodaysContract(contract) ?? contract;
+}
