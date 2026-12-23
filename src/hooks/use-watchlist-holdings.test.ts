@@ -40,6 +40,9 @@ const noWrites = () => {
     for (const write of [api.createWatchlist, api.deleteWatchlist, api.renameWatchlist,
         api.addWatchlistContracts, api.removeWatchlistContracts, api.syncWatchlist]) expect(write).not.toHaveBeenCalled();
 };
+/** 存檔前讀不到清單時會隔 0.5 秒再讀一次 */
+const secondRead = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+
 beforeEach(() => {
     vi.clearAllMocks();
     data.clear();
@@ -268,6 +271,7 @@ it('a re-read from holdings also clears another list’s rejected save, so switc
     api.syncWatchlist.mockRejectedValue(new Error('rejected'));
     api.fetchWatchlists.mockRejectedValue(new Error('offline'));
     await act(async () => { state.reorderSymbol('B', 'A'); });
+    await secondRead();
     expect(state.loadError).toBe(true);
     await act(async () => { state.setActiveList(HOLDINGS_ID); });
     api.fetchWatchlists.mockResolvedValue([two]);
@@ -275,7 +279,8 @@ it('a re-read from holdings also clears another list’s rejected save, so switc
     await act(async () => { state.setActiveList(list.id); });
     expect(state).toMatchObject({ loading: false, loadError: false });
     expect(codes()).toEqual(['A', 'B']);
-    expect(api.syncWatchlist).toHaveBeenCalledTimes(1);
+    // 存檔前讀不到清單就不寫入
+    expect(api.syncWatchlist).not.toHaveBeenCalled();
 });
 
 it('reads unread holdings only once 庫存 is the active list', async () => {
@@ -358,6 +363,7 @@ it('after a failed save, a failed re-read from holdings still leaves a retry on 
     api.syncWatchlist.mockRejectedValue(new Error('offline'));
     api.fetchWatchlists.mockRejectedValue(new Error('offline'));
     await act(async () => { state.reorderSymbol('A', 'B'); });
+    await secondRead();
     await act(async () => { state.setActiveList(HOLDINGS_ID); });
     await act(async () => { await state.reloadFromServer(); });
     await act(async () => { state.setActiveList(list.id); });
@@ -397,7 +403,10 @@ it('a later successful save clears an older failure even when the recovery read 
     // 第二次存檔成功、讀回也成功；之後那次復原讀取失敗
     api.syncWatchlist.mockImplementation(async (_id: string, contracts: typeof two.contracts) => {
         api.fetchWatchlists.mockReset();
-        api.fetchWatchlists.mockResolvedValueOnce([{ ...two, contracts }]).mockRejectedValue(new Error('offline'));
+        api.fetchWatchlists.mockResolvedValueOnce([{ ...two, contracts }]);
+        // 第三次存檔前的讀取
+        if (api.syncWatchlist.mock.calls.length === 2) api.fetchWatchlists.mockResolvedValueOnce([{ ...two, contracts }]);
+        api.fetchWatchlists.mockRejectedValue(new Error('offline'));
     });
     await act(async () => { state.reorderSymbol('A', 'B'); });
     await act(async () => { state.setActiveList(HOLDINGS_ID); });
@@ -405,9 +414,11 @@ it('a later successful save clears an older failure even when the recovery read 
     await act(async () => { state.reorderSymbol('B', 'A'); });
     await act(async () => { state.reorderSymbol('A', 'B'); });
     await act(async () => { fail(new Error('offline')); });
+    await secondRead();
     expect(state).toMatchObject({ loading: false, loadError: false });
     expect(codes()).toEqual(['B', 'A']);
     const saves = api.syncWatchlist.mock.calls.length;
+    api.fetchWatchlists.mockReset().mockResolvedValue([two]);
     await act(async () => { state.reorderSymbol('A', 'B'); });
     expect(api.syncWatchlist.mock.calls.length).toBe(saves + 1);
     expect(codes()).toEqual(['A', 'B']);
