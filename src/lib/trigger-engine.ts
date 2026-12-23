@@ -133,7 +133,7 @@ import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
 import { ACTIVE_ORDER_STATUSES, type Action, type FuturesOCType, type StockOrderCond, type StockOrderLot, type Trade } from './types/order';
 import { triggerCreditProblem, triggerCreditText } from './trigger-credit';
-import { orderStatusLabel, orderStatusWithNumber } from './order-status-label';
+import { orderStatusWithNumber, tradeStatusLabel } from './order-status-label';
 
 /** Why protection resumed with a first-tick check (#144). */
 /** `rearm`: a background trigger turned back on in a new session (#201). */
@@ -3107,7 +3107,7 @@ export function applyExitTrade(trade: Trade, opts: { settle?: boolean; account?:
             if (isUnsettled(next) && ACTIVE_ORDER_STATUSES.has(trade.status.status)) next = { ...next, status: 'working', detail: undefined, at: Date.now() };
             if ((next.status === 'working' || isUnsettled(next)) && ended) {
                 next = { ...next, status: 'incomplete', at: Date.now(),
-                    detail: `出場委託${orderStatusLabel(trade.status.status, trade.order.ordno, trade.order.id)}，剩餘 ${next.quantity - next.filled} 待確認；請按「對帳」確認` };
+                    detail: `出場委託${tradeStatusLabel(trade)}，剩餘 ${next.quantity - next.filled} 待確認；請按「對帳」確認` };
             }
             return next;
         });

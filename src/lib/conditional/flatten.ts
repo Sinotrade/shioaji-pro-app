@@ -229,6 +229,11 @@ export function noTradeAccounts(scope: FlattenScope): Account[] {
 
 /** A fill just reported: the position is read again this long after it. */
 const REREAD_DELAY_MS = 1000;
+/** The positions show a fill within 5.3 s as measured: read again this often for it. */
+const FILL_REREADS = 6;
+/** A buy listed this recently may not be shown yet; the computer's clock may be
+ * off by 5 s. Only decides whether to wait for it and name it, never what is sold. */
+const YOUNG_BUY_MS = 11_000;
 /** Longest wait for the stock positions read before the cancels. */
 const BASELINE_TIMEOUT_MS = 3000;
 /** Waiting for a second read, when only that is missing. */
@@ -349,6 +354,8 @@ async function cancelStockForFlatten(t: Trade, account: Account, sameServer: Ser
             if (same.length === 1) row = same[0]!;
         }
     }
+    // read back as another order: it says nothing of this one
+    if (row && (row.order.id !== order.id || row.order.quantity !== order.quantity || otherBookNo(order, row.order.ordno))) row = null;
     const dealtNow = () => Math.max(before, reported, row?.status.deal_quantity || 0);
     const dealt = dealtNow();
     watch.stock.push({ key: `S:${account.broker_id}:${account.account_id}:${contract.target_code || contract.code}`,
@@ -372,6 +379,16 @@ function recentFills(trades: Trade[], scope: FlattenScope, account: Account): Ma
         recent.set(code, [...recent.get(code) ?? [], `${t.order.id}:${dealtLots(t)}`].sort());
     }
     return recent;
+}
+
+/** Shares bought moments ago per product: the positions may not show them yet. */
+function youngBuys(rows: Trade[], recent: Map<string, string[]>): Map<string, number> {
+    const bought = new Map<string, number>();
+    for (const t of rows) for (const d of t.status.deals ?? []) {
+        const n = cashShares(t, d.quantity);
+        if (n > 0 && recent.has(productOf(t)) && Date.now() - d.ts * 1000 < YOUNG_BUY_MS) bought.set(productOf(t), (bought.get(productOf(t)) ?? 0) + n);
+    }
+    return bought;
 }
 
 /** What the shares held before the cancels leave open: `recent` fills they may
@@ -551,6 +568,10 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         const doubt = doubts.get(account);
         /** products of which more may be held than is closed for certain */
         const unsure = new Set<string>();
+        const young = doubt ? youngBuys(doubt.rows, doubt.recent) : new Map<string, number>();
+        /** bought moments ago and not shown (yet) */
+        const missing = new Map<string, number>();
+        let first: Map<string, number> | null = null;
         let plan: FlattenPlan;
         try {
             const started = performance.now();
@@ -564,14 +585,23 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 const added = filledSince(doubt?.rows ?? [], rows ?? [], watch.stock, prefix);
                 expected = new Map();
                 unsure.clear();
+                missing.clear();
+                first ??= now;
                 let open = false;
                 for (const code of new Set([...added.keys(), ...doubt?.recent.keys() ?? []])) {
-                    if (!base) { expected.set(code, null); continue; }
-                    const before = base.get(code) ?? 0, more = added.get(code) ?? 0, n = now.get(code) ?? 0;
+                    const more = added.get(code) ?? 0, n = now.get(code) ?? 0;
+                    if (!base) {
+                        // nothing to count from: what is shown, less what may be gone
+                        const by = heldByFills(account, code, doubt?.rows ?? [], more);
+                        expected.set(code, by && n ? by.sure : null);
+                        if (by && n) unsure.add(code);
+                        continue;
+                    }
+                    const before = base.get(code) ?? 0;
                     const recent = doubt?.recent.get(code);
                     if (!recent) {
                         expected.set(code, before + more);
-                        open ||= n !== before + more && i < 2;
+                        open ||= n !== before + more && i < FILL_REREADS;
                         continue;
                     }
                     const by = heldByFills(account, code, doubt!.rows, more);
@@ -584,10 +614,14 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                     if (confirmed) continue;
                     if (by.certain) {
                         // bought, and not shown yet
-                        open ||= Math.abs(n) < Math.abs(by.total!) && i < 2;
+                        open ||= Math.abs(n) < Math.abs(by.total!) && i < FILL_REREADS;
                     } else if (by.sure !== n) {
                         unsure.add(code);
                         open ||= !!by.settling && performance.now() - started < SECOND_READ_MS;
+                    }
+                    if (!by.certain && young.has(code) && n === (first.get(code) ?? 0) && n >= 0) {
+                        missing.set(code, young.get(code)!);
+                        open ||= i < FILL_REREADS;
                     }
                 }
                 if (!open) break;
@@ -604,9 +638,13 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         for (const [code, n] of expected) {
             const now = shown.get(code) ?? 0;
             if (plan.skipped.some(s => s.code === code) || watch.blocked.has(prefix + code)) continue;
-            if (n === null ? !now : now * n >= 0 && Math.abs(n) > Math.abs(now)) result.notSent.push(n === null
+            const absent = n === null ? 0 : now * n >= 0 ? Math.max(Math.abs(n) - Math.abs(now), missing.get(code) ?? 0) : 0;
+            if (n === null ? now : !absent) continue;
+            result.notSent.push(n === null
                 ? `${code}：刪單時有成交，剩餘股數無法核對；請核對持倉`
-                : `${code}：可能還有 ${secretMoney(Math.abs(n) - Math.abs(now))} 股還沒出現在持倉，未平倉；請核對持倉`);
+                : `${code}：可能還有 ${secretMoney(absent)} 股還沒出現在持倉，未平倉；請核對持倉`);
+            if (!plan.orders.some(o => o.code === code)) result.remaining.push({ account: account as AccountRef, code,
+                action: n !== null && n < 0 ? 'Buy' : 'Sell', quantity: absent, market: 'stock', unconfirmed: true });
         }
         for (let o of plan.orders) {
             const key = prefix + o.code;
