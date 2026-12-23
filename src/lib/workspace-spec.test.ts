@@ -3,9 +3,11 @@ import specSchema from '../../schemas/workspace-spec-v1.schema.json';
 import {
     BLOCK_META,
     CHART_INTERVALS,
+    isChartInterval,
     DEFAULT_WORKSPACE,
     LAYOUT_PRESETS,
     sanitizeWorkspace,
+    standardWorkspace,
     type Workspace,
 } from './workspace';
 import {
@@ -13,6 +15,7 @@ import {
     checkWorkspaceSpec,
     compactVertical,
     resolveWorkspaceSpecContracts,
+    CHART_INTERVAL_PATTERN,
     WORKSPACE_SPEC_SCHEMA_ID,
     WORKSPACE_SPEC_SETTINGS,
     WORKSPACE_SPEC_VERSION,
@@ -66,18 +69,34 @@ function errorsOf(spec: unknown, ws: Workspace = base()) {
 
 describe('workspaceToSpec', () => {
     it('reads presets on the 24-column grid with defaults omitted', () => {
-        const spec = workspaceToSpec(DEFAULT_WORKSPACE);
+        const spec = workspaceToSpec(LAYOUT_PRESETS.find((p) => p.name === '當沖交易')!.workspace);
         expect(spec.version).toBe(1);
         expect(spec.columns).toBe(24);
         expect(spec.panels[0]).toEqual({
-            id: 'watchlist-0',
-            type: 'watchlist',
+            id: 'chart-dt',
+            type: 'chart',
             x: 0,
             y: 0,
-            w: 4,
-            h: 14,
+            w: 13,
+            h: 15,
             pin: null,
         });
+    });
+
+    it('reads the standard preset losslessly on 288 columns; an explicit 24 still packs without overlap', () => {
+        const xw = (columns?: 24) => Object.fromEntries(workspaceToSpec(DEFAULT_WORKSPACE, columns).panels.map((p) => [p.id, [p.x, p.w]]));
+        expect(workspaceToSpec(DEFAULT_WORKSPACE).columns).toBe(288);
+        expect(xw()).toMatchObject({ 'watchlist-0': [0, 55], 'intraday-0': [55, 60], 'chart-0': [115, 113], 'flash-0': [228, 60] });
+        expect(xw(24)).toMatchObject({ 'watchlist-0': [0, 5], 'intraday-0': [5, 5], 'chart-0': [10, 9], 'flash-0': [19, 5] });
+    });
+
+    it('the watchlist defaults of the panel are not in the spec: a kept panel keeps them, the spec cannot set them', () => {
+        const spec = workspaceToSpec(DEFAULT_WORKSPACE);
+        expect(JSON.stringify(spec)).not.toMatch(/watchDefaults|spark/);
+        const next = buildWorkspaceFromSpec(DEFAULT_WORKSPACE, valid(spec, DEFAULT_WORKSPACE).normalized);
+        expect(next.blocks).toEqual(DEFAULT_WORKSPACE.blocks);
+        const wrong = { ...spec, panels: spec.panels.map((p) => p.type === 'watchlist' ? { ...p, settings: { watchDefaults: {} } } : p) };
+        expect(checkWorkspaceSpec(wrong, DEFAULT_WORKSPACE)).toMatchObject({ valid: false, errors: [{ code: 'unknown_setting' }] });
     });
 
     it('falls back to 288 columns when a panel is off the coarse grid', () => {
@@ -252,6 +271,13 @@ describe('checkWorkspaceSpec', () => {
         ]);
     });
 
+    it('accepts custom N-minute intervals 1–240 (#444)', () => {
+        const spec = ok();
+        spec.panels.push({ id: 'chart3', type: 'chart', x: 0, y: 20, w: 8, h: 7, settings: { interval: '3m' } });
+        spec.panels.push({ id: 'chart4', type: 'chart', x: 8, y: 20, w: 8, h: 7, settings: { interval: '241m' } });
+        expect(errorsOf(spec)).toEqual([['panels[5].settings.interval', 'invalid_value']]);
+    });
+
     it('rejects pin together with link_group', () => {
         const spec = ok();
         spec.panels[2] = { ...spec.panels[2]!, pin: 'TXFR1', link_group: 'A' };
@@ -387,6 +413,20 @@ describe('workspace revisions', () => {
 });
 
 describe('buildWorkspaceFromSpec', () => {
+    it('keeps 自動滿版 and the 一般／閃電 choice, which the spec does not show', () => {
+        const current = standardWorkspace(27);
+        current.blocks = current.blocks.map((b) => (b.type === 'flash' ? { ...b, flashView: 'ticket' as const } : b));
+        const spec = workspaceToSpec(current);
+        expect(JSON.stringify(spec)).not.toMatch(/fillHeight|flashView/);
+        const checked = valid(spec, current);
+        const next = buildWorkspaceFromSpec(current, checked.normalized!);
+        expect(next.fillHeight).toBe(true);
+        expect(next.blocks.find((b) => b.type === 'flash')!.flashView).toBe('ticket');
+        const { fillHeight: _fill, ...plain } = current;
+        expect('fillHeight' in buildWorkspaceFromSpec(plain, checked.normalized!)).toBe(false);
+        expect(workspaceRevision(current)).not.toBe(workspaceRevision(plain));
+    });
+
     it('builds the issue #331 research layout (25% / 50% / 25%)', () => {
         const spec: WorkspaceSpecV1 = {
             version: 1,
@@ -509,7 +549,12 @@ describe('workspace spec JSON schema', () => {
         expect(specSchema.properties.version.const).toBe(WORKSPACE_SPEC_VERSION);
         expect(specSchema.properties.columns.enum).toEqual([24, 288]);
         expect(specSchema.$defs.panel.properties.type.enum).toEqual(Object.keys(BLOCK_META));
-        expect(specSchema.$defs.chartSettings.properties.interval.enum).toEqual([...CHART_INTERVALS]);
+        expect(specSchema.$defs.chartSettings.properties.interval.examples).toEqual([...CHART_INTERVALS]);
+        expect(specSchema.$defs.chartSettings.properties.interval.pattern).toBe(CHART_INTERVAL_PATTERN);
+        // schema 的 pattern 與驗證器（isChartInterval）同一個值域（#444）
+        const re = new RegExp(CHART_INTERVAL_PATTERN);
+        for (const v of ['1m', '3m', '45m', '99m', '100m', '199m', '230m', '240m', '1D', '0m', '241m', '250m', '05m', '1000m', '3M', '1d'])
+            expect(re.test(v), v).toBe(isChartInterval(v));
         expect(Object.keys(specSchema.$defs.chartSettings.properties)).toEqual(
             Object.keys(WORKSPACE_SPEC_SETTINGS.chart!),
         );

@@ -79,6 +79,15 @@ describe('per-account failures keep the last good data', () => {
     });
 });
 
+describe('US index guard', () => {
+    it('never sends an order for a US index (the wire contract is hard-coded STK)', async () => {
+        m.send.mockClear();
+        const err = await placeUsOrder({ code: 'COMP', exchange: 'NASDAQ', security_type: 'IND' }, { action: 'Buy', price: '1', quantity: 1, price_type: 'LMT', time_in_force: 'DAY' }, H1).catch((e: unknown) => e);
+        expect(err).toMatchObject({ message: '指數不能下單', mutationNotStarted: true });
+        expect(m.send).not.toHaveBeenCalled();
+    });
+});
+
 describe('balance refresh after US order mutations', () => {
     it('requests a refresh after place, cancel and reduce (sent or unknown), not when never sent', async () => {
         const seen = vi.fn();

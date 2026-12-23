@@ -63,6 +63,8 @@ import {
     projectAnchors,
     resolveDrawingAnchor,
     shapeOf,
+    shiftAnchorsByBars,
+    estimateBarSeconds,
     unprojectPoint,
     type DragPlan,
     type OhlcBar,
@@ -72,12 +74,29 @@ import {
 import { DrawingHistory, type HistoryStep } from '../lib/chart-drawing-history';
 import { sanitizeFibOptions, type FibOptions } from '../lib/chart-drawing-fib';
 import { DrawingLayer, type DrawingDraft, type MeasureOverlay } from '../lib/chart-drawing-layer';
+import { isComposingKey, keyboardHeld, layerOpen } from '../lib/shortcuts/guards';
+import { matchesShortcut } from '../lib/shortcuts/match';
 import { escStackDepth } from './use-esc-close';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import type { ContractBase } from '../lib/types/contract';
-import { formatToTick, roundToTick } from '../lib/utils/ticksize';
+import { formatToTick, roundToTick, stepPrice } from '../lib/utils/ticksize';
 import { fmtNum } from '../lib/utils/format';
 import { useNumberGrouping } from '../lib/number-format-prefs';
+
+// 方向鍵微調（#457）：←→ 一根 K 棒、↑↓ 一個跳動價位，Shift 一次 10 倍。
+// 帶 Ctrl／⌘／Alt 的組合鍵是系統或其他功能的，不攔。
+export const NUDGE_SHIFT_MULTIPLIER = 10;
+export function nudgeOf(e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'>): { bars: number; ticks: number } | null {
+    if (e.ctrlKey || e.metaKey || e.altKey) return null;
+    const n = e.shiftKey ? NUDGE_SHIFT_MULTIPLIER : 1;
+    switch (e.key) {
+        case 'ArrowLeft': return { bars: -n, ticks: 0 };
+        case 'ArrowRight': return { bars: n, ticks: 0 };
+        case 'ArrowUp': return { bars: 0, ticks: n };
+        case 'ArrowDown': return { bars: 0, ticks: -n };
+        default: return null;
+    }
+}
 
 // 複製出來的物件往右下偏這麼多像素 — 一眼看得出是兩個物件
 const DUPLICATE_OFFSET_PX = 24;
@@ -171,14 +190,11 @@ export function orderLockKeyOf(
     return e.code === 'KeyL' || (e.key ?? '').toLowerCase() === 'l';
 }
 
-// Alt＋字母切換工具（用 code：macOS 的 Option 會把 e.key 變成特殊符號）
+// 切換工具的快捷鍵（預設 Alt＋字母，設定 → 快捷鍵 可以改）
 export function toolShortcutOf(
-    e: Pick<KeyboardEvent, 'code' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+    e: Pick<KeyboardEvent, 'code' | 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
 ): DrawingToolId | null {
-    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null;
-    const m = /^Key([A-Z])$/.exec(e.code ?? '');
-    if (!m) return null;
-    return DRAWING_TOOL_DEFS.find((d) => d.shortcut === m[1])?.tool ?? null;
+    return DRAWING_TOOL_DEFS.find((d) => matchesShortcut(`draw.${d.tool}`, e))?.tool ?? null;
 }
 
 export interface Box {
@@ -187,6 +203,12 @@ export interface Box {
     right: number;
     bottom: number;
 }
+
+// 「隱藏全部畫圖」（#406）是這張圖怎麼看，不是畫圖的內容：不寫進物件、不進復原，同商品的
+// 其他圖不受影響。依面板記到關閉視窗為止（切版面、拉走分頁再回來仍一致），不存檔 —
+// 重開 App 一律顯示。沒有面板 id 的圖（彈出視窗）只記在元件裡。
+const allHiddenPanels = new Set<string>();
+const NO_DRAWINGS: Drawing[] = [];
 
 export interface ChartDrawingsApi {
     // UI 根節點的 capture 防線；序號也供下單入口核對本次武裝。
@@ -217,7 +239,10 @@ export interface ChartDrawingsApi {
     remove: () => void;
     removeOne: (id: string) => void;
     clearAll: () => void;
-    showAll: () => void;
+    showAll: () => void; // 物件各自的隱藏與這張圖的「隱藏全部」都解除
+    // 這張圖隱藏全部畫圖（#406）：不畫、點不到、不吸附；一開始畫或編輯就自動恢復顯示
+    allHidden: boolean;
+    setAllHidden: (v: boolean) => void;
     lockAll: () => void; // 有未鎖定的就全部鎖定，否則全部解鎖
     allLocked: boolean;
     // 水平線可直接輸入精確價格（拖曳只能拖到游標所在的價位）
@@ -253,6 +278,8 @@ export interface ChartDrawingsApi {
     hostSize: { width: number; height: number };
     themeMode: DrawingThemeMode;
     symbolKey: string;
+    // 這張圖寫入畫圖時用的 writer；設定視窗以它判斷哪些改動來自別處
+    writer: string;
     shareContinuousMonth: boolean;
     setShareContinuousMonth: (v: boolean) => void;
     // 點工具列時把鍵盤焦點交回圖表（WebKit 點按鈕不會給它焦點）
@@ -262,6 +289,8 @@ export interface ChartDrawingsApi {
     // 委託線拖曳判斷用：游標下有沒有畫圖物件（選取中／其他）、畫圖是否
     // 正在用滑鼠（有選取、量測顯示中）
     drawingAt: (ev: { clientX: number; clientY: number }) => DrawingHit;
+    // 主圖座標，供未經滑鼠按下事件的點擊（例如觸控）檢查。
+    editableTextAt: (pt: Point) => string | null;
     drawingBusy: () => boolean;
     // 游標（clientY）是否在畫圖物件的價格軸標籤範圍內
     drawingLabelAt: (clientY: number) => boolean;
@@ -281,8 +310,12 @@ function handlesVisible(selectedIds: readonly string[], d: Pick<Drawing, 'id' | 
     return selectedIds.includes(d.id) && (selectedIds.length > 1 || !d.locked);
 }
 
+const isEditableText = (d: Drawing) => d.tool === 'text' && !d.locked;
+
 export function useChartDrawings(opts: {
     contract: ContractBase;
+    // 面板 id：記住這個面板的「隱藏全部畫圖」用
+    panelId?: string;
     // 週期／交易時段等會替換投影資料的 context。
     contextKey?: string;
     hostRef: React.RefObject<HTMLDivElement | null>;
@@ -291,8 +324,7 @@ export function useChartDrawings(opts: {
     getTimes: () => number[];
     // 磁吸用的 K 棒（開高低收）
     getBars?: () => readonly OhlcBar[];
-    // 交易模式（點價買賣／停損／停利／警示）武裝時交出滑鼠 — 那一下
-    // 點擊屬於下單，畫圖不能攔截
+    // 交易模式（點價買賣／停損／停利／警示）優先，只有可編輯的文字保留雙擊編輯。
     tradeArmed: boolean;
     // 使用者動了左側工具列 = 要回畫圖／瀏覽模式，請頂端解除交易模式。
     // 兩種模式一次只能有一種生效。
@@ -306,6 +338,8 @@ export function useChartDrawings(opts: {
     pnlPerPoint?: number | null;
     // 圖表背景色：畫圖標籤的描邊（halo）用
     chartBackground?: string;
+    // 沒在畫圖時的十字線模式（#422 設定「十字線自由移動」）；缺省＝不改圖表原本的模式
+    crosshairMode?: CrosshairMode;
 }): ChartDrawingsApi {
     const { contract, hostRef, chartRef, seriesRef, getTimes, tradeArmed } = opts;
     const themeMode = opts.themeMode ?? 'dark';
@@ -316,6 +350,8 @@ export function useChartDrawings(opts: {
     const symbolKey = drawingSymbolKey(contract, settings.shareContinuousMonth);
     const contextKey = `${contract.security_type}:${contract.code}:${symbolKey}:${opts.contextKey ?? ''}`;
     const drawings = useDrawings(symbolKey);
+    const { panelId } = opts;
+    const [allHidden, setAllHiddenState] = useState(() => !!panelId && allHiddenPanels.has(panelId));
     const [tool, setTool] = useState<DrawingToolId | null>(null);
     const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
     const [editingTextId, setEditingTextId] = useState<string | null>(null);
@@ -353,6 +389,8 @@ export function useChartDrawings(opts: {
         tool,
         selectedIds,
         drawings,
+        // 圖上看得到的：畫、命中、吸附都只看這份；編輯與復原用 drawings
+        shown: allHidden ? NO_DRAWINGS : drawings,
         symbolKey,
         contextKey,
         settings,
@@ -393,6 +431,19 @@ export function useChartDrawings(opts: {
         saveDrawingSettings(patch);
     }, [enterDrawingMode]);
 
+    const markAllHidden = useCallback((v: boolean) => {
+        if (panelId) {
+            if (v) allHiddenPanels.add(panelId);
+            else allHiddenPanels.delete(panelId);
+        }
+        stateRef.current.shown = v ? NO_DRAWINGS : stateRef.current.drawings;
+        setAllHiddenState(v);
+    }, [panelId]);
+    // 畫圖、選取、編輯、復原都先恢復顯示：不會在看不見的物件上動手，新畫的也一定看得到
+    const reveal = useCallback(() => {
+        if (stateRef.current.shown !== stateRef.current.drawings) markAllHidden(false);
+    }, [markAllHidden]);
+
     // ── 復原 ─────────────────────────────────────────────────────────
     const bumpHistory = useCallback(() => setHistoryVer((v) => v + 1), []);
     const beginOperation = useCallback(() => {
@@ -428,6 +479,7 @@ export function useChartDrawings(opts: {
     const tx = useCallback(
         (fn: () => void, tag?: string) => {
             enterDrawingMode();
+            reveal();
             beginOperation();
             // 物件列表／樣式／刪除等操作接手時，先撤回尚未結束的拖曳。
             cancelDragRef.current?.();
@@ -441,12 +493,13 @@ export function useChartDrawings(opts: {
                 bumpHistory();
             }
         },
-        [beginOperation, bumpHistory, writer, enterDrawingMode],
+        [beginOperation, bumpHistory, writer, enterDrawingMode, reveal],
     );
 
     const applyHistory = useCallback(
         (step: HistoryStep | null) => {
             if (!step) return;
+            reveal();
             // 鎖內檢查整個商品與操作序號；保留等待期間新建的歷史。
             historyBusyRef.current = true;
             const sequence = operationSequenceRef.current;
@@ -463,7 +516,7 @@ export function useChartDrawings(opts: {
                 pendingHistoryRef.current = null;
             }, () => sequence === operationSequenceRef.current));
         },
-        [bumpHistory, writer],
+        [bumpHistory, writer, reveal],
     );
     const undo = useCallback(() => {
         if (historyBusyRef.current) return;
@@ -510,6 +563,10 @@ export function useChartDrawings(opts: {
     // 或拖曳物件時改成 Normal（游標在哪就在哪），再由滑鼠 effect 把十字線
     // 擺到端點實際會落的位置；結束後還原圖表原本的模式。
     const crosshairSavedRef = useRef<{ chart: IChartApi; mode: CrosshairMode } | null>(null);
+    // 使用者選的模式（#422）：畫圖結束還原成它，不是還原開始畫圖當下的模式 —
+    // 畫圖中改了設定，收工後才不會被舊模式蓋回去
+    const crosshairModeRef = useRef(opts.crosshairMode);
+    crosshairModeRef.current = opts.crosshairMode;
     const syncCrosshairMode = useCallback(() => {
         const chart = chartRef.current;
         const saved = crosshairSavedRef.current;
@@ -527,9 +584,11 @@ export function useChartDrawings(opts: {
                 crosshairSavedRef.current = { chart, mode: chart.options().crosshair.mode };
                 chart.applyOptions({ crosshair: { mode: CrosshairMode.Normal } });
             } else if (!active && crosshairSavedRef.current) {
-                const mode = crosshairSavedRef.current.mode;
+                const mode = crosshairModeRef.current ?? crosshairSavedRef.current.mode;
                 crosshairSavedRef.current = null;
                 chart.applyOptions({ crosshair: { mode } });
+            } else if (!active && crosshairModeRef.current !== undefined && chart.options().crosshair.mode !== crosshairModeRef.current) {
+                chart.applyOptions({ crosshair: { mode: crosshairModeRef.current } });
             }
         } catch {
             // 圖表已銷毀
@@ -548,7 +607,7 @@ export function useChartDrawings(opts: {
             layer.formatAxis = (p) => formatToTick(stateRef.current.contract, p, { grouping: false });
         }
         layerRef.current?.setState({
-            drawings: stateRef.current.drawings,
+            drawings: stateRef.current.shown,
             draft: draftRef.current,
             selectedIds: stateRef.current.selectedIds,
             hoverId: null,
@@ -557,11 +616,12 @@ export function useChartDrawings(opts: {
         });
     }, [syncCrosshairMode]);
 
-    // 工具武裝／收起、量測開始／結束（含 Esc、交易模式接手）都要同步十字線模式
-    useEffect(syncCrosshairMode, [syncCrosshairMode, tool, measuring, tradeArmed]);
+    // 工具武裝／收起、量測開始／結束（含 Esc、交易模式接手）都要同步十字線模式；
+    // 設定「十字線自由移動」切換（含其他視窗改的）也要同步
+    useEffect(syncCrosshairMode, [syncCrosshairMode, tool, measuring, tradeArmed, opts.crosshairMode]);
 
     // 資料／選取／千分位設定變動時重繪；draft 變動時由事件處理器自己呼叫 pushState
-    useEffect(pushState, [pushState, drawings, selectedIds, editingTextId, themeMode, live.chartBackground, grouping]);
+    useEffect(pushState, [pushState, drawings, allHidden, selectedIds, editingTextId, themeMode, live.chartBackground, grouping]);
 
     // 每次重繪後重新算浮動工具列與文字框的位置（物件跟著平移縮放移動）
     useEffect(() => {
@@ -584,7 +644,7 @@ export function useChartDrawings(opts: {
             const boxOf = (d: Drawing): Box | null => {
                 const pts = projectAnchors(projector, d.anchors);
                 if (!pts) return null;
-                const shape = shapeOf(d.tool, pts, layer.paneSize, d);
+                const shape = shapeOf(d.tool, pts, layer.paneSize, { ...d, yOfPrice: (price: number) => projector.yOfPrice(price) });
                 if (!shape) return null;
                 let xs: number[];
                 let ys: number[];
@@ -665,7 +725,10 @@ export function useChartDrawings(opts: {
     cancelTextRef.current = cancelText;
 
     const cancelInteractions = useCallback((submitText = false, invalidate = true) => {
-        if (invalidate) invalidateInteraction();
+        // 視窗失去焦點、換週期、重載歷史等都走這裡：武裝序號失效時一併解除交易模式，
+        // 畫面不會停在「點價中」、點下去卻不下單
+        if (invalidate && stateRef.current.tradeArmed) enterDrawingMode();
+        else if (invalidate) invalidateInteraction();
         else onInvalidateInteractionRef.current?.();
         beginOperation();
         cancelDragRef.current?.();
@@ -682,7 +745,7 @@ export function useChartDrawings(opts: {
         const host = hostRef.current;
         if (host && ['grab', 'move', 'pointer', 'crosshair'].includes(host.style.cursor)) host.style.cursor = '';
         pushState();
-    }, [beginOperation, cancelText, clearMeasure, hostRef, pushState, invalidateInteraction]);
+    }, [beginOperation, cancelText, clearMeasure, hostRef, pushState, invalidateInteraction, enterDrawingMode]);
     cancelInteractionsRef.current = cancelInteractions;
 
     // 切換商品時清掉選取、繪製中的物件、量測與復原紀錄 — 殘留的 draft
@@ -713,6 +776,20 @@ export function useChartDrawings(opts: {
     }, []);
 
     // ── 滑鼠 ─────────────────────────────────────────────────────────
+    const pick = useCallback((projector: Projector, pt: Point) => {
+        const layer = layerRef.current;
+        if (!layer) return null;
+        const { shown: list, selectedIds: sel } = stateRef.current;
+        return pickDrawing(list, projector, layer.paneSize, pt, undefined, layer.formatPrice, (d) => handlesVisible(sel, d));
+    }, []);
+
+    const editableTextAt = useCallback((pt: Point) => {
+        if (!stateRef.current.shown.some(isEditableText)) return null;
+        const projector = layerRef.current?.projector();
+        const hit = projector && pick(projector, pt);
+        return hit && isEditableText(hit.drawing) ? hit.drawing.id : null;
+    }, [pick]);
+
     useEffect(() => {
         const host = hostRef.current;
         if (!host) return;
@@ -738,18 +815,11 @@ export function useChartDrawings(opts: {
                 magnet: stateRef.current.settings.magnet,
                 // 文字與量測不吸到別的圖形端點（文字要放在游標處、量測照舊貼 K 棒）
                 snapToDrawings: t !== 'text' && t !== 'measure',
-                drawings: stateRef.current.drawings,
+                drawings: stateRef.current.shown,
                 excludeDrawingId,
                 bars: getBarsRef.current?.(),
                 snapPrice: (price) => snapPrice(t, price),
             });
-
-        const pick = (projector: Projector, pt: Point) => {
-            const layer = layerOf();
-            if (!layer) return null;
-            const sel = stateRef.current.selectedIds;
-            return pickDrawing(stateRef.current.drawings, projector, layer.paneSize, pt, undefined, layer.formatPrice, (d) => handlesVisible(sel, d));
-        };
 
         const measureLabel = (a: DrawingAnchor, b: DrawingAnchor) => {
             const layer = layerOf();
@@ -818,6 +888,10 @@ export function useChartDrawings(opts: {
             if (!host.hasAttribute?.('tabindex')) host.tabIndex = -1;
             host.focus({ preventScroll: true });
         };
+
+        // 用快捷鍵切到這張圖（lib/shortcuts/panels.ts）時沒有點擊：拿到焦點就接手鍵盤
+        const onHostFocus = () => claimKeyboard(token);
+        host.addEventListener('focus', onHostFocus);
 
         // 浮動工具列、文字輸入框也在 host 裡：按在它們上面的那一下屬於
         // 它們，不是圖表（否則會先被當成點空白處而取消選取）
@@ -982,6 +1056,9 @@ export function useChartDrawings(opts: {
             }
 
             const picked = pick(projector, pt);
+            // 雙擊編輯前，圖表在第一次 mouseup 就會點價。可編輯文字從第一次
+            // 按下就走選取流程，其他物件（含鎖定文字與方框內部）讓給點價。
+            if (stateRef.current.tradeArmed && (!picked || !isEditableText(picked.drawing))) return;
             const cur = stateRef.current.selectedIds;
             if (!picked) {
                 // 空白處按下 = 取消選取，但不攔截 — 圖表照常可以平移
@@ -1125,7 +1202,7 @@ export function useChartDrawings(opts: {
             const projector = layer?.projector();
             if (!layer || !pt || !projector) return;
             const picked = pick(projector, pt);
-            if (picked?.drawing.tool !== 'text' || picked.drawing.locked) return;
+            if (!picked || !isEditableText(picked.drawing)) return;
             enterDrawingMode();
             beginOperation();
             e.preventDefault();
@@ -1156,7 +1233,7 @@ export function useChartDrawings(opts: {
                 !draft &&
                 !armed &&
                 !measureLive &&
-                !stateRef.current.drawings.some((d) => !d.hidden)
+                !stateRef.current.shown.some((d) => !d.hidden)
             ) {
                 resetHoverCursor();
                 return;
@@ -1251,6 +1328,7 @@ export function useChartDrawings(opts: {
         return () => {
             cancelInteractionsRef.current();
             cancelDragRef.current = null;
+            host.removeEventListener('focus', onHostFocus);
             host.removeEventListener('mousedown', down, true);
             host.removeEventListener('mousemove', hover, true);
             host.removeEventListener('mousemove', placeCrosshair);
@@ -1260,7 +1338,7 @@ export function useChartDrawings(opts: {
             if (frame !== null) cancelRaf(frame);
             if (drag) setChartInteractive(true); // 拖曳中被卸載 — 別讓圖表卡住
         };
-    }, [hostRef, chartRef, seriesRef, pushState, token, clearMeasure, beginOperation, bumpHistory, writer, cancelText, enterDrawingMode, syncCrosshairMode]);
+    }, [hostRef, chartRef, seriesRef, pushState, token, clearMeasure, beginOperation, bumpHistory, writer, cancelText, enterDrawingMode, syncCrosshairMode, pick]);
 
     // 交易模式武裝時收起畫圖工具、量測並取消選取：兩者不會同時吃同一下
     // 點擊，武裝點價買賣時按 Delete 也不會刪到剛才選著的畫圖物件
@@ -1301,6 +1379,8 @@ export function useChartDrawings(opts: {
             // 動到左側工具列就離開交易模式 — 包含按「游標」，那是這一側的
             // 中性狀態，也是從交易模式脫身的方式之一
             if (t) {
+                // 量測不是畫圖物件，隱藏中也能量；其他工具畫出來的東西要看得到
+                if (t !== 'measure') reveal();
                 clearMeasure();
                 setSelectedIds([]);
                 claimKeyboard(token);
@@ -1312,7 +1392,7 @@ export function useChartDrawings(opts: {
             stateRef.current.tool = t;
             pushState();
         },
-        [clearMeasure, pushState, token, enterDrawingMode],
+        [clearMeasure, pushState, token, enterDrawingMode, reveal],
     );
 
     const removeSelected = useCallback(() => {
@@ -1322,6 +1402,37 @@ export function useChartDrawings(opts: {
         // 鎖定的留下並保持選取
         const left = new Set(getDrawings(key).map((d) => d.id));
         setSelectedIds(ids.filter((id) => left.has(id)));
+    }, [tx]);
+
+    // 方向鍵微調選取中的物件；鎖定的不動。同一組選取連按合併成一步復原。
+    // 回傳是否真的動到（沒有 K 棒資料時左右鍵不動，也不留一步空編輯）。
+    const nudgeSelected = useCallback((bars: number, ticks: number): boolean => {
+        const { symbolKey: key, selectedIds: ids, contract: c } = stateRef.current;
+        const times = getTimesRef.current();
+        const barSeconds = layerRef.current?.barSecondsOf(times) ?? estimateBarSeconds(times);
+        const targets = new Set(ids);
+        const list = getDrawings(key);
+        let changed = false;
+        const next = list.map((d) => {
+            if (!targets.has(d.id) || d.locked || !d.anchors.length) return d;
+            let anchors = shiftAnchorsByBars(d.anchors, times, barSeconds, bars);
+            if (ticks) {
+                // 位移以第一個點所在價位的跳動價位計算（先吸附再走，避免美股
+                // stepPrice 對未吸附價格取整造成上下來回漂移），整個物件同量平移
+                const ref = roundToTick(c, d.anchors[0]!.price);
+                const delta = stepPrice(c, ref, ticks) - ref;
+                anchors = anchors.map((a) => ({
+                    ...a,
+                    price: d.tool === 'horizontal' ? roundToTick(c, a.price + delta) : Number((a.price + delta).toFixed(10)),
+                }));
+            }
+            if (anchors.every((a, i) => a.time === d.anchors[i]!.time && a.price === d.anchors[i]!.price)) return d;
+            changed = true;
+            return { ...d, anchors };
+        });
+        if (!changed) return false;
+        tx(() => replaceDrawings(key, next), `nudge:${[...targets].sort().join(',')}`);
+        return true;
     }, [tx]);
 
     // 沒有選取、工具、量測，也不是最後被點的圖時不掛 listener — 鍵盤
@@ -1382,9 +1493,19 @@ export function useChartDrawings(opts: {
             }
             const shortcut = toolShortcutOf(e);
             if (shortcut) {
-                if (!focused) return;
+                if (!focused || isComposingKey(e) || keyboardHeld() || layerOpen()) return;
                 e.preventDefault();
+                if (e.repeat) return;
                 setToolChecked(s.tool === shortcut ? null : shortcut);
+                return;
+            }
+            const nudge = nudgeOf(e);
+            if (nudge) {
+                // 只在焦點於這張圖、有選取且沒有畫圖／拖曳進行中時接手；
+                // 其他情況方向鍵照常（捲動、其他面板），也不碰下單快捷鍵
+                if (!focused || s.tool || cancelDragRef.current || draftRef.current) return;
+                if (!s.drawings.some((d) => s.selectedIds.includes(d.id) && !d.locked)) return;
+                if (nudgeSelected(nudge.bars, nudge.ticks)) e.preventDefault();
                 return;
             }
             if (e.key !== 'Delete' && e.key !== 'Backspace') return;
@@ -1402,7 +1523,7 @@ export function useChartDrawings(opts: {
         // 它武裝刪單視窗；Delete 也要先於其他面板處理
         window.addEventListener('keydown', onKey, true);
         return () => window.removeEventListener('keydown', onKey, true);
-    }, [listening, pushState, token, hostRef, undo, redo, clearMeasure, setToolChecked, removeSelected, enterDrawingMode]);
+    }, [listening, pushState, token, hostRef, undo, redo, clearMeasure, setToolChecked, removeSelected, nudgeSelected, enterDrawingMode]);
 
     // ── 對外操作 ─────────────────────────────────────────────────────
     const selectedList = useMemo(
@@ -1566,6 +1687,7 @@ export function useChartDrawings(opts: {
         (id: string | null, additive = false) => {
             if (id) {
                 enterDrawingMode();
+                reveal();
                 claimKeyboard(token);
             }
             const cur = stateRef.current.selectedIds;
@@ -1573,7 +1695,7 @@ export function useChartDrawings(opts: {
             stateRef.current.selectedIds = next;
             setSelectedIds(next);
         },
-        [token, enterDrawingMode],
+        [token, enterDrawingMode, reveal],
     );
 
     // 輸入框改價：同樣吸附到合法跳動價位，與拖曳的結果一致
@@ -1625,13 +1747,14 @@ export function useChartDrawings(opts: {
         const d = stateRef.current.drawings.find((x) => x.id === id);
         if (!d || d.tool !== 'text' || d.locked) return;
         enterDrawingMode();
+        reveal();
         cancelInteractionsRef.current(true);
         historyRef.current.begin(stateRef.current.symbolKey, getDrawingHistoryStart());
         textTxRef.current = { id, key: stateRef.current.symbolKey, context: stateRef.current.contextKey, before: getDrawings(stateRef.current.symbolKey), created: false };
         setSelectedIds([id]);
         stateRef.current.selectedIds = [id];
         setEditingTextId(id);
-    }, [enterDrawingMode]);
+    }, [enterDrawingMode, reveal]);
 
     // text＝null：取消編輯（新建的文字整筆不留）
     const commitText = useCallback(
@@ -1712,6 +1835,14 @@ export function useChartDrawings(opts: {
         () => tx(() => showAllDrawings(stateRef.current.symbolKey)),
         [tx],
     );
+    const setAllHidden = useCallback((v: boolean) => {
+        enterDrawingMode();
+        // 先結束進行中的畫圖、拖曳、文字編輯並取消選取：看不見的物件不留在「選取中」，
+        // Delete 與方向鍵不會動到它
+        if (v) cancelInteractionsRef.current(true);
+        markAllHidden(v);
+        pushState();
+    }, [enterDrawingMode, markAllHidden, pushState]);
 
     const allLocked = drawings.length > 0 && drawings.every((d) => d.locked);
     const lockAll = useCallback(() => {
@@ -1745,12 +1876,10 @@ export function useChartDrawings(opts: {
         const pt = layer?.pointOf(ev);
         const projector = layer?.projector();
         if (!layer || !pt || !projector) return null;
-        const { drawings: list, selectedIds: sel } = stateRef.current;
-        if (!list.length) return null;
-        const picked = pickDrawing(list, projector, layer.paneSize, pt, undefined, layer.formatPrice, (d) => handlesVisible(sel, d));
+        const picked = pick(projector, pt);
         if (!picked) return null;
-        return sel.includes(picked.drawing.id) ? 'selected' : 'other';
-    }, []);
+        return stateRef.current.selectedIds.includes(picked.drawing.id) ? 'selected' : 'other';
+    }, [pick]);
     // 量測完成後還顯示著的那段時間也算：這時點一下是「清除量測」，
     // 不能被委託線接去改價
     const drawingBusy = useCallback(
@@ -1803,6 +1932,8 @@ export function useChartDrawings(opts: {
         removeOne,
         clearAll,
         showAll,
+        allHidden,
+        setAllHidden,
         lockAll,
         allLocked,
         setSelectedPrice,
@@ -1830,11 +1961,13 @@ export function useChartDrawings(opts: {
         hostSize,
         themeMode,
         symbolKey,
+        writer,
         shareContinuousMonth: settings.shareContinuousMonth,
         setShareContinuousMonth,
         focusChart,
         formatPrice,
         drawingAt,
+        editableTextAt,
         drawingBusy,
         drawingLabelAt,
     };

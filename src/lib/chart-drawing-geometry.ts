@@ -85,6 +85,21 @@ export function logicalToTime(times: number[], barSeconds: number, logical: numb
     return a + frac * (b - a);
 }
 
+// 方向鍵微調（#457）：時間照 K 棒序號平移 bars 根（缺口照樣一根一根走），
+// 價格由呼叫端換算好的位移 priceDelta 整體平移，斜率與相對位置不變。
+export function shiftAnchorsByBars(
+    anchors: DrawingAnchor[],
+    times: number[],
+    barSeconds: number,
+    bars: number,
+): DrawingAnchor[] {
+    if (!bars || !times.length) return anchors.map((a) => ({ ...a }));
+    return anchors.map((a) => ({
+        ...a,
+        time: logicalToTime(times, barSeconds, timeToLogical(times, barSeconds, a.time) + bars),
+    }));
+}
+
 // ── 投影 ─────────────────────────────────────────────────────────────
 
 export function projectAnchor(p: Projector, anchor: DrawingAnchor): Point | null {
@@ -149,6 +164,8 @@ export interface ShapeExtra {
     anchors?: DrawingAnchor[];
     style?: { width: number };
     formatPrice?: (price: number) => string;
+    // 價格 → 畫面 y（對數座標，#415）：斐波那契價位依價格內插再換算，與標籤上的價格一致
+    yOfPrice?: (price: number) => number | null;
 }
 
 export const TEXT_FONT_PX = 12;
@@ -316,12 +333,20 @@ export function shapeOf(
             };
         }
         case 'fib': {
-            // y 在畫面座標線性內插 — 線性價格軸下與價格內插完全一致。
+            // 有 yOfPrice 與控制點價格時依價格內插再換成畫面 y（對數座標下才與標籤價格一致，#415）；
+            // 沒有時在畫面座標線性內插 — 線性價格軸下兩者相同。
             // 預設終點＝0、起點＝1；反轉時起點＝0、終點＝1
             const fib = extra?.fib ?? defaultFibOptions();
             const [from, to] = fib.reverse ? [b, a] : [a, b];
+            const [p0, p1] = [extra?.anchors?.[0]?.price, extra?.anchors?.[1]?.price];
+            const levelY = (value: number): number => {
+                const linear = to.y + (from.y - to.y) * value;
+                if (!extra?.yOfPrice || p0 === undefined || p1 === undefined) return linear;
+                const y = extra.yOfPrice(fibLevelPrice(p0, p1, value, fib.reverse));
+                return y === null || !Number.isFinite(y) ? linear : y;
+            };
             const levels = fib.levels
-                .map((l, index) => ({ level: l.value, y: to.y + (from.y - to.y) * l.value, index, visible: l.visible }))
+                .map((l, index) => ({ level: l.value, y: levelY(l.value), index, visible: l.visible }))
                 .filter((l) => l.visible)
                 .map(({ level, y, index }) => ({ level, y, index }));
             const anchorLeft = Math.min(a.x, b.x);
@@ -465,7 +490,7 @@ export function pickDrawing<
             if (pass === 1 && !behind) continue;
             const points = projectAnchors(projector, d.anchors);
             if (!points) continue;
-            const extra = { ...d, formatPrice };
+            const extra = { ...d, formatPrice, yOfPrice: (price: number) => projector.yOfPrice(price) };
             let hit: Hit | null;
             if (!behind || pass === 1) {
                 hit = hitTest(d.tool, points, size, at, tolerance, extra);

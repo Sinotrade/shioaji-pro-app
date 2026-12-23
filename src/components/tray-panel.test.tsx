@@ -16,8 +16,10 @@ vi.mock('../lib/runtime', async original => ({ ...await original<object>(), isTa
 vi.mock('@tauri-apps/api/event', () => ({ emit: m.emit }));
 vi.mock('@tauri-apps/api/webviewWindow', () => ({ WebviewWindow: { getByLabel: async () => null } }));
 vi.mock('./sparkline', () => ({ Sparkline: () => 'SPARK' }));
-import { expiredMembers } from '../lib/watchlist-expired';
+vi.mock('./symbol-logo', () => ({ SymbolLogo: () => null }));
+import { expiredMembers, failedLookups } from '../lib/watchlist-expired';
 import { Sparkline } from './sparkline';
+import { SymbolLogo } from './symbol-logo';
 import { TrayPanel } from './tray-panel';
 
 const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
@@ -50,9 +52,11 @@ it('reads a US row by its link key and shows the US snapshot price and change', 
     expect(quoted).toContain('US:AAPL');
     expect(quoted).not.toContain('AAPL');
     expect(quoted).toContain('2330');
-    expect(text(row('AAPL'))).toBe('AAPLApple190.50+1.23%');
-    // 小線圖模式是 5 欄：美股不畫線圖但要留空格，價格才不會跑到線圖欄
-    expect(row('AAPL').findAllByType('span')).toHaveLength(5);
+    expect(text(row('AAPL'))).toBe('AAPLAppleSPARK190.50+1.23%');
+    // 小線圖：價格與基準線都取一般盤那一行
+    const line = row('AAPL').findByType(Sparkline).props;
+    expect(line.last).toBe(190.5);
+    expect(line.reference).toBeCloseTo(188.19);
     // 台股列照舊：裸代碼、有小線圖
     expect(text(row('2330'))).toBe('2330台積電SPARK1,010+1.00%');
 });
@@ -60,7 +64,7 @@ it('reads a US row by its link key and shows the US snapshot price and change', 
 it('shows — instead of a made-up 0.00% when a US row has no price yet', async () => {
     m.items = [{ contract: usContract }];
     await render();
-    expect(text(row('AAPL'))).toBe('AAPLApple——');
+    expect(text(row('AAPL'))).toBe('AAPLAppleSPARK——');
 });
 
 // 只有主視窗會建立預設清單，托盤又不輪詢：沒有任何列時，每次顯示就重讀一次
@@ -71,6 +75,17 @@ it('reads the watchlist again when the tray is shown with no rows', async () => 
     expect(m.retryLoad).toHaveBeenCalledTimes(1);
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
     expect(m.retryLoad).toHaveBeenCalledTimes(2);
+});
+
+// 商品查詢全部失敗時清單仍有列（標「資料讀取失敗」）：顯示時也要重讀，否則托盤不會恢復
+it('reads the watchlist again when the tray is shown with rows whose lookup failed', async () => {
+    const failed = { code: '2330', name: '資料讀取失敗', reference: 0 };
+    expiredMembers.add(failed as never);
+    failedLookups.add(failed as never);
+    m.items = [{ contract: failed }];
+    await render();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(m.retryLoad).toHaveBeenCalledTimes(1);
 });
 
 it('does not re-read on show while rows are on screen, while loading, or while hidden', async () => {
@@ -140,4 +155,31 @@ it('keys a TW T row and a US T row apart (no duplicate React key)', async () => 
     expect(view!.root.findAllByType('button').filter(b => text(b).startsWith('T'))).toHaveLength(2);
     expect(err.mock.calls.flat().join(' ')).not.toMatch(/same key/);
     err.mockRestore();
+});
+
+it('an option at night: the change follows the quote, never the day reference (#659)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-22T20:00:00+08:00'));
+    try {
+        const contract = { code: 'TXO1', name: 'O', security_type: 'OPT', reference: 500, update_date: '2026-12-22' };
+        m.items = [{ contract, snapshot: { close: 330, change_price: 30, change_rate: 10 } }];
+        await render();
+        expect(text(row('TXO1'))).toContain('+10.00%');
+        await act(async () => view?.unmount());
+        m.items = [{ contract }];
+        m.useQuote.mockReturnValue({ tick: { close: '330' } }); // 報價沒帶漲跌：不知道
+        await render();
+        expect(text(row('TXO1'))).toBe('TXO1OSPARK330.00—');
+    } finally { vi.useRealTimers(); }
+});
+
+it('puts the product logo in front of each watchlist row, following the logo switch of the list', async () => {
+    m.items = [tw, { contract: { code: 'TXFR1', name: '臺股期貨 近月', region: 'TW', exchange: 'TAIFEX', security_type: 'FUT', root: 'TXF', reference: 1 } }];
+    await render();
+    expect(row('TXFR1').findByType(SymbolLogo).props).toMatchObject({ code: 'TXFR1', type: 'FUT', root: 'TXF', exchange: 'TAIFEX', size: 'small' });
+    await act(async () => view!.unmount());
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'sj-pro-symbol-logo' ? 'off' : null, setItem: () => undefined });
+    await render();
+    expect(view!.root.findAllByType(SymbolLogo)).toHaveLength(0);
+    expect(text(row('2330'))).toBe('2330台積電SPARK1,010+1.00%');
 });

@@ -63,12 +63,13 @@ export default defineConfig(({ mode, command }) => {
             assetsDir: '',
             target: ['es2020', 'safari13'],
             rolldownOptions: {
-                // agent-approval 獨立視窗頁（docs/design/order-confirm-split.md）
-                input: {
-                    main: path.resolve(__dirname, 'index.html'),
-                    approval: path.resolve(__dirname, 'approval.html'),
-                },
+                // 主 App；核可頁在下方 approval environment 另外打包
+                input: { main: path.resolve(__dirname, 'index.html') },
                 output: {
+                    // vendor 依 maxSize 拆成多顆後彼此循環 import（例：@floating-ui 的
+                    // createCoords 在另一顆 vendor 還沒初始化就被呼叫，正式版開機
+                    // 「b is not a function」）。保證跨 chunk 依原始模組順序執行。
+                    strictExecutionOrder: true,
                     codeSplitting: {
                         groups: [
                             {
@@ -158,5 +159,31 @@ export default defineConfig(({ mode, command }) => {
             },
         },
         preview: { host: '127.0.0.1' },
+        // Agent 交易核可視窗（approval.html）是 native 信任邊界，獨立打包
+        // （docs/design/order-confirm-split.md）。和主 App 同一次打包時它會
+        // 共用 vendor／agent chunk，那幾顆 chunk 彼此循環 import；從核可頁
+        // 進入循環時模組還沒初始化就被呼叫，整頁沒掛載、正式版視窗全白
+        // （#515）。分成兩個 environment，核可頁只打成自己一顆 JS。
+        environments: {
+            approval: {
+                consumer: 'client',
+                build: {
+                    // 主 App 先建（清空 dist），核可頁再寫進同一個 dist
+                    emptyOutDir: false,
+                    copyPublicDir: false,
+                    rolldownOptions: {
+                        // 字串（不是物件）才會取代、而不是併入上面主 App 的 input
+                        input: path.resolve(__dirname, 'approval.html'),
+                        output: { codeSplitting: false },
+                    },
+                },
+            },
+        },
+        builder: {
+            async buildApp(builder) {
+                await builder.build(builder.environments.client!);
+                await builder.build(builder.environments.approval!);
+            },
+        },
     };
 });

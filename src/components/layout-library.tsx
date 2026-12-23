@@ -20,7 +20,9 @@ import {
     X,
     Zap,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useDialogFocus } from '../hooks/use-dialog-focus';
+import { useEscClose } from '../hooks/use-esc-close';
 import { labelChars, thumbRects } from '../lib/layout-thumb';
 import {
     BLOCK_META,
@@ -30,6 +32,7 @@ import {
     type Workspace,
 } from '../lib/workspace';
 import { vars } from '../theme.css';
+import { Switch } from '../ui';
 import * as hud from './hud-header.css';
 import * as styles from './layout-library.css';
 
@@ -154,6 +157,7 @@ export function LayoutLibrary({
     onDeleteProfile,
     onRenameProfile,
     onLoadPreset,
+    onFillHeightChange,
 }: {
     open: boolean;
     onClose: () => void;
@@ -164,6 +168,7 @@ export function LayoutLibrary({
     onDeleteProfile: (name: string) => void;
     onRenameProfile: (oldName: string, newName: string) => void;
     onLoadPreset: (name: string) => void;
+    onFillHeightChange: (fill: boolean) => void;
 }) {
     const [hovered, setHovered] = useState<Hovered>(null);
     // two-stage delete: first click arms, second click deletes
@@ -190,14 +195,11 @@ export function LayoutLibrary({
         }
     }, [open]);
 
-    useEffect(() => {
-        if (!open) return;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') onClose();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [open, onClose]);
+    // 走 modal stack：這一下 Esc 算用掉了，不會湊成 Esc-Esc 全部刪單。改名時只取消改名
+    useEscClose(() => (renaming === null ? onClose() : setRenaming(null)), open);
+
+    const shellRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(shellRef, open);
 
     if (!open) return null;
 
@@ -246,8 +248,11 @@ export function LayoutLibrary({
         <>
             <div className={styles.backdrop} onClick={onClose} />
             <div
+                ref={shellRef}
                 className={styles.shell}
                 role='dialog'
+                aria-modal='true'
+                tabIndex={-1}
                 aria-label='版面庫'
             >
                 <div className={styles.dialog}>
@@ -262,6 +267,15 @@ export function LayoutLibrary({
                         </button>
                     </div>
                     <div className={styles.body}>
+                        <div className={styles.fillRow}>
+                            <Switch
+                                checked={currentWorkspace.fillHeight === true}
+                                label='目前版面自動滿版'
+                                title='面板高度跟著視窗，剛好排滿；太矮時停在最小高度並捲動'
+                                onChange={onFillHeightChange}
+                            />
+                            目前版面自動滿版
+                        </div>
                         <div className={styles.sectionHeader}>預設版面</div>
                         <div className={styles.cardGrid}>
                             {LAYOUT_PRESETS.map((p) => (

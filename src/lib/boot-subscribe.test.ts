@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     accounts: vi.fn(), health: vi.fn(), subscribe: vi.fn(), notify: vi.fn(), snapshots: vi.fn(),
@@ -284,6 +284,316 @@ describe('subscribeTradeReports', () => {
         mocks.subscribe.mockRejectedValueOnce(forbidden());
         await expect(subscribeTradeReports()).rejects.toThrow();
         expect(mocks.notify).toHaveBeenCalledTimes(2);
+    });
+
+    // #507：模擬環境 subscribe_trade 503 "Paper report subscription was not confirmed" 設計上可重試；
+    // 401 PAPER_SESSION_INVALID 是 paper 登入失效，要新的 token。
+    describe('paper report subscription (#507)', () => {
+        const notConfirmed = () => Object.assign(
+            new Error('503 Paper report subscription was not confirmed'), { status: 503 });
+        const sessionInvalid = () => Object.assign(
+            new Error('401 PAPER_SESSION_INVALID: Paper 登入已失效，請重新登入。'), { status: 401 });
+        const titles = () => mocks.notify.mock.calls.map(c => (c[0] as { title: string }).title);
+        const paper = () => import('./paper-report-subscription');
+        beforeEach(() => {
+            vi.useFakeTimers();
+            mocks.simulation = true;
+            mocks.instance = 'instance-A';
+            mocks.accounts.mockResolvedValue([stock]);
+            mocks.health.mockResolvedValue(health('NotSubscribed'));
+        });
+        afterEach(() => { vi.useRealTimers(); });
+
+        it('503: no notice, quiet retrying status, retries the same account at 1s, 2s, 4s', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow('回報訂閱暫時失敗，正在重試');
+            expect(mocks.notify).not.toHaveBeenCalled();
+            expect((await paper()).paperReportStatus()).toBe('retrying');
+            expect(mocks.subscribe).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+            await vi.advanceTimersByTimeAsync(2000);
+            expect(mocks.subscribe).toHaveBeenCalledTimes(3);
+            expect(mocks.notify).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(4000);
+            expect(mocks.subscribe).toHaveBeenCalledTimes(4);
+            expect(mocks.subscribe.mock.calls.every(c => (c[0] as { account_id: string }).account_id === 'stock')).toBe(true);
+            // 三次重試仍失敗：提示回報未接上，不叫使用者重啟伺服器
+            expect(titles()).toEqual(['模擬環境委託回報未接上']);
+            const body = (mocks.notify.mock.calls[0]![0] as { body: string }).body;
+            expect(body).toContain('08:30');
+            expect(body).not.toContain('重新啟動');
+            expect((await paper()).paperReportStatus()).toBe('down');
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledTimes(4);
+        });
+
+        it('503 then a retry succeeds: no notice and the status clears', async () => {
+            mocks.subscribe.mockRejectedValueOnce(notConfirmed()).mockRejectedValueOnce(notConfirmed()).mockResolvedValue(undefined);
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            await vi.advanceTimersByTimeAsync(3000);
+            expect(mocks.subscribe).toHaveBeenCalledTimes(3);
+            expect(mocks.notify).not.toHaveBeenCalled();
+            expect((await paper()).paperReportStatus()).toBeNull();
+        });
+
+        it('401 PAPER_SESSION_INVALID: notifies at once and does not retry', async () => {
+            mocks.subscribe.mockRejectedValue(sessionInvalid());
+            await expect(subscribeTradeReports()).rejects.toMatchObject({ status: 401 });
+            expect(titles()).toEqual(['模擬環境委託回報未接上']);
+            expect((await paper()).paperReportStatus()).toBe('down');
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+        });
+
+        it('a 401 during the retries gives up at once', async () => {
+            mocks.subscribe.mockRejectedValueOnce(notConfirmed()).mockRejectedValue(sessionInvalid());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(titles()).toEqual(['模擬環境委託回報未接上']);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+        });
+
+        it('notices once per sidecar instance; a new instance may notice again', async () => {
+            mocks.subscribe.mockRejectedValue(sessionInvalid());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            await vi.advanceTimersByTimeAsync(7000);
+            expect(mocks.notify).toHaveBeenCalledOnce();
+            mocks.instance = 'instance-B';
+            mocks.subscribe.mockRejectedValue(sessionInvalid());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            expect(mocks.notify).toHaveBeenCalledTimes(2);
+        });
+
+        it('a run while an account is retrying does not send an overlapping subscribe', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            await expect(subscribeTradeReports()).rejects.toThrow('正在重試');
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+        });
+
+        it('a 503 on one account still subscribes the others; each account retries on its own', async () => {
+            mocks.accounts.mockResolvedValue([stock, futures]);
+            mocks.subscribe.mockImplementation(async (a: { account_id: string }) => {
+                if (a.account_id === 'stock') throw notConfirmed();
+            });
+            await expect(subscribeTradeReports()).rejects.toThrow('正在重試');
+            expect(mocks.subscribe.mock.calls.map(c => (c[0] as { account_id: string }).account_id)).toEqual(['stock', 'futures']);
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.subscribe.mock.calls.map(c => (c[0] as { account_id: string }).account_id)).toEqual(['stock', 'futures', 'stock']);
+        });
+
+        it('cancels pending retries when the server stops', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.verified = false;
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+            expect(mocks.notify).not.toHaveBeenCalled();
+            expect((await paper()).paperReportStatus()).toBeNull();
+        });
+
+        it('cancels pending retries when the sidecar restarts (new instance)', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.instance = 'instance-B';
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+            expect(mocks.notify).not.toHaveBeenCalled();
+        });
+
+        it('cancels pending retries when the mode version changes (reconnect / mode switch)', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.subscribe.mockResolvedValue(undefined);
+            mocks.health.mockResolvedValue(health());
+            mocks.version += 1;
+            mocks.modeChanged?.();
+            expect((await paper()).paperReportStatus()).toBeNull();
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+        });
+
+        it('cancels pending retries when the account is no longer available', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.currentAccounts = [];
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+            expect(mocks.notify).not.toHaveBeenCalled();
+        });
+
+        it('a paper notice does not swallow a later no-permission notice', async () => {
+            mocks.subscribe.mockRejectedValueOnce(sessionInvalid()).mockRejectedValueOnce(forbidden());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            expect(titles()).toEqual(['模擬環境委託回報未接上', '此金鑰沒有交易權限']);
+        });
+
+        it('a 403 during the retries gets the no-permission notice', async () => {
+            mocks.subscribe.mockRejectedValueOnce(notConfirmed()).mockRejectedValue(forbidden());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(titles()).toEqual(['此金鑰沒有交易權限']);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+        });
+
+        it('settles on the final state: a retry that succeeded while another account was pending does not leave the run failed', async () => {
+            mocks.accounts.mockResolvedValue([stock, futures]);
+            let releaseFutures!: () => void;
+            let stockCalls = 0;
+            mocks.subscribe.mockImplementation((a: { account_id: string }) => {
+                if (a.account_id === 'stock') return ++stockCalls === 1 ? Promise.reject(notConfirmed()) : Promise.resolve();
+                return new Promise<void>(r => { releaseFutures = r; });
+            });
+            const run = subscribeTradeReports();
+            await vi.advanceTimersByTimeAsync(1000); // stock retry succeeds while futures is still pending
+            expect(stockCalls).toBe(2);
+            releaseFutures();
+            await expect(run).resolves.toBeUndefined();
+            expect((await paper()).paperReportStatus()).toBeNull();
+        });
+
+        it('does not retry a 503 that came back after the sidecar instance changed', async () => {
+            let reject!: (e: unknown) => void;
+            mocks.subscribe.mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
+            const run = subscribeTradeReports();
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.instance = 'instance-B';
+            reject(notConfirmed());
+            await expect(run).rejects.toThrow('Paper report');
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+            expect((await paper()).paperReportStatus()).toBeNull();
+        });
+
+        it('removing one account cancels only that account\'s retry', async () => {
+            mocks.accounts.mockResolvedValue([stock, futures]);
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.currentAccounts = mocks.currentAccounts.filter(a => a.account_id === 'stock');
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.subscribe.mock.calls.map(c => (c[0] as { account_id: string }).account_id)).toEqual(['stock', 'futures', 'stock']);
+        });
+
+        it('another account succeeding does not re-arm the paper notice while one is still down', async () => {
+            mocks.accounts.mockResolvedValue([stock, futures]);
+            let stockCalls = 0;
+            mocks.subscribe.mockImplementation(async (a: { account_id: string }) => {
+                if (a.account_id === 'futures') throw sessionInvalid();
+                if (++stockCalls === 1) throw notConfirmed();
+            });
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            expect(mocks.notify).toHaveBeenCalledOnce();
+            await vi.advanceTimersByTimeAsync(1000); // stock recovers
+            await expect(subscribeTradeReports()).rejects.toThrow(); // futures still 401
+            expect(mocks.notify).toHaveBeenCalledOnce();
+        });
+
+        it('mode not known yet (subscribed before /info): still retried quietly, no generic notice', async () => {
+            mocks.simulation = undefined;
+            mocks.subscribe.mockRejectedValueOnce(notConfirmed()).mockResolvedValue(undefined);
+            await expect(subscribeTradeReports()).rejects.toThrow('正在重試');
+            expect(mocks.notify).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+            expect((await paper()).paperReportStatus()).toBeNull();
+        });
+
+        it('a retry that gives up with 403 while another account is pending fails the run (notified once)', async () => {
+            mocks.accounts.mockResolvedValue([stock, futures]);
+            let releaseFutures!: () => void;
+            let stockCalls = 0;
+            mocks.subscribe.mockImplementation((a: { account_id: string }) => {
+                if (a.account_id === 'stock') return Promise.reject(++stockCalls === 1 ? notConfirmed() : forbidden());
+                return new Promise<void>(r => { releaseFutures = r; });
+            });
+            const run = subscribeTradeReports();
+            await vi.advanceTimersByTimeAsync(1000);
+            releaseFutures();
+            await expect(run).rejects.toMatchObject({ status: 403 });
+            expect(titles()).toEqual(['此金鑰沒有交易權限']);
+        });
+
+        it('a 503 or 401 from a replaced sidecar is neither retried nor notified', async () => {
+            let reject!: (e: unknown) => void;
+            mocks.subscribe.mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
+            const run = subscribeTradeReports();
+            await vi.advanceTimersByTimeAsync(0);
+            mocks.instance = 'instance-B';
+            reject(sessionInvalid());
+            await expect(run).rejects.toThrow();
+            expect(mocks.notify).not.toHaveBeenCalled();
+            expect((await paper()).paperReportStatus()).toBeNull();
+        });
+
+        it('health confirming the subscription settles a pending retry without resending', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.health.mockResolvedValue(health());
+            await subscribeTradeReports();
+            expect((await paper()).paperReportStatus()).toBeNull();
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+        });
+
+        it('a retry checks health first and does not resend when already subscribed', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            mocks.health.mockResolvedValue(health());
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+            expect((await paper()).paperReportStatus()).toBeNull();
+        });
+
+        it('a retry that finishes while a foreground health read is pending is not followed by another subscribe', async () => {
+            mocks.subscribe.mockRejectedValueOnce(notConfirmed()).mockResolvedValue(undefined);
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            let releaseHealth!: (v: unknown) => void;
+            mocks.health.mockImplementationOnce(() => new Promise(r => { releaseHealth = r; }));
+            const run = subscribeTradeReports();
+            await vi.advanceTimersByTimeAsync(1000); // retry: health NotSubscribed -> subscribe ok
+            expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+            releaseHealth(health('NotSubscribed'));
+            await run;
+            expect(mocks.subscribe).toHaveBeenCalledTimes(2);
+        });
+
+        it('a retry cancelled while its health read is pending does not send', async () => {
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow();
+            let releaseHealth!: (v: unknown) => void;
+            mocks.health.mockImplementationOnce(() => new Promise(r => { releaseHealth = r; }));
+            await vi.advanceTimersByTimeAsync(1000); // retry waits on health
+            (await paper()).settlePaperReport('S:fixture:stock');
+            releaseHealth(health('NotSubscribed'));
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+        });
+
+        it('in production the paper texts are ordinary failures', async () => {
+            mocks.simulation = false;
+            mocks.subscribe.mockRejectedValue(notConfirmed());
+            await expect(subscribeTradeReports()).rejects.toThrow('Paper report');
+            expect(titles()).toEqual(['委託回報訂閱失敗']);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+        });
+
+        it('other 503 subscribe failures keep the retry hint and are not retried', async () => {
+            mocks.subscribe.mockRejectedValue(Object.assign(new Error('503 Service Unavailable'), { status: 503 }));
+            await expect(subscribeTradeReports()).rejects.toThrow('503 Service Unavailable');
+            expect(titles()).toEqual(['委託回報訂閱失敗']);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(mocks.subscribe).toHaveBeenCalledOnce();
+        });
     });
 
     it('keeps the retry hint for other subscribe failures', async () => {

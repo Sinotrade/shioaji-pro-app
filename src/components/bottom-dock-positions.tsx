@@ -9,6 +9,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
+import { ORDER_CONTRACT_WAIT_MS, readWithin } from '../lib/cancel-verification';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
@@ -53,6 +54,8 @@ import {
     usScopeVisible,
 } from './bottom-dock-shared';
 import { usLinkKey } from '../lib/contract-key';
+import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { decAdd, fmtDec, fmtUsAvgPrice, fmtUsPrice } from '../lib/us/decimal';
 import { US_POSITIONS_UNAVAILABLE, type UsPositionsStatus } from '../lib/us/us-trading-state';
 import {
@@ -285,7 +288,10 @@ export function PositionsPane({
     };
 
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
+    // 數量來自按下時那個模式的持倉：模式不同就不送，有開下單確認也一樣。
+    // 批次平倉整批用按下時的同一個 serverMode
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode()) => {
+        await ensureServerMode(serverMode);
         blockIfReconciling(p);
         const account = p.account;
         if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
@@ -298,7 +304,7 @@ export function PositionsPane({
         if (isStockPosition(p) && (mode2 === 'reverse' || !('cond' in p) || p.cond !== 'Cash')) {
             throw new Error('股票反手或信用持倉請分開確認交易條件，未送出委託');
         }
-        const contract = await ensureContract(p.code);
+        const contract = await readWithin(ensureContract(p.code), ORDER_CONTRACT_WAIT_MS);
         if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
         blockIfReconciling(p);
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
@@ -314,6 +320,7 @@ export function PositionsPane({
             await placeStockExitByShares(contract, exit, p.quantity, account, {
                 beforeSend: () => blockIfReconciling(p),
                 voiceLabel: voiceLabel ?? undefined,
+                serverMode,
             });
         } else {
             const voice = voiceIntentSend(
@@ -322,7 +329,7 @@ export function PositionsPane({
             );
             try {
                 await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend });
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend, serverMode });
             } catch (e) {
                 voice.settle(e);
                 throw e;
@@ -358,7 +365,7 @@ export function PositionsPane({
                 title: mode2 === 'close' ? (notSent ? '平倉未成立（未送出或被券商拒絕）' : '平倉未完整確認') : (notSent ? '反手未成立（未送出或被券商拒絕）' : '反手未完整確認'),
                 body: notSent ? (e instanceof Error ? e.message : String(e)) : `可能已有部分委託送出或結果未知，請手動核對，勿直接重送。${e instanceof Error ? e.message : String(e)}`,
             });
-            if (!notSent) reconcileAfterUnknownOutcome();
+            if (!notSent) reconcileAfterUnknownOutcome(p.account);
         } finally {
             setBusyCode(null);
         }
@@ -371,13 +378,16 @@ export function PositionsPane({
         setBusy({ done: 0, total: targets.length });
         let ok = 0;
         let notSent = 0;
+        const unknownIn = new Set<AccountedPosition['account']>();
         let firstErr = '';
+        const serverMode = captureServerMode();
         for (const p of targets) {
             try {
-                await closeOne(p, 'close');
+                await closeOne(p, 'close', serverMode);
                 ok++;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;
+                else unknownIn.add(p.account);
                 if (!firstErr) {
                     firstErr = isNoTradePermissionError(e)
                         ? `${p.code}: ${NO_TRADE_PERMISSION_TEXT}`
@@ -395,7 +405,7 @@ export function PositionsPane({
             title: ok === 0 && unknown === 0 ? '批次平倉未成立（未送出或被券商拒絕）' : '批次平倉請核對委託',
             body: `已送出 ${ok} 筆 / 未成立 ${notSent} 筆 / 未完整確認 ${unknown} 筆${unknown ? '；可能部分送出，勿直接重送' : ''}${firstErr ? `｜${firstErr}` : ''}`,
         });
-        if (unknown > 0) reconcileAfterUnknownOutcome();
+        for (const account of unknownIn) reconcileAfterUnknownOutcome(account);
         onChanged();
     };
 

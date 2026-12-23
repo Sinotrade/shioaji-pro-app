@@ -5,13 +5,18 @@
 // 不寫「買／賣／Σ」字樣，靠欄位位置與紅綠色。數字定義見 lib/flash-order-totals.ts。
 // 「顯示委託合計」關閉時只剩五檔量合計（照舊一直顯示）。
 // 遮金額：我的委託與回補數量照「多／空 N」遮；五檔量是公開行情，不遮。
+// #402 委託格＝分段：我的委託合計用「成交｜未成交」膠囊（同每個價位），一行高；
+// 七欄時我的委託合計跨到外側觸價欄（合計列那一格本來就空），兩種寫法都不溢出。
 import { CheckCheck, CircleHelp, RotateCcw } from 'lucide-react';
 import type { FlashOrderTotals, SideTotals } from '../lib/flash-order-totals';
 import { flashTotalTitle } from '../lib/market-order-text';
-import { maskMoney } from '../lib/privacy';
 import { fmtCompactInt, fmtInt } from '../lib/utils/format';
 import { FitVol } from './fit-vol';
 import * as styles from './flash-order.css';
+import { SplitQty } from './flash-split-qty';
+
+// 遮金額：欄寬有限，放不下「•••••」，一律一個「•」（#402）
+const DOT = '•';
 
 /** 買全刪／賣全刪：點我的委託合計 */
 export interface SideCancel {
@@ -21,32 +26,49 @@ export interface SideCancel {
     onCancel: (side: 'buy' | 'sell') => void;
 }
 
-function Mine({ side, s, unit, priv, cancel }: { side: 'buy' | 'sell'; s: SideTotals; unit: string; priv: boolean; cancel?: SideCancel }) {
+function Mine({ side, s, unit, priv, cancel, split, span }: {
+    side: 'buy' | 'sell'; s: SideTotals; unit: string; priv: boolean; cancel?: SideCancel; split?: boolean;
+    /** 七欄：跨到外側觸價欄 */
+    span: boolean;
+}) {
     const word = side === 'buy' ? '買' : '賣';
+    const wide = span ? styles.totSpan2 : '';
     const detail = priv ? ''
         : `我的委託${word === '買' ? '買進' : '賣出'} ${fmtInt(s.ordered)} ${unit}${s.cancelled > 0 ? `（已扣刪單 ${fmtInt(s.cancelled)}）` : ''}\n已成交 ${fmtInt(s.filled)} ${unit}\n未成交 ${fmtInt(s.working)} ${unit}`;
-    if (s.ordered <= 0) return <span className={styles.totMine.none} title={detail || undefined} data-testid={`flash-tot-${side}`}>—</span>;
-    // 欄寬只有 2rem：萬以上用精簡寫法（零股股數），完整數字在 tooltip
-    const n = (v: number) => maskMoney(v >= 10_000 ? fmtCompactInt(v) : fmtInt(v), priv);
+    if (s.ordered <= 0) return <span className={`${styles.totMine.none} ${wide}`} title={detail || undefined} data-testid={`flash-tot-${side}`}>—</span>;
+    const count = cancel?.counts[side] ?? 0;
+    // 遮金額時連筆數也不顯示
+    const action = priv ? `刪除全部${word}單` : `刪除全部${word}單（${count} 筆）`;
+    const hint = cancel?.armed ? `點一下${action}` : `先啟用閃電下單，才能點一下${action}`;
+    // 沒有在場上的委託（全部成交或已刪）：不可點
+    const can = !!cancel && count > 0;
+    const title = can ? (detail ? `${hint}\n${detail}` : hint) : detail || undefined;
+    if (split) {
+        // 實心＝已成交、外框＝未成交（點外框＝這一邊全刪）
+        return (
+            <span className={`${styles.totSplitCell} ${wide}`}>
+                <SplitQty side={side} working={s.working} filled={s.filled} priv={priv} title={title} testId={`flash-tot-${side}`}
+                    ariaLabel={can ? action : undefined} disabled={can && !cancel.armed}
+                    onCancel={can ? () => { if (cancel.armed) cancel.onCancel(side); } : undefined} />
+            </span>
+        );
+    }
+    // 萬以上用精簡寫法（零股股數），完整數字在 tooltip
+    const n = (v: number) => (priv ? DOT : v >= 10_000 ? fmtCompactInt(v) : fmtInt(v));
     const body = (
         <>
             <span>{n(s.ordered)}</span>
             <span className={styles.totMineFill}>({n(s.filled)})</span>
         </>
     );
-    const count = cancel?.counts[side] ?? 0;
-    // 沒有在場上的委託（全部成交或已刪）：不可點
-    if (!cancel || count === 0) return <span className={styles.totMine[side]} title={detail || undefined} data-testid={`flash-tot-${side}`}>{body}</span>;
-    // 遮金額時連筆數也不顯示
-    const action = priv ? `刪除全部${word}單` : `刪除全部${word}單（${count} 筆）`;
-    const hint = cancel.armed ? `點一下${action}` : `先啟用閃電下單，才能點一下${action}`;
+    if (!can) return <span className={`${styles.totMine[side]} ${wide}`} title={title} data-testid={`flash-tot-${side}`}>{body}</span>;
     return (
         <button
             type='button'
-            className={`${styles.totMine[side]} ${styles.totMineBtn[side]}`}
+            className={`${styles.totMine[side]} ${styles.totMineBtn[side]} ${wide}`}
             aria-label={action}
             aria-disabled={!cancel.armed || undefined}
-            title={detail ? `${hint}\n${detail}` : hint}
+            title={title}
             data-testid={`flash-tot-${side}`}
             onClick={() => { if (cancel.armed) cancel.onCancel(side); }}
         >
@@ -79,7 +101,7 @@ function Cover({ t, unit, priv }: { t: FlashOrderTotals; unit: string; priv: boo
     return ds.open > 0
         ? (
             <span className={styles.totCover.open} title={title} data-testid='flash-tot-cover' data-state='open'>
-                <RotateCcw size={10} aria-hidden /><span className={styles.totCoverLabel}>待補</span>{maskMoney(fmtInt(ds.open), priv)}
+                <RotateCcw size={10} aria-hidden /><span className={styles.totCoverLabel}>待補</span>{priv ? DOT : fmtInt(ds.open)}
             </span>
         )
         : (
@@ -89,7 +111,7 @@ function Cover({ t, unit, priv }: { t: FlashOrderTotals; unit: string; priv: boo
         );
 }
 
-export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, bidMarket, askMarket, odd, unit, priv, cancel }: {
+export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, bidMarket, askMarket, odd, unit, priv, cancel, split }: {
     /** 七欄（外側觸買／觸賣欄）或五欄，與梯子相同 */
     columns: boolean;
     /** 我的委託合計；null＝「顯示委託合計」關閉 */
@@ -107,13 +129,17 @@ export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, bidMarket
     priv: boolean;
     /** 點買單／賣單合計＝買全刪／賣全刪 */
     cancel?: SideCancel;
+    /** #402 委託格＝分段（且面板夠寬）：我的委託合計也用「成交｜未成交」膠囊，一行高 */
+    split?: boolean;
 }) {
     const bidTitle = flashTotalTitle('buy', sumBid, odd, bidMarket);
     const askTitle = flashTotalTitle('sell', sumAsk, odd, askMarket);
     return (
-        <div className={`${styles.totGrid} ${columns ? styles.cols7 : styles.cols5} ${mine ? styles.totGridTall : ''}`} data-testid='flash-totals'>
-            {columns && <span className={styles.totEmpty} />}
-            {mine ? <Mine side='buy' s={mine.buy} unit={unit} priv={priv} cancel={cancel} /> : <span className={styles.totEmpty} />}
+        <div className={`${styles.totGrid} ${columns ? styles.cols7 : styles.cols5} ${split ? (columns ? styles.colsSplit7 : styles.colsSplit5) : ''} ${
+            mine ? (split ? styles.totGridSplit : styles.totGridTall) : ''}`} data-testid='flash-totals'>
+            {/* 七欄時我的委託合計跨到外側觸價欄（合計列那一格本來就空） */}
+            {mine ? <Mine side='buy' s={mine.buy} unit={unit} priv={priv} cancel={cancel} split={split} span={columns} />
+                : <span className={`${styles.totEmpty} ${columns ? styles.totSpan2 : ''}`} />}
             {/* 量欄放不下時改寫成萬或「…」（不切最高位）；提示寫完整數字與其中的市價委託量。零股照原本一萬以上寫萬 */}
             <span className={styles.totVol.bid} title={bidTitle} data-testid='flash-tot-bidvol'>
                 <FitVol value={sumBid} align='end' label='五檔買量合計' unit={unit} tip={bidTitle} compact={odd} />
@@ -122,8 +148,8 @@ export function FlashTotalsRow({ columns, mine, cover, sumBid, sumAsk, bidMarket
             <span className={styles.totVol.ask} title={askTitle} data-testid='flash-tot-askvol'>
                 <FitVol value={sumAsk} align='start' label='五檔賣量合計' unit={unit} tip={askTitle} compact={odd} />
             </span>
-            {mine ? <Mine side='sell' s={mine.sell} unit={unit} priv={priv} cancel={cancel} /> : <span className={styles.totEmpty} />}
-            {columns && <span className={styles.totEmpty} />}
+            {mine ? <Mine side='sell' s={mine.sell} unit={unit} priv={priv} cancel={cancel} split={split} span={columns} />
+                : <span className={`${styles.totEmpty} ${columns ? styles.totSpan2 : ''}`} />}
         </div>
     );
 }

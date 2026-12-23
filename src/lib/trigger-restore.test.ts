@@ -422,10 +422,13 @@ describe('restore confirmation (#144)', () => {
         expect(engine.getExits()).toHaveLength(0);
         expect(m.notify.mock.calls.some(([n]) => n.title === '觸價單未送出（仍待確認）'
             && n.body.includes('目前價 48100'))).toBe(true);
+        // the card keeps the reason until the next try
+        expect(engine.getSendRefusals()[id]?.reason).toContain('目前價 48100');
         await engine.resolvePendingTrigger(id, 'send', { allowUnpast: true });
         await flush();
         expect(m.place).toHaveBeenCalledTimes(2);
         expect(engine.getTriggers()).toHaveLength(0);
+        expect(engine.getSendRefusals()).toEqual({});
     });
 
     it('switching back to the trigger\'s environment is a restore', async () => {
@@ -596,6 +599,12 @@ describe('restore confirmation (#144)', () => {
         expect(titles()).toContain('到價警示');
         expect(engine.getTriggers()).toHaveLength(0);
         expect(m.place).not.toHaveBeenCalled();
+        // #546 已結束（今日）的紀錄寫只通知，不寫送單
+        const ended = JSON.parse(store.get('sj-pro-trigger-ended') ?? '[]') as { reason: string; trigger: { history?: { text: string }[] } }[];
+        const lines = ended.flatMap(e => e.trigger.history ?? []).map(h => h.text);
+        expect(ended.map(e => e.reason)).toEqual(['fired']);
+        expect(lines.at(-1)).toMatch(/^已觸發（只通知）：現價 /);
+        expect(lines.join('\n')).not.toContain('送單');
     });
 
     it('the pending description masks the account in privacy mode', async () => {

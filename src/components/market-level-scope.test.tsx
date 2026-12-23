@@ -1,4 +1,5 @@
 import '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 // 市價檔只有上市櫃整股股票：權證（WRT 或標成 STK 的權證代號）、興櫃、期貨、美股、盤中零股的五檔收到價格 0 的檔位時，
 // 五檔與閃電下單都不顯示市價、不算進 Σ／五檔買量合計、也沒有「市價買 N」；2316、7765 照舊算進去。
 // 五檔走真的 useDisplayBook／displayBook，只換掉行情與網路

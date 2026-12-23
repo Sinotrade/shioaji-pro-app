@@ -14,8 +14,28 @@ import { createRoot } from 'react-dom/client';
 import { darkTwClass } from '../theme.css';
 import { fmtNum, fmtPrice } from '../lib/utils/format';
 import { contractMarket } from '../lib/contract-market';
+import { hasOrderNo } from '../lib/order-status-label';
 import * as styles from './approval.css';
 import { useNumberGrouping } from '../lib/number-format-prefs';
+
+// public/approval-boot-guard.js（approval.html 先載入的一般 script）
+interface ApprovalBootGuard {
+    mounted(): void;
+    fail(reason: string): void;
+    isFailed(): boolean;
+    onFail(callback: () => void): void;
+}
+
+// 視窗剛建好時 Rust 可能還沒標記就緒，第一次查詢會被拒；Rust 只在重用
+// 視窗時才發 pending 事件，所以這裡自己重試幾次，不要停在「沒有待核可」。
+const PENDING_RETRY_MS = 500;
+const PENDING_RETRIES = 6;
+
+function bootGuard(): ApprovalBootGuard | undefined {
+    return typeof window === 'undefined'
+        ? undefined
+        : (window as { __sjApprovalBoot?: ApprovalBootGuard }).__sjApprovalBoot;
+}
 
 export interface ApprovalRequest {
     id: string;
@@ -73,6 +93,8 @@ export interface ModifySummary {
     remaining: number | null;
     unit: string;
     orderNo: string | null;
+    /** 還沒有書號時才有 */
+    seqno: string | null;
     newPrice: number | null;
     reduceBy: number | null;
 }
@@ -132,9 +154,10 @@ function parseModification(operation: string, payload: unknown): ModifySummary {
     const action =
         order?.action === 'Buy' || order?.action === 'Sell' ? order.action : null;
     const market = order?.price_type === 'MKT' || order?.price_type === 'MKP';
-    const orderNo = [order?.ordno, order?.seqno].find(
-        (value): value is string => typeof value === 'string' && value.trim() !== '',
-    );
+    const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+    // 預約單放單前沒有書號（空白、全 0 或填委託 id）：改用序號，全 0 的序號不顯示
+    const orderNo = hasOrderNo(text(order?.ordno), text(order?.id)) ? text(order?.ordno) : null;
+    const seqno = !orderNo && hasOrderNo(text(order?.seqno)) ? text(order?.seqno) : null;
     return {
         kind: 'modify',
         operation: operation as ModifySummary['operation'],
@@ -148,7 +171,8 @@ function parseModification(operation: string, payload: unknown): ModifySummary {
         },
         remaining,
         unit: unitOf(contract, order),
-        orderNo: orderNo ?? null,
+        orderNo,
+        seqno,
         newPrice: operation === 'update_price' ? num(request?.price) : null,
         reduceBy: operation === 'update_qty' ? num(request?.quantity) : null,
     };
@@ -238,6 +262,7 @@ function ModifyDetails({ summary }: { summary: ModifySummary }) {
                 value={`${sideLabel(original.action)} ${originalPrice} × ${qty(original.quantity, unit)}`}
             />
             {summary.orderNo && <Row label="委託書號" value={summary.orderNo} />}
+            {summary.seqno && <Row label="委託序號" value={summary.seqno} />}
             {summary.operation === 'cancel_order' ? (
                 <Row label="刪除剩餘未成交" value={qty(remaining, unit)} />
             ) : (
@@ -487,7 +512,7 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    const refresh = () =>
+    const refresh = (retries = PENDING_RETRIES): Promise<void> =>
         invoke<ApprovalRequest | null>('agent_approval_pending')
             .then((next) => {
                 setError(null);
@@ -502,7 +527,15 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
             .catch((cause) => {
                 setError(cause instanceof Error ? cause.message : String(cause));
                 setRequest(preview);
+                if (retries > 0) {
+                    setTimeout(() => void refresh(retries - 1), PENDING_RETRY_MS);
+                }
             });
+
+    // 第一次完成渲染：告訴開機守門頁面已正常掛載
+    useEffect(() => {
+        bootGuard()?.mounted();
+    }, []);
 
     useEffect(() => {
         if (preview) {
@@ -565,9 +598,20 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
 // 測試（node 環境）只 import 元件與解析函式，不掛載整頁。
 const rootElement =
     typeof document === 'undefined' ? null : document.getElementById('root');
-if (rootElement) {
+// 開機守門已判定失敗（例如逾時）就不再渲染，保留它顯示的原因
+if (rootElement && !bootGuard()?.isFailed()) {
     document.documentElement.classList.add(darkTwClass);
-    createRoot(rootElement).render(
+    const root = createRoot(rootElement, {
+        // 渲染崩潰會卸載整棵樹、留下白畫面：交給開機守門顯示並拒絕
+        onUncaughtError: (error) => {
+            bootGuard()?.fail(error instanceof Error ? error.message : String(error));
+        },
+    });
+    // 守門判定失敗時卸載，避免 React 稍後 commit 蓋掉錯誤說明、又露出核准鈕。
+    // 排到 microtask：可能正在 React 的 onUncaughtError 裡，不能同步卸載；
+    // 仍早於下一次 commit（commit 排在之後的 task）。
+    bootGuard()?.onFail(() => queueMicrotask(() => root.unmount()));
+    root.render(
         <StrictMode>
             <ApprovalApp preview={previewRequest()} />
         </StrictMode>,

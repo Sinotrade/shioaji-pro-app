@@ -21,6 +21,7 @@ import {
     CHAIN_VIEWS,
     CHART_INTERVALS,
     DEFAULT_CHART_INTERVAL,
+    isChartInterval,
     GRID_COLS,
     GRID_LEGACY_COLS,
     GRID_LEGACY_SCALE,
@@ -33,6 +34,8 @@ import {
 } from './workspace';
 
 export const WORKSPACE_SPEC_VERSION = 1 as const;
+/** K 線週期的值域（JSON schema 同一條）：1–240 分或日 K */
+export const CHART_INTERVAL_PATTERN = '^(?:(?:[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-3][0-9]|240)m|1D)$';
 export const WORKSPACE_SPEC_SCHEMA_ID =
     'https://github.com/Sinotrade/shioaji-pro-app/schemas/workspace-spec-v1.schema.json';
 export const WORKSPACE_SPEC_COLUMNS = [GRID_LEGACY_COLS, GRID_COLS] as const;
@@ -47,7 +50,12 @@ const CONTRACT_CODE_PATTERN = /^[A-Za-z0-9._+-]{1,64}$/;
 // ---- per-panel settings whitelist ----
 
 interface SettingDef {
+    /** 列舉的值；有 accepts 時是「建議值」，實際收 accepts 通過的值 */
     values: readonly (string | boolean)[];
+    /** 值不只列舉時的判斷（K 線週期：`<N>m`，N 為 1–240，或 `1D`，#444） */
+    accepts?: (v: unknown) => boolean;
+    /** accepts 的說明，放進錯誤訊息與 catalog */
+    pattern?: string;
     field: keyof Block;
     /** Value an absent setting means; none = absent follows the panel's last global choice, so every value is kept. */
     fallback?: string | boolean;
@@ -64,6 +72,8 @@ export const WORKSPACE_SPEC_SETTINGS: Partial<
     chart: {
         interval: {
             values: CHART_INTERVALS,
+            accepts: isChartInterval,
+            pattern: CHART_INTERVAL_PATTERN,
             field: 'chartInterval',
             fallback: DEFAULT_CHART_INTERVAL,
         },
@@ -87,6 +97,10 @@ export const WORKSPACE_SPEC_SETTINGS: Partial<
         grouping: { values: HOLDING_GROUPINGS, field: 'holdingGrouping' },
     },
 };
+
+function settingAccepts(def: SettingDef, v: unknown): boolean {
+    return def.accepts ? def.accepts(v) : def.values.includes(v as string | boolean);
+}
 
 // Block fields the spec fully owns: an applied spec replaces them (absent =
 // default). Every other Block field survives on a kept panel id.
@@ -271,7 +285,7 @@ function settingsOf(block: Block): WorkspaceSpecSettings | undefined {
     for (const [key, def] of Object.entries(defs)) {
         const raw = block[def.field];
         if (raw === undefined) continue;
-        if (!def.values.includes(raw as string | boolean)) continue;
+        if (!settingAccepts(def, raw)) continue;
         if (def.fallback !== undefined && raw === def.fallback) continue;
         out[key] = raw as string | boolean;
     }
@@ -348,7 +362,7 @@ export function workspaceSpecCatalog(columns: WorkspaceSpecColumns) {
                     pinnable: meta.pinnable,
                     settings: Object.fromEntries(
                         Object.entries(WORKSPACE_SPEC_SETTINGS[type] ?? {}).map(
-                            ([key, def]) => [key, { values: def.values, default: def.fallback ?? null }],
+                            ([key, def]) => [key, { values: def.values, ...(def.pattern ? { pattern: def.pattern } : {}), default: def.fallback ?? null }],
                         ),
                     ),
                 },
@@ -608,11 +622,13 @@ export function checkWorkspaceSpec(
                                 : `${type} panels have no settings in workspace spec v1`,
                         );
                         ok = false;
-                    } else if (!def.values.includes(value as string | boolean)) {
+                    } else if (!settingAccepts(def, value)) {
                         err(
                             `${at}.settings.${key}`,
                             'invalid_value',
-                            `${key} must be one of ${def.values.map((v) => JSON.stringify(v)).join(', ')}`,
+                            def.pattern
+                                ? `${key} must match ${def.pattern} (e.g. ${def.values.map((v) => JSON.stringify(v)).join(', ')})`
+                                : `${key} must be one of ${def.values.map((v) => JSON.stringify(v)).join(', ')}`,
                         );
                         ok = false;
                     } else if (def.fallback === undefined || value !== def.fallback) {
@@ -852,6 +868,7 @@ export function workspaceRevision(workspace: Workspace): string {
             blocks: workspace.blocks,
             linkGroups: workspace.linkGroups ?? {},
             // 此版本略過的面板也算內容：不同版面的快照不能互相復原蓋掉
+            ...(workspace.fillHeight ? { fillHeight: true } : {}),
             ...(workspace.unsupported ? { unsupported: workspace.unsupported } : {}),
             layout: workspace.layout.map((l) => [l.i, l.x, Number.isFinite(l.y) ? l.y : null, l.w, l.h]),
         }),
@@ -864,6 +881,7 @@ export function workspaceContentRevision(workspace: Workspace): string {
         stableStringify({
             blocks: workspace.blocks,
             linkGroups: workspace.linkGroups ?? {},
+            ...(workspace.fillHeight ? { fillHeight: true } : {}),
             ...(workspace.unsupported ? { unsupported: workspace.unsupported } : {}),
         }),
     );
@@ -976,6 +994,8 @@ export function buildWorkspaceFromSpec(
         });
     }
     const next: Workspace = { blocks, layout };
+    // 自動滿版是版面自己的設定，不在規格裡：改版面時照舊
+    if (current.fillHeight !== undefined) next.fillHeight = current.fillHeight;
     // 此版本不認得的面板（較新版本的存檔）不在規格裡，照樣帶著存回
     if (current.unsupported) next.unsupported = structuredClone(current.unsupported);
     if (Object.keys(normalized.linkGroups).length) {

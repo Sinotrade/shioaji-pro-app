@@ -1,5 +1,6 @@
 // 隱私模式＋遮金額：閃電下單的帳戶選單不露完整帳號，持倉列不露數量、成本、損益
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 import type { Account } from '../lib/types/portfolio';
@@ -14,7 +15,7 @@ vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote:
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: { close: 2400 }, book: undefined }) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify, placeQuickOrder: vi.fn(), placeStockExitByShares: vi.fn() }));
-vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'disconnected', isStreamOwner: () => false, subscribeStatusStore: () => () => {}, subscribeStreamOwner: () => () => {} }));
+vi.mock('../lib/stream', () => ({ onOrderEvent: () => () => {}, getAliasFor: () => undefined, getStreamStatus: () => 'disconnected', isStreamOwner: () => false, subscribeStatusStore: () => () => {}, subscribeStreamOwner: () => () => {} }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 vi.mock('../lib/privacy', async (orig) => ({ ...(await orig<typeof import('../lib/privacy')>()), usePrivacyMode: () => true, usePrivacyMoney: () => true }));

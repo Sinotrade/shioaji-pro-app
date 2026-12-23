@@ -678,3 +678,30 @@ describe('斐波那契：反轉、延伸、趨勢線', () => {
         expect(shape({}).diag).toEqual({ a, b });
     });
 });
+
+describe('斐波那契價位在對數座標（#415）', () => {
+    // 價格 100–400 畫在 y 400–0 的對數軸上：y 依 log(price) 線性
+    const lo = Math.log(100);
+    const hi = Math.log(400);
+    const yOfPrice = (p: number) => ((hi - Math.log(p)) / (hi - lo)) * 400;
+    const anchors = [
+        { time: 1, price: 100 },
+        { time: 2, price: 400 },
+    ];
+    const pts = [
+        { x: 100, y: yOfPrice(100) },
+        { x: 300, y: yOfPrice(400) },
+    ];
+    it('價位線畫在標籤價格換算的位置，不是畫面座標的線性內插', () => {
+        const fib = { ...defaultFibOptions(), showTrend: false };
+        const shape = shapeOf('fib', pts, { width: 600, height: 400 }, { fib, anchors, yOfPrice }) as Extract<Shape, { kind: 'fib' }>;
+        const half = fib.levels.findIndex((l) => l.value === 0.5 && l.visible);
+        const level = shape.levels.find((l) => l.index === half)!;
+        // 0.5 → 250（預設終點＝0：400 + (100 − 400) × 0.5）
+        expect(level.y).toBeCloseTo(yOfPrice(250), 6);
+        expect(level.y).not.toBeCloseTo(200, 0);
+        // 沒有 yOfPrice（舊呼叫端）照舊在畫面座標內插
+        const linear = shapeOf('fib', pts, { width: 600, height: 400 }, { fib, anchors }) as Extract<Shape, { kind: 'fib' }>;
+        expect(linear.levels.find((l) => l.index === half)!.y).toBeCloseTo(200, 6);
+    });
+});

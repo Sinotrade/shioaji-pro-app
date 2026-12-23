@@ -4,6 +4,7 @@ import type { LayoutItem } from 'react-grid-layout';
 import { isLinkGroup, LINK_GROUPS, type LinkGroupId } from './flash-link';
 import { decodeQuoteBoardFields, encodeQuoteBoardFields } from './quote-board-fields';
 import { parseChartSessionMode, parseIntradaySessionMode } from './intraday-session';
+import { isChartInterval, type ChartInterval } from './chart-interval';
 
 // 版面座標底座（儲存基準）：288 欄 = 傳統 24 欄 × 12。
 // - 撰寫/舊存檔仍是 24 欄語意，載入時 ×12 無損升階
@@ -19,8 +20,9 @@ export const GRID_LEGACY_SCALE = GRID_COLS / GRID_LEGACY_COLS; // 12
 function upscaleLayout(layout: LayoutItem[]): LayoutItem[] {
     return layout.map((l) => ({
         ...l,
-        x: l.x * GRID_LEGACY_SCALE,
-        w: l.w * GRID_LEGACY_SCALE,
+        // 半欄寫法（66 / 12）相乘有浮點誤差，存檔一律整數格
+        x: Math.round(l.x * GRID_LEGACY_SCALE),
+        w: Math.round(l.w * GRID_LEGACY_SCALE),
         ...(l.minW !== undefined ? { minW: l.minW * GRID_LEGACY_SCALE } : {}),
         ...(l.maxW !== undefined ? { maxW: l.maxW * GRID_LEGACY_SCALE } : {}),
     }));
@@ -117,6 +119,8 @@ export interface Block {
     linkGroup?: import('./flash-link').LinkGroupId;
     // 閃電下單的對應商品（照選取／現股／個股期＋規格月份＋價差對照）；缺省 = 照選取
     flashLink?: import('./flash-link').FlashLink;
+    // 閃電下單面板目前顯示哪一種下單：'ticket' = 一般下單；缺省 = 閃電
+    flashView?: 'ticket';
     // Market-pulse presets can open multiple panels on distinct views.
     pulseVisualization?: 'distribution' | 'flow';
     pulseSections?: PulseSection[];
@@ -144,6 +148,8 @@ export interface Block {
     chartOhlc?: boolean;
     // 可見範圍最高／最低標記（#240）— false = 隱藏；缺省 = 顯示
     chartHighLow?: boolean;
+    // 價格座標用對數（#415）— true = 對數；缺省 = 線性
+    chartLogScale?: boolean;
     // 實際成交標記；缺省 = 顯示，false = 隱藏（圖例列留著），'off' = 已移除（從「指標」加回）。逐筆成交不存進工作區。
     chartFills?: boolean | 'off';
     // 報價欄自訂欄位（顯示哪些格子、區塊與格子的順序；指數與個股各一組）— 缺省 = 預設
@@ -154,6 +160,9 @@ export interface Block {
     chainKind?: ChainKind;
     holdingForm?: HoldingForm;
     holdingGrouping?: import('./portfolio-sector').Grouping;
+    // 自選面板的預設呈現（走勢線、加欄）：使用者沒存過該設定時才採用，存過的一律優先；缺省 = 一般預設。
+    // 有這個欄位的面板，標準條列放不下加欄時會先縮間距。不在 workspace spec 裡，保留的面板照舊帶著。
+    watchDefaults?: import('./watchlist-prefs').WatchDefaults;
     // 語音播報面板要播報的商品代碼 — 每個面板各一份，跟版面一起持久化
     broadcastCodes?: string[];
 }
@@ -175,19 +184,16 @@ export function panelPref<T extends string>(value: unknown, allowed: readonly T[
     return oneOf(value, allowed) ?? fallback;
 }
 
-// K 線圖可選週期（工具列順序）。版面只存標籤，分鐘數與載入天數在 candle-chart
-export const CHART_INTERVALS = ['1m', '5m', '15m', '60m', '1D'] as const;
-export type ChartInterval = (typeof CHART_INTERVALS)[number];
-export const DEFAULT_CHART_INTERVAL: ChartInterval = '5m';
-export function isChartInterval(v: unknown): v is ChartInterval {
-    return (CHART_INTERVALS as readonly unknown[]).includes(v);
-}
+// K 線圖週期（#444）：`<N>m`（1–240）或 `1D`。定義在 chart-interval.ts，這裡轉出給既有的引用
+export { CHART_INTERVALS, DEFAULT_CHART_INTERVAL, isChartInterval, type ChartInterval } from './chart-interval';
 
 export interface Workspace {
     blocks: Block[];
     layout: LayoutItem[];
     // 連動群組各自的代碼（跟版面一起存）
     linkGroups?: Partial<Record<LinkGroupId, string>>;
+    // 自動滿版：true = 顯示時列高跟著視窗高度，剛好排滿；缺省 = 固定列高。只影響顯示，不改 layout
+    fillHeight?: boolean;
     // 此版本不認得的面板（較新版本存的版面降版讀到）：只在記憶體帶著、
     // 不渲染；存檔時原樣併回，升版後面板自動回來。見 sanitizeWorkspace。
     unsupported?: UnsupportedPanels;
@@ -255,6 +261,7 @@ export type SessionConfigPatch = Partial<
         | 'chartOrder'
         | 'chartOhlc'
         | 'chartHighLow'
+        | 'chartLogScale'
         | 'chartFills'
         | 'quoteBoard'
         | 'chainView'
@@ -446,7 +453,7 @@ export const BLOCK_META: Record<
     },
     chips: {
         label: '信用與交易資格',
-        description: '處置／警示、當沖資格、融資券成數與餘額、可借券源',
+        description: '處置、當沖資格、融資券成數與餘額、融券券源',
         category: 'account',
         pinnable: true,
         singleton: false,
@@ -645,43 +652,90 @@ export const BLOCK_META: Record<
 
 // 預設/內建版面一律以「傳統 24 欄」撰寫（好讀好改），匯出前統一
 // 升階到 288 基準 — 見檔頭說明
-const RAW_DEFAULT_WORKSPACE: Workspace = {
-    blocks: [
-        { id: 'watchlist-0', type: 'watchlist', pin: null },
-        { id: 'movers-0', type: 'movers', pin: null },
-        { id: 'chart-0', type: 'chart', pin: null },
-        { id: 'dock-0', type: 'dock', pin: null },
-        { id: 'depth-0', type: 'depth', pin: null },
-        { id: 'ticket-0', type: 'ticket', pin: null },
-        { id: 'tape-0', type: 'tape', pin: null },
-    ],
-    layout: [
-        { i: 'watchlist-0', x: 0, y: 0, w: 4, h: 14, minW: 3, minH: 6 },
-        { i: 'movers-0', x: 0, y: 14, w: 4, h: 11, minW: 3, minH: 5 },
-        { i: 'chart-0', x: 4, y: 0, w: 15, h: 16, minW: 6, minH: 7 },
-        { i: 'dock-0', x: 4, y: 16, w: 15, h: 9, minW: 6, minH: 5 },
-        { i: 'depth-0', x: 19, y: 0, w: 5, h: 8, minW: 4, minH: 7 },
-        { i: 'ticket-0', x: 19, y: 8, w: 5, h: 11, minW: 4, minH: 10 },
-        { i: 'tape-0', x: 19, y: 19, w: 5, h: 6, minW: 3, minH: 4 },
-    ],
-};
-
-export const DEFAULT_WORKSPACE: Workspace = upscaleLegacyWorkspace(
-    RAW_DEFAULT_WORKSPACE,
-);
-
 // 內建版面格子：最小尺寸取面板庫預設（24 欄撰寫）
 function presetCell(i: string, type: BlockType, x: number, y: number, w: number, h: number): LayoutItem {
     const { minW, minH } = BLOCK_META[type].defaultSize;
     return { i, x, y, w, h, minW, minH };
 }
 
+// 標準看盤（也是預設版面）：左自選；中左當日走勢、五檔、成交明細；中間 K 線＋持倉；
+// 右邊閃電下單整欄高（可切換一般下單）。
+const STANDARD_ROWS = 25;
+const STANDARD_DEPTH_ROWS = 7;
+const STANDARD_DOCK_ROWS = 9;
+const STANDARD_TAPE_ROWS = 8;
+// 欄寬：自選／走勢五檔明細／K 線持倉／閃電。兩條邊界放在 288 格上，寬窗（1800px 以上，
+// 每半欄一格）是 4.5／5／9.5／5，較窄的視窗（每欄一格）是 5／5／9／5：
+// - 自選：不放走勢線（watchDefaults），成交、漲跌、漲跌幅都在，只有很長的名稱會截短
+// - 中間：再窄一欄（1440 寬時 4 欄）成交明細的量會被截
+// - 閃電：1440 寬（字級 1.0）仍有觸價欄、帳號不截字的最小寬度
+const STANDARD_WATCH_W = 55 / GRID_LEGACY_SCALE;
+const STANDARD_CHART_X = 115 / GRID_LEGACY_SCALE;
+const STANDARD_FLASH_W = 5;
+const STANDARD_CHART_W = GRID_LEGACY_COLS - STANDARD_FLASH_W - STANDARD_CHART_X;
+
+/** 總列數 rows 的標準看盤（24 欄撰寫）；各欄底部對齊，多的列給自選、走勢、K 線與閃電 */
+function rawStandardWorkspace(rows: number): Workspace {
+    const minH = (type: BlockType) => BLOCK_META[type].defaultSize.minH;
+    // 各面板都不小於最小高度；視窗更矮時照原本的方式捲動
+    const total = Math.max(
+        Math.floor(rows),
+        minH('intraday') + STANDARD_DEPTH_ROWS + minH('tape'),
+        minH('chart') + minH('dock'),
+        minH('flash'),
+        minH('watchlist'),
+    );
+    const dock = Math.max(minH('dock'), Math.min(STANDARD_DOCK_ROWS, Math.round(total * 0.38)));
+    const tape = Math.max(minH('tape'), Math.min(STANDARD_TAPE_ROWS, Math.floor((total - STANDARD_DEPTH_ROWS) * 0.4),
+        total - STANDARD_DEPTH_ROWS - minH('intraday')));
+    const intraday = total - STANDARD_DEPTH_ROWS - tape;
+    const midX = STANDARD_WATCH_W, midW = STANDARD_CHART_X - STANDARD_WATCH_W;
+    return {
+        blocks: [
+            { id: 'watchlist-0', type: 'watchlist', pin: null, watchDefaults: { spark: false, columns: ['chg'] } },
+            { id: 'intraday-0', type: 'intraday', pin: null },
+            { id: 'chart-0', type: 'chart', pin: null },
+            { id: 'depth-0', type: 'depth', pin: null },
+            { id: 'tape-0', type: 'tape', pin: null },
+            { id: 'dock-0', type: 'dock', pin: null },
+            { id: 'flash-0', type: 'flash', pin: null },
+        ],
+        layout: [
+            presetCell('watchlist-0', 'watchlist', 0, 0, STANDARD_WATCH_W, total),
+            presetCell('intraday-0', 'intraday', midX, 0, midW, intraday),
+            presetCell('chart-0', 'chart', STANDARD_CHART_X, 0, STANDARD_CHART_W, total - dock),
+            presetCell('depth-0', 'depth', midX, intraday, midW, STANDARD_DEPTH_ROWS),
+            presetCell('tape-0', 'tape', midX, total - tape, midW, tape),
+            presetCell('dock-0', 'dock', STANDARD_CHART_X, total - dock, STANDARD_CHART_W, dock),
+            presetCell('flash-0', 'flash', GRID_LEGACY_COLS - STANDARD_FLASH_W, 0, STANDARD_FLASH_W, total),
+        ],
+        fillHeight: true,
+    };
+}
+
+const RAW_DEFAULT_WORKSPACE: Workspace = rawStandardWorkspace(STANDARD_ROWS);
+
+export const DEFAULT_WORKSPACE: Workspace = upscaleLegacyWorkspace(
+    RAW_DEFAULT_WORKSPACE,
+);
+
+export const STANDARD_PRESET_NAME = '標準看盤';
+
+/**
+ * 套用當下照視窗放得下的列數（rows；量不到時用基準列數）排標準看盤。只在第一次啟動、
+ * 套用「標準看盤」、「重設為預設版面」時算一次；之後視窗變高變矮由自動滿版
+ * （fillHeight，只影響顯示）處理，存的列數不變。
+ */
+export function standardWorkspace(rows: number | null): Workspace {
+    return upscaleLegacyWorkspace(rawStandardWorkspace(rows ?? STANDARD_ROWS));
+}
+
 // built-in layout presets for common trading workflows（24 欄撰寫，
 // 檔尾統一升階匯出）
 const RAW_LAYOUT_PRESETS: { name: string; desc: string; workspace: Workspace }[] = [
     {
-        name: '標準看盤',
-        desc: '自選+排行 / K線+持倉 / 五檔+下單+明細',
+        name: STANDARD_PRESET_NAME,
+        desc: '自選、走勢五檔明細、K 線持倉、閃電整欄高',
         workspace: RAW_DEFAULT_WORKSPACE,
     },
     {
@@ -1349,7 +1403,13 @@ export function toStoredWorkspace(w: Workspace): Workspace {
     return { ...rest, blocks, layout };
 }
 
+/** 沒有任何可用的已存版面時（第一次啟動）回傳預設版面 */
 export function loadWorkspace(): Workspace {
+    return loadSavedWorkspace() ?? structuredClone(DEFAULT_WORKSPACE);
+}
+
+/** 已存的版面；沒有（或都讀不出來）回傳 null */
+export function loadSavedWorkspace(): Workspace | null {
     // 兩個 key 各自 try — corrupt v3 不能擋掉 v2 fallback
     try {
         const raw = localStorage.getItem(WS_KEY);
@@ -1370,7 +1430,7 @@ export function loadWorkspace(): Workspace {
     } catch {
         // fall through
     }
-    return structuredClone(DEFAULT_WORKSPACE);
+    return null;
 }
 
 // 儲存的 JSON 不該有 unsupported 欄位（toStoredWorkspace 已併回）；

@@ -1,4 +1,5 @@
 import '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 // #204 閃電下單盤中零股：單位切換、只限價、委託與持倉以正確單位顯示
 import { createElement } from 'react';

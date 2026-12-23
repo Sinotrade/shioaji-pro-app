@@ -20,6 +20,7 @@ vi.mock('../lib/trade', () => ({
     onNotice: (l: (n: Notice) => void) => { h.noticeListeners.add(l); return () => h.noticeListeners.delete(l); },
 }));
 vi.mock('../lib/stream', () => ({ onOrderEvent: () => () => undefined }));
+vi.mock('../lib/trading-state', () => ({ reportedOrderRemaining: () => undefined }));
 vi.mock('../lib/sounds', () => ({ playAlert: vi.fn(), playDeal: vi.fn(), playError: vi.fn(), playOrder: vi.fn() }));
 vi.mock('../lib/toast-prefs', () => ({ useToastScale: () => 1 }));
 

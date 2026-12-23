@@ -10,6 +10,7 @@ import { useLiveSnapshots } from '../hooks/use-live-snapshots';
 
 import { Crosshair } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { confirmEmpty, noRows, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { useQuery } from '../hooks/use-query';
 import { useQuote } from '../hooks/use-stream';
 import { ensureContract } from '../lib/contracts-cache';
@@ -490,10 +491,11 @@ export function OptionChain({
                 ensureContract(underlying, 'IND'),
                 ensureContract('TXFR1', 'FUT'),
             ]);
-            return fetchSnapshots(cs);
+            return confirmEmpty(fetchSnapshots(cs), noRows);
         }, [underlying]),
         `optchain-atm-ref:${underlying}`,
     );
+    useReloadAfterQuotaReset(refQuery.error, () => void refQuery.refresh());
     const indexSnap = refQuery.data?.find((s) => s.code === underlying);
     const txfSnap = refQuery.data?.find((s) => s.code !== underlying);
     const ref = chooseAtmReference([

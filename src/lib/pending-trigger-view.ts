@@ -3,7 +3,7 @@
 // now, so the panel and its notification read as sentences, not codes.
 
 import type { ContractInfo } from './types/contract';
-import type { TriggerOrder } from './trigger-engine';
+import type { EndedTrigger, TriggerOrder } from './trigger-engine';
 import { isOddLot, stockQtyUnit } from './odd-lot';
 import { fmtNum, fmtPrice } from './utils/format';
 
@@ -12,6 +12,13 @@ export function contractLabel(code: string, contract: Pick<ContractInfo, 'name' 
     if (!contract?.name) return code;
     const month = contract.delivery_month;
     return month && !contract.name.includes(month) ? `${contract.name} ${month}` : contract.name;
+}
+
+/** 已結束（今日）歷史紀錄的結束原因；只通知的到價警示觸發時沒有送單，不寫「送單」（#546） */
+export function endedReasonText(t: Pick<TriggerOrder, 'kind'>, reason: EndedTrigger['reason']): string {
+    if (reason === 'fired') return t.kind === 'alert' ? '已觸發（只通知）' : '觸發送單';
+    if (reason === 'oco') return '另一邊已觸發，自動刪除';
+    return reason === 'expired' ? '有效期已過' : '已取消';
 }
 
 export function kindLabel(t: Pick<TriggerOrder, 'kind' | 'bracketId' | 'role'>): string {

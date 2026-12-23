@@ -7,6 +7,8 @@
     </head>
     <body>
         <div id="root"></div>
+        <!-- 開機守門（#515）：一般 script、先於 module 執行；頁面載入或渲染失敗時顯示原因並立即拒絕 -->
+        <script src="/approval-boot-guard.js"></script>
         <script type="module" src="/src/approval/main.tsx"></script>
     </body>
 </html>

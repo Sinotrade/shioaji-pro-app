@@ -1,5 +1,6 @@
 // #204 下單面板零股：盤中／盤後零股只限價 ROD、僅現股；數量以股計並送出正確 order_lot
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from '../lib/types/portfolio';
@@ -208,4 +209,15 @@ it('switching the side while the confirmation is open never sends the old order'
     await act(async () => { btn('賣出 Sell').props.onClick(); });
     await act(async () => { approve(true); await pending; });
     expect(sent).toBe(0);
+});
+
+it('tells the panel which unit it shows, before the first paint and on every change', async () => {
+    const lots: string[] = [];
+    const onLotChange = (lot: string) => { lots.push(lot); };
+    const render = (c = contract) => createElement(OrderTicket, { contract: c, onPlaced: vi.fn(), onLotChange });
+    await act(async () => { view = create(render()); });
+    await act(async () => { btn('盤中零股').props.onClick(); });
+    await act(async () => { btn('盤後零股').props.onClick(); });
+    await act(async () => { view.update(render({ ...contract, security_type: 'FUT' } as ContractInfo)); });
+    expect(lots).toEqual(['Common', 'IntradayOdd', 'Odd', 'Common']);
 });

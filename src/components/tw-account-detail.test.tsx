@@ -165,8 +165,10 @@ it('realized table: same expand-row interaction as US, stock in shares, futures 
     const rows = [{ account: S(), market: 'S' as const, row: stockRow }, { account: F(), market: 'F' as const, row: futRow }];
     await act(async () => { view = create(createElement(TwRealizedTable, { rows, priv: false, version: 1 })); });
     let t = all();
-    expect(t).toContain('2026-11-2023301張+500股1,010+4,321+1.00%');
-    expect(t).toContain('2026-10-20MXFK6多1 口46,384-14,850—');
+    // #405：有期貨列時多手續費、期交稅、淨損益三欄；證券費稅 SDK 不分列顯示 —，pnl 已含費稅即淨損益
+    expect(t).toContain('損益手續費期交稅淨損益報酬率');
+    expect(t).toContain('2026-11-2023301張+500股1,010+4,321——+4,321+1.00%');
+    expect(t).toContain('2026-10-20MXFK6多1 口46,384-14,8502593-14,968—');
     const expandable = view!.root.findAll(n => n.type === 'tr' && n.props['aria-expanded'] !== undefined);
     expect(expandable).toHaveLength(2);
     await act(async () => { expandable[0]!.props.onClick(); });
@@ -180,6 +182,13 @@ it('realized table: same expand-row interaction as US, stock in shares, futures 
     expect(t).toContain('開倉日方向口數開倉價平倉價損益手續費交易稅');
     // 期貨手續費可有小數，不四捨五入成整數
     expect(t).toContain('2026-10-19多1 口46,68146,384-14,85025.593');
+});
+
+it('#405 realized table: stock-only rows keep the original columns', async () => {
+    await act(async () => { view = create(createElement(TwRealizedTable, { rows: [{ account: S(), market: 'S' as const, row: stockRow }], priv: false, version: 1 })); });
+    const t = all();
+    expect(t).toContain('損益報酬率');
+    expect(t).not.toContain('淨損益');
 });
 
 it('realized table masks quantities and amounts under privacy', async () => {

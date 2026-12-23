@@ -48,7 +48,11 @@ export type DatasetKey =
     | 'global/sources'
     | 'global/taxonomy'
     | 'us/company_info'
-    | 'us/etf_info';
+    | 'us/etf_info'
+    | 'tw/logos'
+    | 'us/logos'
+    | 'indexes/logos'
+    | 'derivatives/logos';
 
 /**
  * One row of `us/company_info` / `us/etf_info`: the Taiwan Chinese name of a US
@@ -62,6 +66,25 @@ export interface UsNameRecord {
     exchange: string;
     name_zh: string | null;
     aliases: string[];
+}
+
+/** One row of `tw/logos` / `us/logos`: `png` names a 128px square image by its content hash. */
+export interface LogoRecord {
+    code: string;
+    png: string | null;
+}
+
+/** One row of `indexes/logos`; region, exchange and code together are the key. */
+export interface IndexLogoRecord extends LogoRecord {
+    region: string;
+    exchange: string;
+}
+
+/** One row of `derivatives/logos`: one image for every month and strike of a product root. */
+export interface DerivativeLogoRecord {
+    root: string;
+    kind: 'futures' | 'option' | (string & {});
+    png: string | null;
 }
 
 /** Research confidence: `official` = exchange data only, no AI research. */

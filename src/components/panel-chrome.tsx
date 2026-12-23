@@ -9,10 +9,14 @@ import { vars } from '../theme.css';
 import * as panel from './panel.css';
 import * as styles from './panel-chrome.css';
 
+/** 面板名稱和代碼在窄標題列放得下的代碼長度（股票、TXFR1、TXFA7） */
+const SHORT_CODE = 6;
+
 export function PanelChrome({
-    title,
+    title, toolbar,
     symbolCode,
     symbolName,
+    symbolTags,
     pinnable = false,
     pin,
     currentCode,
@@ -24,10 +28,13 @@ export function PanelChrome({
     children,
 }: {
     title: string;
+    toolbar?: React.ReactNode;
     /** 商品代碼：窄面板時不截斷；鎖定時由鎖定輸入框顯示 */
     symbolCode?: string | null;
     /** 商品名稱（#125）：接在代碼後、省略號截斷；極窄時改隱藏面板名稱 */
     symbolName?: string | null;
+    /** 期貨的實際月份／到期日（#423）：逐段接在名稱後；寬度不夠時從最後一段起換到被裁掉的第二行 */
+    symbolTags?: readonly string[] | null;
     pinnable?: boolean;
     pin?: string | null;
     currentCode?: string | null;
@@ -67,9 +74,11 @@ export function PanelChrome({
         pinned && editCode.trim().toUpperCase() !== (pin ?? '').toUpperCase();
     const showCode = !!symbolCode && !pinned && !(link && link.mode !== 'main');
     const showName = !!symbolCode && !!symbolName && !editingPin;
+    const tags = symbolCode && !editingPin ? symbolTags ?? [] : [];
+    const showTag = tags.length > 0;
     // 面板名稱只在旁邊還有代碼或名稱時才可於極窄時隱藏
     const hasSymbol = showCode || showName;
-    const fullTitle = [title, symbolCode, symbolName]
+    const fullTitle = [title, symbolCode, symbolName, ...(symbolTags ?? [])]
         .filter(Boolean)
         .join(' · ');
     useEffect(() => setEditCode(pin ?? ''), [pin]);
@@ -80,11 +89,12 @@ export function PanelChrome({
             data-controls={
                 !pinnable || !onPinChange ? 'none' : pinned || group ? 'pinned' : 'linked'
             }
+            data-code={symbolCode && symbolCode.length <= SHORT_CODE ? 'short' : undefined}
             data-link-group={group ?? undefined}
         >
             {group && <span className={styles.groupBar[group]} data-link-group={group} aria-hidden />}
             <span className={`${panel.panelTitleDeco} ${styles.deco}`} style={group ? { background: GROUP_COLOR[group] } : undefined} />
-            <span className={styles.titleGroup}>
+            {toolbar ?? <span className={styles.titleGroup}>
                 <span
                     className={
                         hasSymbol ? styles.symbolLabel : styles.titleText
@@ -96,23 +106,35 @@ export function PanelChrome({
                 {showCode && (
                     <span className={styles.symbolCode}>{symbolCode}</span>
                 )}
-                {showName && (
+                {(showName || showTag) && (
                     // 名稱放在自己的換行盒：寬度不足約三個字時整個換到
-                    // 第二行被裁掉（不留孤立的省略號），代碼不受影響
+                    // 第二行被裁掉（不留孤立的省略號），代碼不受影響。
+                    // 月份、到期日是同一盒的後續項目、不縮：放不下時從最後一段起換行被裁掉
                     <span className={styles.nameBox}>
                         <span className={styles.nameBreak} />
-                        <span
-                            className={
-                                styles.symbolName[showCode ? 'afterCode' : 'afterLabel']
-                            }
-                            title={fullTitle}
-                        >
-                            {symbolName}
-                        </span>
+                        {showName && (
+                            <span
+                                className={
+                                    styles.symbolName[showCode ? 'afterCode' : 'afterLabel']
+                                }
+                                title={fullTitle}
+                            >
+                                {symbolName}
+                            </span>
+                        )}
+                        {tags.map((tag, i) => (
+                            <span
+                                key={i}
+                                className={styles.symbolTag[showName || i > 0 ? 'afterName' : showCode ? 'afterCode' : 'afterLabel']}
+                                title={fullTitle}
+                            >
+                                {tag}
+                            </span>
+                        ))}
                     </span>
                 )}
                 {children}
-            </span>
+            </span>}
             {pinnable && onPinChange && link && (
                 <span className={styles.linkAnchor}>
                     {pinned && (

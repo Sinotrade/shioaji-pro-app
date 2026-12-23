@@ -1,13 +1,18 @@
-import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
+import { canReleaseOrder, releaseUnconfirmedOrder } from '../lib/trading-state';
+import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
-import { cancellationSummary } from '../lib/trade-mutations';
+import { SharedOrderLock } from './shared-order-lock';
+import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
+import { CANCEL_ALL_WAITING_NOTICE, CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
-import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
+import { classifyOrderError, reconcileAfterUnknownOutcome, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download } from 'lucide-react';
+import { buildDealsCsv, contractsMissingName, dealsFileName, lookupContractNames, saveDealsCsv, sortDeals, twDealRows, twDealsIncomplete, usDealRows, usDealsIncomplete } from '../lib/deals-export';
+import { ensureContract } from '../lib/contracts-cache';
 import { useEffect, useMemo, useState } from 'react';
 import {
     cancelOrder,
@@ -15,6 +20,7 @@ import {
     updateOrderPrice,
     updateOrderQty,
 } from '../lib/shioaji';
+import { changeResult, changeUnconfirmedNotice } from '../lib/change-confirm';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { notify } from '../lib/trade';
 import type { Trade } from '../lib/types/order';
@@ -24,6 +30,7 @@ import { Orb } from './orb';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
 import * as styles from './bottom-dock.css';
+import * as controls from './controls.css';
 import {
     accountRefLabel,
     ACTIVE_STATUSES,
@@ -42,7 +49,7 @@ import {
     usInScope,
     usScopeVisible,
 } from './bottom-dock-shared';
-import { orderStatusLabel } from '../lib/order-status-label';
+import { orderStatusLabel, tradeStatusLabel, unbookedKind } from '../lib/order-status-label';
 import { usLinkKey } from '../lib/contract-key';
 import type { AccountedUsTrade } from '../lib/types/us';
 import { fmtDec, fmtUsAvgPrice } from '../lib/us/decimal';
@@ -70,7 +77,7 @@ function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
  *  （如 74009 非委託時間）每筆各自一列、序號都是空字串：用列表位置區分，
  *  不讓多筆空序號共用同一個 key。 */
 export function twOrderRowKey(t: Trade, index: number): string {
-    return t.order.id || `idless:${index}:${t.contract.code}`;
+    return isUnidentified(t) ? `idless:${index}:${t.contract.code}` : orderRowId(t);
 }
 
 /** 委託表的一列：台股 Trade 或美股（H 帳戶）Trade；美股數量價格是 decimal 字串 */
@@ -224,6 +231,7 @@ export function OrderEditor({
         }
         if (valid) {
             noteOrderTraceEntry([trade.order.id], 'orders tab');
+            const sentAt = Date.now();
             const req =
                 field === 'qty'
                     ? updateOrderQty(trade.order.id, remaining - n)
@@ -231,17 +239,33 @@ export function OrderEditor({
             req.then(() => {
                 notify({
                     kind: 'info',
-                    title: field === 'qty' ? '✏️ 改量已送出' : '✏️ 改價已送出',
-                    body: `${trade.contract.code} → ${n}；等待回報確認，請手動更新委託核對`,
+                    title: field === 'qty' ? '改量已送出' : '改價已送出',
+                    body: `${trade.contract.code} → ${n}；等待確認`,
                 });
                 onChanged();
-            }).catch((err) =>
-                notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : {
+                void changeResult(trade, field === 'qty' ? { kind: 'qty', quantity: remaining - n } : { kind: 'price', price: n }, sentAt)
+                    .then(r => { if (r === 'unconfirmed') notify(changeUnconfirmedNotice(field === 'qty' ? '減量' : '改價', `${trade.contract.code} → ${n}`)); });
+            }).catch((err) => {
+                if (classifyOrderError(err) === 'unknown') {
+                    reportOrderError(field === 'qty' ? '改量' : '改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
+                    return;
+                }
+                if ((err as { orderRefused?: boolean } | null)?.orderRefused) {
+                    reconcileAfterUnknownOutcome(); // 清掉「改單結果待確認」
+                    notify({ kind: 'err', title: field === 'qty' ? '減量被拒' : '改價被拒', body: (err instanceof Error ? err.message : String(err)).replace(/^400\s+/, '') });
+                    return;
+                }
+                notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : classifyOrderError(err) === 'not-sent' ? {
+                    // 送出前就擋下（價格超出漲跌停、不在跳動點…）：確定沒送出，不寫「結果未知」
+                    kind: 'err',
+                    title: field === 'qty' ? '未送出減量' : '未送出改價',
+                    body: err instanceof Error ? err.message : String(err),
+                } : {
                     kind: 'err',
                     title: field === 'qty' ? '改量失敗或結果未知' : '改價失敗或結果未知',
                     body: `${err instanceof Error ? err.message : String(err)}；請手動更新委託確認，勿自動重送`,
-                }),
-            );
+                });
+            });
         }
         setEditing(false);
     };
@@ -259,6 +283,33 @@ export function OrderEditor({
                 if (e.key === 'Enter') submit();
             }}
         />
+    );
+}
+
+const RELEASE_CONFIRM_MS = 4_000;
+const RELEASE_GUARD_MS = 400;
+/** 結果未確認的委託：使用者到券商核對後放開它佔的股數。按兩次才生效（連點不算），
+ * 和刪單隔開，避免按錯。 */
+export function ReleaseOrderButton({ trade }: { trade: Trade }) {
+    const [armedAt, setArmedAt] = useState(0);
+    useEffect(() => {
+        if (!armedAt) return;
+        const timer = setTimeout(() => setArmedAt(0), RELEASE_CONFIRM_MS);
+        return () => clearTimeout(timer);
+    }, [armedAt]);
+    const sell = trade.order.action === 'Sell';
+    return (
+        <button
+            className={styles.releaseBtn}
+            title={`更新委託後仍沒有結果（${trade.status.msg}）。到券商確認這筆沒有成立後再按；只改這裡的計算，不會送出或刪除委託`}
+            onClick={(e) => {
+                e.stopPropagation();
+                if (!armedAt) setArmedAt(Date.now());
+                else if (Date.now() - armedAt >= RELEASE_GUARD_MS) { setArmedAt(0); releaseUnconfirmedOrder(trade); }
+            }}
+        >
+            {armedAt ? (sell ? '再按一次釋放' : '再按一次確認') : sell ? '我已核對，釋放股數' : '我已核對，不再計入'}
+        </button>
     );
 }
 
@@ -356,6 +407,12 @@ export function OrdersPane({
         });
     }, [trades, market, scopeKey, fallback]);
 
+    // 委託可能不完整的帳戶（#563）：不看狀態篩選，看得到的那一筆可能已成交，沒回來的還掛著
+    const partialAccounts = useMemo(() => new Map(scoped.filter(isSharedOrder).map(t => {
+        const ref = tradeAccountRef(t, fallback);
+        return [refKey(ref), accountRefLabel(ref, priv)] as const;
+    })), [scoped, fallback, priv]);
+
     // 美股列：全部／美股 chip，且帳戶範圍是全部或該 H 帳戶（usInScope）；
     // 篩證券／期貨或選了單一台股帳戶時不顯示
     const usRows = useMemo<OrderRow[]>(() => {
@@ -372,6 +429,38 @@ export function OrdersPane({
         const tw = [...scoped].reverse().map((t, i): OrderRow => ({ kind: 'tw', key: twOrderRowKey(t, i), ts: normTs(t.status.order_ts), t }));
         return mergeNewestFirst(tw, usRows);
     }, [scoped, usRows]);
+
+    // 匯出成交明細（#334）：目前帳戶範圍與市場內所有委託的成交，一筆成交一列；
+    // 不受狀態篩選影響（部分成交後取消的單也有成交）。按下才展開，平常不重算
+    const [exporting, setExporting] = useState(false);
+    const exportDeals = async () => {
+        if (exporting) return;
+        const usTrades = usRows.flatMap(r => r.kind === 'us' ? [r.t] : []);
+        // 成交量和明細對不上（明細還沒讀齊）就不匯出，免得檔案少了成交
+        const incomplete = scoped.filter(twDealsIncomplete).length + usTrades.filter(usDealsIncomplete).length;
+        if (initialStatus !== 'ready' || incomplete > 0) {
+            notify({ kind: 'warn', title: '成交明細尚未齊全，未匯出',
+                body: initialStatus !== 'ready' ? '委託還沒查詢完成，請更新委託後再匯出' : `${fmtInt(incomplete)} 筆委託的成交量和成交明細對不上，請更新委託後再匯出` });
+            return;
+        }
+        setExporting(true);
+        try {
+            const twTrades = scoped.map(t => ({ t, market: tradeMarket(t), account: tradeAccountRef(t, fallback) }));
+            // 期貨委託常沒帶合約名稱（#542）：用合約快取補，快取沒有的代碼查一次，查不到留空
+            const names = await lookupContractNames(contractsMissingName(twTrades), (code, type) => ensureContract(code, type ?? undefined));
+            const dealRows = sortDeals([...twDealRows(twTrades, names), ...usDealRows(usTrades)]);
+            if (dealRows.length === 0) {
+                notify({ kind: 'info', title: '沒有成交可匯出', body: '目前帳戶範圍與市場沒有成交' });
+                return;
+            }
+            const saved = await saveDealsCsv(buildDealsCsv(dealRows), dealsFileName(new Date()));
+            if (saved) notify({ kind: 'ok', title: `已匯出成交明細 ${fmtInt(dealRows.length)} 筆`, body: saved });
+        } catch (reason) {
+            notify({ kind: 'err', title: '成交明細匯出失敗', body: reason instanceof Error ? reason.message : String(reason) });
+        } finally {
+            setExporting(false);
+        }
+    };
 
     const bucketCounts = useMemo(() => {
         const counts = { active: 0, filled: 0, dead: 0 };
@@ -424,21 +513,13 @@ export function OrdersPane({
         setSelected(new Set());
     }, [scopeKey, market, statusFilter]);
 
-    const activeIds = useMemo(
-        () =>
-            new Set(
-                // 批次刪單只含台股；美股逐筆走美股刪單
-                rows
-                    .filter((r): r is Extract<OrderRow, { kind: 'tw' }> => r.kind === 'tw')
-                    .filter((r) => remainingWorkingOrderQuantity(r.t) > 0)
-                    .map((r) => r.t.order.id),
-            ),
-        [rows],
-    );
+    // 全選按列計數（含略過的委託）；美股逐筆走美股刪單。
+    const activeIds = useMemo(() => new Map(rows.flatMap(r =>
+        r.kind === 'tw' && remainingWorkingOrderQuantity(r.t) > 0 ? [[r.key, r.t] as const] : [])), [rows]);
     const selCount = [...selected].filter((id) => activeIds.has(id)).length;
     const allSelected = activeIds.size > 0 && selCount === activeIds.size;
     const toggleAll = () => {
-        setSelected(allSelected ? new Set() : new Set(activeIds));
+        setSelected(allSelected ? new Set() : new Set(activeIds.keys()));
     };
 
     const doCancel = async (id: string) => {
@@ -446,14 +527,11 @@ export function OrdersPane({
         setCancelling(id);
         try {
             noteOrderTraceEntry([id], 'orders tab');
-            const trade = await cancelOrder(id);
+            const trade = await cancelOrder(id, { waitForUpdate: { onWaiting: () => notify(CANCEL_WAITING_NOTICE) } });
             notify({ title: '刪單結果', ...cancellationSummary([{ status: 'fulfilled', value: trade }]) });
             onChanged();
         } catch (error) {
-            notify(isCancelUnconfirmed(error)
-                ? { title: '刪單未確認', kind: 'err', body: error.message }
-                : isNoTradePermissionError(error) ? noTradePermissionNotice('刪單')
-                : { title: '刪單失敗或結果未知', kind: 'err', body: `${error instanceof Error ? error.message : String(error)}；請手動更新委託確認，勿自動重送` });
+            notify(cancelErrorNotice(error));
         } finally {
             setCancelling(null);
         }
@@ -461,17 +539,19 @@ export function OrdersPane({
 
     // 批次刪單：同時送出各筆 cancelOrder（每筆各自回讀確認，同帳戶讀取共用），
     // 逐筆完成時更新進度，最後回報確認筆數
-    const runBatchCancel = async (ids: string[]) => {
-        if (ids.length === 0 || busy || cancelling) return;
-        setBusy({ done: 0, total: ids.length });
-        noteOrderTraceEntry(ids, 'orders tab');
-        const results: PromiseSettledResult<Trade>[] = await cancelOrders(ids,
-            () => setBusy((b) => (b ? { done: b.done + 1, total: b.total } : b)));
+    const runBatchCancel = async (targets: Trade[], partial = false) => {
+        if (targets.length === 0 || busy || cancelling) return;
+        setBusy({ done: 0, total: targets.length });
+        const results = await cancelEligible(targets, ids => {
+            noteOrderTraceEntry(ids, 'orders tab');
+            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b),
+                undefined, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE));
+        });
         setBusy(null);
         setSelected(new Set());
         notify({
             title: '批次刪單結果',
-            ...cancellationSummary(results),
+            ...cancellationSummary(results, partial),
         });
         onChanged();
     };
@@ -526,28 +606,28 @@ export function OrdersPane({
         const st = t.status.status;
         return (
             <span
-                title={t.status.msg || `狀態 ${orderStatusLabel(st)}`}
+                title={t.status.msg || `狀態 ${orderStatusLabel(st, t.order.ordno)}`}
                 className={styles.statusChip[statusKind(st)]}
             >
-                {ACTIVE_STATUSES.has(st) && fmtDec(remaining) === '0' ? '無未成交量' : orderStatusLabel(st)}
+                {ACTIVE_STATUSES.has(st) && fmtDec(remaining) === '0' ? '無未成交量' : orderStatusLabel(st, t.order.ordno)}
             </span>
         );
     };
 
-    const selectionCell = (t: Trade) => {
+    const selectionCell = (t: Trade, key: string) => {
         const active = remainingWorkingOrderQuantity(t) > 0;
         return (
             <input
                 type='checkbox'
                 className={styles.chk}
-                disabled={!armed || !active || busy !== null}
-                checked={active && selected.has(t.order.id)}
+                disabled={!armed || !active || busy !== null || isSharedOrder(t)}
+                checked={active && selected.has(key)}
                 onClick={(e) => e.stopPropagation()}
                 onChange={() =>
                     setSelected((prev) => {
                         const next = new Set(prev);
-                        if (next.has(t.order.id)) next.delete(t.order.id);
-                        else next.add(t.order.id);
+                        if (next.has(key)) next.delete(key);
+                        else next.add(key);
                         return next;
                     })
                 }
@@ -564,6 +644,7 @@ export function OrdersPane({
 
     const actionsCell = (t: Trade, withEditors: boolean) => {
         if (remainingWorkingOrderQuantity(t) <= 0) return null;
+        if (isSharedOrder(t)) return <span onClick={e => e.stopPropagation()}><SharedOrderLock /></span>;
         return (
             <>
                 {withEditors && (
@@ -597,6 +678,7 @@ export function OrdersPane({
                 >
                     {cancelling === t.order.id ? '…' : 'CANCEL'}
                 </button>
+                {canReleaseOrder(t) && <ReleaseOrderButton trade={t} />}
             </>
         );
     };
@@ -614,7 +696,7 @@ export function OrdersPane({
                                 className={styles.td}
                                 onClick={(e) => e.stopPropagation()}
                             >
-                                {selectionCell(t)}
+                                {selectionCell(t, key)}
                             </td>
                             <td className={styles.td}>{t.contract.code}</td>
                             <td
@@ -633,12 +715,12 @@ export function OrdersPane({
                             <td className={styles.td}>{fillCell(t)}</td>
                             <td className={styles.td}>
                                 <span
-                                    title={`狀態 ${orderStatusLabel(st)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                    title={`${t.status.msg && unbookedKind(t) === 'unconfirmed' ? `${t.status.msg}；` : ''}狀態 ${tradeStatusLabel(t)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                     className={
                                         styles.statusChip[statusKind(st)]
                                     }
                                 >
-                                    {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st)}
+                                    {orderRowStatusLabel(t)}
                                 </span>
                             </td>
                             {size === 'wide' && (
@@ -755,7 +837,7 @@ export function OrdersPane({
                     >
                         <div className={styles.cardLine}>
                             <span onClick={(e) => e.stopPropagation()}>
-                                {selectionCell(t)}
+                                {selectionCell(t, key)}
                             </span>
                             <span className={styles.cardCode}>
                                 {t.contract.code}
@@ -773,10 +855,10 @@ export function OrdersPane({
                             </span>
                             <span className={styles.cardSpacer} />
                             <span
-                                title={`狀態 ${orderStatusLabel(st)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                title={`${t.status.msg && unbookedKind(t) === 'unconfirmed' ? `${t.status.msg}；` : ''}狀態 ${tradeStatusLabel(t)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                 className={styles.statusChip[statusKind(st)]}
                             >
-                                {ACTIVE_STATUSES.has(st) && remainingWorkingOrderQuantity(t) === 0 ? '無未成交量' : orderStatusLabel(st)}
+                                {orderRowStatusLabel(t)}
                             </span>
                         </div>
                         <div className={styles.cardLine}>
@@ -787,6 +869,11 @@ export function OrdersPane({
                                 {actionsCell(t, false)}
                             </span>
                         </div>
+                        {unbookedKind(t) === 'unconfirmed' && (
+                            <div className={styles.cardLine}>
+                                <span className={styles.priceDualSub}>{t.status.msg}</span>
+                            </div>
+                        )}
                     </div>
                 );
     };
@@ -870,6 +957,16 @@ export function OrdersPane({
                         {c.label} {c.n ?? 0}
                     </button>
                 ))}
+                <span className={styles.batchSpacer} />
+                <button
+                    type='button'
+                    className={controls.button({ tone: 'ghost', size: 'sm' })}
+                    disabled={exporting}
+                    aria-busy={exporting}
+                    onClick={() => void exportDeals()}
+                >
+                    <Download className={controls.icon.inline} aria-hidden /> 匯出成交
+                </button>
             </div>
             <div className={styles.paneScroll}>
                 {us && market !== 'F' && !scopeKey && us.hint && (
@@ -884,6 +981,9 @@ export function OrdersPane({
                         {us.error}
                     </div>
                 )}
+                {[...partialAccounts].map(([key, label]) => (
+                    <div key={key} className={styles.usNote} role='status'>{label} {SHARED_ORDERS_PARTIAL}</div>
+                ))}
                 {rows.length === 0 ? (
                     <div className={styles.emptyState}>
                         {initialStatus !== 'ready' ? (
@@ -984,11 +1084,7 @@ export function OrdersPane({
                                                         : '已鎖定 — 點下方鎖頭解鎖批次刪單'
                                                 }
                                                 onConfirm={() =>
-                                                    void runBatchCancel(
-                                                        gActive.map(
-                                                            (t) => t.order.id,
-                                                        ),
-                                                    )
+                                                    void runBatchCancel(gActive, partialAccounts.has(g.key))
                                                 }
                                             />
                                         </span>
@@ -1043,9 +1139,7 @@ export function OrdersPane({
                         }
                         onConfirm={() =>
                             void runBatchCancel(
-                                [...selected].filter((id) =>
-                                    activeIds.has(id),
-                                ),
+                                [...selected].flatMap(id => activeIds.get(id) ?? []),
                             )
                         }
                     />

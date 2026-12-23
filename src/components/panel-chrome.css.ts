@@ -36,20 +36,22 @@ const bar = (maxContent: number) =>
 // 面板名稱＋代碼（選擇權代碼最長）＋間距約 150px，再加上該組合的按鈕
 // 寬（實測）。鎖定時代碼在輸入框、按鈕最寬，面板名稱只在名稱仍有
 // 足夠空間（約 120px）時才顯示 — 名稱優先於面板名稱。
-const LABEL_HIDE: Record<'none' | 'linked' | 'pinned', number> = {
-    none: 160,
-    linked: 232,
-    pinned: 330,
+// 連動時代碼短（股票、期貨月份碼）的面板放得下，門檻較低：先讓商品名稱變短，面板名稱留著。
+const LABEL_HIDE: Record<string, number> = {
+    '[data-controls="none"]': 160,
+    '[data-controls="linked"]:not([data-code="short"])': 232,
+    '[data-controls="linked"][data-code="short"]': 205,
+    '[data-controls="pinned"]': 330,
 };
 
 // titleBar 的 [data-controls] 決定門檻；suffix 可指定 ::before
 const whenLabelHidden = (suffix: string, rule: StyleRule) => ({
     '@container': Object.fromEntries(
-        (Object.keys(LABEL_HIDE) as (keyof typeof LABEL_HIDE)[]).map((k) => [
-            bar(LABEL_HIDE[k]),
+        Object.entries(LABEL_HIDE).map(([controls, width]) => [
+            bar(width),
             {
                 selectors: {
-                    [`${titleBar}[data-controls="${k}"] &${suffix}`]: rule,
+                    [`${titleBar}${controls} &${suffix}`]: rule,
                 },
             },
         ]),
@@ -382,4 +384,20 @@ export const linkHint = style({
     fontSize: '0.6rem',
     lineHeight: 1.45,
     color: vars.color.mutedForeground,
+});
+
+// 期貨月份／到期標籤（#423）：不縮、不截斷；放不下時在名稱盒裡換行被裁掉。
+// 跟名稱同字形；名稱最少保留約三個字寬，之後才輪到標籤讓位。
+const tagBase = style([nameBase, {
+    flex: '0 0 auto',
+    minWidth: 'auto',
+    maxWidth: 'none',
+    overflow: 'visible',
+    selectors: { '&::before': { content: "'· '" } },
+}]);
+
+export const symbolTag = styleVariants({
+    afterName: [tagBase, { paddingLeft: '0.35em' }],
+    afterCode: [tagBase],
+    afterLabel: [tagBase, whenLabelHidden('::before', { content: 'none' })],
 });

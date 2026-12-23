@@ -6,6 +6,7 @@ import type { Account } from '../lib/types/portfolio';
 
 const m = vi.hoisted(() => ({ money: true }));
 const accounts: Account[] = [{ account_type: 'S', broker_id: '9A95', account_id: '9816502', signed: true, person_id: '', username: '' }];
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ loaded: true, accounts }) }));
 vi.mock('../hooks/use-query', () => ({
     useQuery: () => ({ data: [['2026-10-01', 1127993], ['2026-10-02', -45678], ['2026-10-03', 23456]].map(([date, pnl], id) => ({

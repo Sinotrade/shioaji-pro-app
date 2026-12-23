@@ -1,8 +1,9 @@
+import { confirmEmpty, EmptyAnswerError, noTimes, QUOTA_CHECK_TTL_MS, QUOTA_RECHECK_MS } from './quote-quota';
 import { getApiBase } from './runtime';
 import { fetchKbars } from './shioaji';
 import type { ContractBase } from './types/contract';
 import type { Candle, KBars } from './types/market';
-import { fetchUsKbars, type UsHistorySession, type UsKbars } from './us/us-history';
+import { fetchUsKbars, type UsHistorySession } from './us/us-history';
 
 let revision = 0;
 // Shared across mounted charts: a manual refresh must not reuse another
@@ -16,9 +17,8 @@ const pad = (n: number) => String(n).padStart(2, '0');
  * K 線、走勢面板就能用同一套 kbarsToCandles／wallClockToUtc 畫美股。
  * 美股 kbars 沒有成交金額：用 (高+低+收)/3 × 量 近似（只給走勢均價線用）。
  */
-export function usCandlesToKbars(bars: readonly Candle[] | UsKbars): ChartKBars {
-    const out: ChartKBars = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] };
-    if ((bars as UsKbars).extendedHistory !== undefined) out.usExtendedHistory = (bars as UsKbars).extendedHistory;
+export function usCandlesToKbars(bars: readonly Candle[]): KBars {
+    const out: KBars = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] };
     for (const b of bars) {
         const d = new Date(b.time * 1000);
         out.datetime.push(
@@ -34,13 +34,6 @@ export function usCandlesToKbars(bars: readonly Candle[] | UsKbars): ChartKBars 
     return out;
 }
 
-/**
- * 圖表歷史。美股要了一般盤以外的盤別（usSessions）時，usExtendedHistory 表示
- * sidecar 有沒有真的照 sessions 給（舊 sidecar 忽略 sessions，只回一般盤 —
- * 這時圖表退回用記憶體裡 App 開著時收到的延長時段 K 棒）。
- */
-export type ChartKBars = KBars & { usExtendedHistory?: boolean };
-
 export interface ChartHistoryOpts {
     timeoutMs?: number;
     revision?: number;
@@ -49,9 +42,9 @@ export interface ChartHistoryOpts {
 }
 
 /** 依 region 取 1 分 K：台股 /data/kbars；美股走 us-history（一次最多 30 天，自動分段） */
-function fetchMinuteKbars(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts): Promise<ChartKBars> {
+function fetchMinuteKbars(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts): Promise<KBars> {
     if (contract.region === 'US') return fetchUsKbars(contract, start, end, { timeoutMs: opts?.timeoutMs, sessions: opts?.usSessions }).then(usCandlesToKbars);
-    return fetchKbars(contract, start, end, { timeoutMs: opts?.timeoutMs });
+    return confirmEmpty(fetchKbars(contract, start, end, { timeoutMs: opts?.timeoutMs }), noTimes);
 }
 
 /** 範圍含近兩天（可能還在長的當日資料）的快取只用這麼久 */
@@ -62,7 +55,9 @@ interface CachedHistory {
     live: boolean;
     /** 成功且有資料才會變 true；失敗、空結果維持 false */
     hasData: boolean;
-    promise: Promise<ChartKBars>;
+    /** 流量用完（或查不到流量）時的空結果只沿用到這時（#650） */
+    retryAt?: number;
+    promise: Promise<KBars>;
 }
 const requests = new Map<string, CachedHistory>();
 const TODAY_FMT = {
@@ -79,12 +74,13 @@ function marketToday(contract: ContractBase, nowMs: number): string {
  * 例外只有一個：成功、有資料、範圍碰到今天的結果只快取 LIVE_HISTORY_TTL_MS —
  * 同一面板 A→B→A 隔了一段時間再切回來時要重抓，否則歷史停在第一次查的時間
  * 點，中間的成交變成缺口。失敗（403 等）與空結果照舊一直沿用，不因重建重打。
- * 純過去的範圍不會再變，也一直沿用。 */
+ * 純過去的範圍不會再變，也一直沿用。
+ * 流量用完時的空結果（#650）沿用 10 分鐘；流量查不到時沿用一分鐘。 */
 export function fetchChartHistory(contract: ContractBase, start: string, end: string, opts?: ChartHistoryOpts, nowMs = Date.now()) {
     const usSessions = contract.region === 'US' ? opts?.usSessions : undefined;
     const key = JSON.stringify([getApiBase(), contract, start, end, opts?.revision ?? 0, usSessions ?? null]);
     const hit = requests.get(key);
-    if (hit && !(hit.live && hit.hasData && nowMs - hit.at > LIVE_HISTORY_TTL_MS)) return hit.promise;
+    if (hit && !(hit.live && hit.hasData && nowMs - hit.at > LIVE_HISTORY_TTL_MS) && !(hit.retryAt !== undefined && nowMs >= hit.retryAt)) return hit.promise;
     const promise = fetchMinuteKbars(contract, start, end, { ...opts, usSessions });
     // 範圍的結束日到了商品所在市場的今天，才算「含當日」
     const entry: CachedHistory = { at: nowMs, live: end >= marketToday(contract, nowMs), hasData: false, promise };
@@ -92,7 +88,9 @@ export function fetchChartHistory(contract: ContractBase, start: string, end: st
         (k) => {
             if ((k?.datetime?.length ?? 0) > 0) entry.hasData = true;
         },
-        () => {},
+        (error: unknown) => {
+            if (error instanceof EmptyAnswerError) entry.retryAt = Date.now() + (error.quota === 'used' ? QUOTA_RECHECK_MS : QUOTA_CHECK_TTL_MS);
+        },
     );
     requests.delete(key);
     requests.set(key, entry);

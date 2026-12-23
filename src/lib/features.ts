@@ -41,6 +41,18 @@ export interface ClosedModules {
             panelId: string;
         }>;
     };
+    // Agent Station 面板（私有模組）。這裡只有型別基線：還沒有 BlockType、App.tsx 的 case，也沒有
+    // 呼叫 ensureHost，所以私有模組提供了也不會出現在畫面上；入口在之後的 PR 一起接上。
+    // panelId 只是這個面板在版面上的位置，對話與分頁的身分由私有模組自己存
+    agent_station?: {
+        Panel: React.ComponentType<{ panelId: string }>;
+        // 面板標題列右邊的動作（歷史、左右分割）；和 Panel 共用同一個 feature 判斷
+        PanelActions: React.ComponentType<{ panelId: string }>;
+        // App 啟動時呼叫一次，冪等：主視窗起 Agent Station 的背景服務
+        ensureHost: () => void;
+        // 沒有開 Agent Station 面板時也掛著：處理重啟接續、停止、等你回應的請求
+        Hud: React.ComponentType;
+    };
 }
 
 export interface FeatureDef {

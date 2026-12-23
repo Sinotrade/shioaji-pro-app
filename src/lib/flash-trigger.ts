@@ -259,7 +259,7 @@ export function positionEffect(held: number, action: Action, qty: number): Posit
 /** The trigger condition of a ladder click at `price`, from the price the
  * trigger watches; a string when it cannot be placed there. */
 export function clickCondition(price: number, ref: number | null): 'above' | 'below' | string {
-    if (ref === null || !Number.isFinite(ref) || ref <= 0) return '尚未收到成交價，無法判斷觸價方向';
+    if (ref === null || !Number.isFinite(ref) || ref <= 0) return '這個時段尚未收到成交價，無法判斷觸價方向；可到條件單面板新增觸價單，自己選方向';
     if (Math.abs(price - ref) < 1e-9) return '觸發價等於目前成交價，會立刻觸發；請改用限價或選其他價位';
     return price > ref ? 'above' : 'below';
 }
@@ -481,7 +481,7 @@ export function dragProblem(m: Pick<LadderMark, 'editable' | 'condition' | 'pric
     if (!m.editable) return '這張觸價單請到條件單面板修改';
     if (Math.abs(price - m.price) < 1e-9) return null;
     if (m.priceLocked) return PCT_PRICE_LOCKED;
-    if (ref === null) return '尚未收到成交價，無法確認新觸發價';
+    if (ref === null) return '這個時段尚未收到成交價，無法確認新觸發價；可到條件單面板修改這張觸價單';
     const cond = clickCondition(price, ref);
     if (cond !== 'above' && cond !== 'below') return cond;
     if (cond !== m.condition) return '不能拖過目前成交價（會立刻觸發）；請刪除後重新設定';
@@ -515,6 +515,8 @@ export interface WindowPlanLike {
     exit: { status: string; acknowledged?: boolean } | null;
     /** its armed stop / take legs (prices to restore after an unfilled 平倉) */
     legs?: readonly { kind: string; price: number; quantity: number; action: 'Buy' | 'Sell' }[];
+    /** its 時間出場 is armed */
+    timed?: boolean;
 }
 
 export interface ExitLike {
@@ -554,6 +556,8 @@ export interface ProtectionSnapshot {
     quantity: number;
     /** stocks: 盤中零股 (quantity in shares) */
     odd?: boolean;
+    /** its bracket had a 時間出場, which is not put back */
+    timed?: boolean;
 }
 
 /** A plain protective stop / take trigger (not a bracket leg, not an entry):
@@ -639,7 +643,7 @@ export function protectionTargets(s: ProtectionScope, plans: readonly WindowPlan
         const quantity = Math.max(0, ...legs.map(l => l.quantity));
         const action = (stop ?? take)?.action;
         if (action && quantity > 0) out.snapshots.push({ exitAction: action, stop: stop?.price ?? null, take: take?.price ?? null, quantity,
-            ...(p.securityType === 'STK' && isOddLot(p.orderLot) ? { odd: true } : {}) });
+            ...(p.securityType === 'STK' && isOddLot(p.orderLot) ? { odd: true } : {}), ...(p.timed ? { timed: true } : {}) });
     }
     // background brackets are whole lots / contracts only
     if (s.odd !== true) {

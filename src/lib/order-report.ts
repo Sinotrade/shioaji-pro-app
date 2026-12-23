@@ -10,6 +10,8 @@
 // normalizeOrderEvent unwraps that (and tolerates legacy flat payloads) into
 // a discriminated union every consumer can rely on.
 
+import { isRefusalReport } from './order-refusal';
+import { hasOrderNo } from './order-status-label';
 import type { Action } from './types/order';
 import { fmtInt, fmtPrice } from './utils/format';
 
@@ -76,6 +78,29 @@ export interface DealReport {
 }
 
 export type OrderEventReport = OrderReport | DealReport;
+
+/** 正式期權成交書號多三碼。只供回查委託，成交識別仍用完整書號。 */
+export function orderLookupOrdno(r: OrderEventReport): string {
+    return r.kind === 'deal' && r.market === 'futures' && r.ordno.length === 8 ? r.ordno.slice(0, 5) : r.ordno;
+}
+
+export function isFuturesReservation(r: OrderReport): boolean {
+    return r.market === 'futures' && r.opType === 'New' && r.opCode === '00' && r.opMsg?.trim() === '預約完成';
+}
+
+export function isExchangeReturn(r: OrderReport): boolean {
+    return r.market === 'futures' && r.opType === 'Reject' && r.opCode === '00';
+}
+
+export function orderFailureTitle(r: OrderReport): string {
+    if (r.market !== 'us') {
+        if (isExchangeReturn(r)) return '交易所退單';
+        if (r.opType === 'Cancel') return '刪單被拒';
+        if (r.opType === 'UpdatePrice') return '改價被拒';
+        if (r.opType === 'UpdateQty') return '減量被拒';
+    }
+    return r.opType === 'New' && r.failed && !isRefusalReport(r) ? '委託結果未確認' : '委託失敗';
+}
 
 type Rec = Record<string, unknown>;
 
@@ -288,12 +313,14 @@ function orderMeta(r: OrderReport): string {
     const spec = r.market === 'us'
         ? ['美股', r.timeInForce, r.priceType && !['LMT', 'MKT'].includes(r.priceType) ? r.priceType : ''].filter(Boolean).join(' ')
         : [r.orderType, cond].filter(Boolean).join(' ');
-    return [spec, r.ordno ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
+    return [spec, hasOrderNo(r.ordno, r.id) ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
         .filter(Boolean)
         .join(' ｜ ');
 }
 
-export function describeOrderReport(r: OrderEventReport): ReportMessage {
+/** `remaining`：委託列目前的未成交量（trading-state 的 reportedOrderRemaining）。改價回報的
+ * 數量在期貨是原委託口數，不扣減量與成交，所以改價只寫委託列的未成交量，不知道就不寫。 */
+export function describeOrderReport(r: OrderEventReport, remaining?: number): ReportMessage {
     if (r.kind === 'deal') {
         const line = [
             actionText(r.action),
@@ -303,7 +330,7 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
         ]
             .filter(Boolean)
             .join(' ');
-        const meta = [r.ordno ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
+        const meta = [hasOrderNo(r.ordno, r.tradeId) ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
             .filter(Boolean)
             .join(' ｜ ');
         return {
@@ -325,8 +352,9 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     if (r.failed || r.opType === 'Reject') {
         return {
             kind: 'err',
-            title: `委託失敗 ${r.code}`,
-            lines: [
+            title: `${orderFailureTitle(r)} ${r.code}`,
+            // 退單的價格是交易所上下限，數量是 0，兩者都不是原委託內容。
+            lines: isExchangeReturn(r) ? [{ text: [act, symbol].join(' ').trim(), dir }, { text: r.opMsg }] : [
                 {
                     text: [act, symbol, `${qtyText(r.quantity, r.quantityText)} ${unit}`, priceText(r.priceType, r.price, r.priceText)]
                         .filter(Boolean)
@@ -350,7 +378,8 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
         }
         case 'UpdatePrice': {
             const to = r.modifiedPrice > 0 ? r.modifiedPrice : r.price;
-            main = [act, symbol, `${fmtInt(r.quantity)} ${unit}`, `改價 → ${fmtPrice(to)}`]
+            const left = r.market === 'us' ? r.quantity : remaining;
+            main = [act, symbol, left ? `${fmtInt(left)} ${unit}` : '', `改價 → ${fmtPrice(to)}`]
                 .filter(Boolean)
                 .join(' ');
             break;
@@ -374,9 +403,10 @@ export function describeOrderReport(r: OrderEventReport): ReportMessage {
     }
 
     const meta = orderMeta(r);
+    const reserved = isFuturesReservation(r) && !hasOrderNo(r.ordno, r.id);
     return {
-        kind: 'ok',
-        title: `${OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,
+        kind: reserved ? 'info' : 'ok',
+        title: `${reserved ? '委託預約中' : OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,
         lines: [{ text: main, dir }, ...(meta ? [{ text: meta }] : [])],
     };
 }

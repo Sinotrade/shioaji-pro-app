@@ -43,3 +43,20 @@ export const zeroLine = style({
 
 export const curveUp = style({ stroke: vars.color.up });
 export const curveDown = style({ stroke: vars.color.down });
+
+// 30 日已實現損益下方：期權手續費、期交稅與淨損益（#405）；窄面板可換行
+export const costLine = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    columnGap: vars.space.md,
+    padding: `2px ${vars.space.md} ${vars.space.sm}`,
+    borderBottom: `1px solid ${vars.color.border}`,
+    fontFamily: vars.font.mono,
+    fontSize: '0.68rem',
+    fontVariantNumeric: 'tabular-nums',
+    color: vars.color.mutedForeground,
+});
+
+export const costNet = style({
+    fontWeight: 600,
+});

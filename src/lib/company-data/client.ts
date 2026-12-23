@@ -26,9 +26,12 @@ import { MANIFEST_STORE_KEY, createIndexedDbStore, type CompanyDataStore, type S
 import type {
     Company,
     DatasetKey,
+    DerivativeLogoRecord,
     Edge,
     Entity,
     Financials,
+    IndexLogoRecord,
+    LogoRecord,
     Manifest,
     ManifestEntry,
     ManifestFile,
@@ -39,6 +42,8 @@ import type {
 } from './types';
 
 export const SHIOAJI_DATA_BASE_URL = 'https://sinotrade.github.io/shioaji-data/';
+/** Logos live in their own repository; the main manifest lists their indexes by full URL. */
+export const LOGO_BASE_URL = 'https://sinotrade.github.io/shioaji-data-logos/';
 export const MANIFEST_PATH = 'v1/manifest.json';
 /** How long a fetched manifest is trusted before it is checked again. */
 export const MANIFEST_TTL_MS = 10 * 60_000;
@@ -60,6 +65,10 @@ export const SUPPORTED_MAJOR = {
     'global/taxonomy': 1,
     'us/company_info': 1,
     'us/etf_info': 1,
+    'tw/logos': 1,
+    'us/logos': 1,
+    'indexes/logos': 1,
+    'derivatives/logos': 1,
 } as const satisfies Record<'manifest' | 'company' | 'financials' | DatasetKey, number>;
 
 export type CompanyDataErrorCode =
@@ -174,6 +183,10 @@ export interface DatasetTypes {
     'global/taxonomy': Record<string, unknown>;
     'us/company_info': UsNameRecord[];
     'us/etf_info': UsNameRecord[];
+    'tw/logos': LogoRecord[];
+    'us/logos': LogoRecord[];
+    'indexes/logos': IndexLogoRecord[];
+    'derivatives/logos': DerivativeLogoRecord[];
 }
 
 const MANIFEST_KEY = MANIFEST_STORE_KEY;
@@ -196,8 +209,10 @@ function assertMajor(kind: keyof typeof SUPPORTED_MAJOR, version: unknown) {
     }
 }
 
-/** Manifest paths are relative `v1/...` paths; anything else is refused. */
-function assertSafePath(path: unknown): asserts path is string {
+/** Manifest paths are relative `v1/...` paths, or exactly the logo index of that dataset; anything else is refused. */
+function assertSafePath(path: unknown, kind: string): asserts path is string {
+    const [group, dataset] = kind.split('/');
+    if (dataset === 'logos' && path === `${LOGO_BASE_URL}${group}/index.json`) return;
     if (
         typeof path !== 'string' ||
         !path.startsWith('v1/') ||
@@ -380,7 +395,7 @@ export function createCompanyDataClient(options: CompanyDataClientOptions = {}) 
     async function download(entry: ManifestEntry): Promise<string> {
         let response: Response;
         try {
-            response = await doFetch(`${baseUrl}${entry.path}?v=${entry.sha256}`);
+            response = await doFetch(`${new URL(entry.path, baseUrl).href}?v=${entry.sha256}`);
         } catch (error) {
             throw new CompanyDataError('network', error instanceof Error ? error.message : String(error));
         }
@@ -406,7 +421,7 @@ export function createCompanyDataClient(options: CompanyDataClientOptions = {}) 
         let resolved = lookup(state.manifest);
         for (let attempt = 0; ; attempt += 1) {
             const { entry, schemaVersion, kind } = resolved;
-            assertSafePath(entry.path);
+            assertSafePath(entry.path, kind);
             assertMajor(kind, schemaVersion);
             if (typeof entry.sha256 !== 'string' || !SHA256_HEX.test(entry.sha256)) {
                 throw new CompanyDataError('invalid_data', `${entry.path} has no valid sha256`);
