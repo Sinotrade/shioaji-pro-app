@@ -36,6 +36,7 @@ const gridTrade = (price: number, id: string, lot: string) => ({ account: h.acco
 beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00')); // 開盤前跟隨不送單
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     m.confirm.mockResolvedValue(true);
     let n = 0;
