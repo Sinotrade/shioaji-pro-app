@@ -289,6 +289,18 @@ describe('executeFlatten', () => {
         expect((await sell(AUCTION, 1000)).prices).toEqual([]);
     });
 
+    it('names the orders of each close and whether they wait for a match (需要你處理 follows them)', async () => {
+        const placed = (...ids: string[]) => ids.forEach(id => m.place.mockResolvedValueOnce({ order: { id } } as never));
+        placed('lots', 'odd');
+        expect((await sell(AUCTION, 2300)).r.closes).toEqual([expect.objectContaining({ code: '2330', quantity: 2300, rests: true, auction: true,
+            orders: [{ id: 'lots', unit: 1000 }, { id: 'odd', unit: 1 }] })]);
+        placed('mkt');
+        expect((await sell('2026-10-08T02:00:00Z', 1000)).r.closes).toEqual([expect.objectContaining({ rests: false, auction: false, orders: [{ id: 'mkt', unit: 1000 }] })]);
+        // an answer without an id cannot be followed
+        m.place.mockResolvedValueOnce({ order: {} } as never);
+        expect((await sell(AUCTION, 1000)).r.closes).toBeUndefined();
+    });
+
     it('futures at 13:25 still close at 範圍市價', async () => {
         vi.setSystemTime(new Date('2026-10-08T05:26:00Z'));
         m.positions.mockImplementation(async (a: Account) => a === F ? [{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity: 1 }] : []);

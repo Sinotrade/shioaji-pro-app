@@ -132,6 +132,18 @@ export interface FlattenHooks {
     unsettled?(account: AccountRef, code: string): boolean;
 }
 
+/** The orders that close one product, to learn what became of them. */
+export interface FlattenClose extends FlattenOrder {
+    /** `unit`: shares (contracts) of one unit of the order */
+    orders: { id: string; unit: number }[];
+    /** at least one stays in the market until it is matched */
+    rests: boolean;
+    /** sent into the closing call auction: matched at 13:30 */
+    auction: boolean;
+    /** more may be held than was closed */
+    doubt?: boolean;
+}
+
 export interface FlattenResult {
     stopped: number;
     /** a conditional order in scope was not stopped (or none was asked to: no account): nothing was cancelled or closed */
@@ -147,6 +159,8 @@ export interface FlattenResult {
     skipped: string[];
     /** accounts in scope that cannot trade: nothing of theirs was touched (their conditional orders stay) */
     noTrade?: string[];
+    /** the closes whose orders are all known */
+    closes?: FlattenClose[];
     /** Read back after sending: what is still held of a product a close was
      * sent for (an IOC market order may fill only partly). */
     remaining: RemainingOrder[];
@@ -560,6 +574,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
             if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
             try {
                 let stale = false;
+                let close: SentClose;
                 const guard = () => {
                     if (hooks.closed?.()) throw Object.assign(new Error('已過收盤'), { mutationNotStarted: true });
                     if (blocked.has(key)) throw Object.assign(new Error('刪單回報有變動，未平倉'), { mutationNotStarted: true });
@@ -568,7 +583,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 };
                 try {
                     guard();
-                    await sendClose(o, account, sameServer, guard, lastPriceOf(rows, o.code));
+                    close = await sendClose(o, account, sameServer, guard, lastPriceOf(rows, o.code));
                 } catch (e) {
                     // Only our own pre-dispatch veto permits a second sizing attempt.
                     if (!stale || !(e as { mutationNotStarted?: boolean })?.mutationNotStarted) throw e;
@@ -582,8 +597,9 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                     if (!next.orders[0]) continue;
                     o = next.orders[0];
                     if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
-                    await sendClose(o, account, sameServer, guard, lastPriceOf(fresh, o.code));
+                    close = await sendClose(o, account, sameServer, guard, lastPriceOf(fresh, o.code));
                 }
+                if (close.orders.every(x => x.id)) (result.closes ??= []).push({ ...o, ...close, ...(unsure.some(u => u.code === o.code && sameAccount(u.account, o.account)) ? { doubt: true } : {}) });
                 result.sent.push({ code: o.code, action: o.action, quantity: o.quantity, market: o.market, account: o.account });
                 sentFor.push({ account, order: o });
             } catch (e) {
@@ -683,8 +699,15 @@ async function stockClosePrice(contract: ContractInfo, action: 'Buy' | 'Sell', l
     return c && Number(c.limit_up) < 99_000 ? oddLotMarketablePrice(c, action) : null;
 }
 
+type SentClose = Pick<FlattenClose, 'orders' | 'rests' | 'auction'>;
 /** `last`: the last price in the position row just read (0: not known). */
-async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: () => void, last: number) {
+async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: () => void, last: number): Promise<SentClose> {
+    const sent: SentClose = { orders: [], rests: false, auction: false };
+    const note = (trade: Trade | null | undefined, unit: number, rests: boolean) => {
+        sent.orders.push({ id: trade?.order?.id ?? '', unit });
+        if (rests) sent.rests = true;
+        if (rests && inStockClosingAuction()) sent.auction = true;
+    };
     const contract = await bounded(ensureContract(o.code)).catch(e => {
         throw Object.assign(new Error(`商品資料查詢失敗：${e instanceof Error ? e.message : String(e)}`), { mutationNotStarted: true });
     });
@@ -693,11 +716,11 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
         if (!['FUT', 'OPT'].includes(contract.security_type ?? '') || (contract.target_code || contract.code) !== o.code)
             throw Object.assign(new Error('平倉商品不符'), { mutationNotStarted: true });
         // 範圍市價 + 平倉: the broker refuses closing more than is open
-        await placeQuickOrder(contract, o.action, null, o.quantity, {
+        note(await placeQuickOrder(contract, o.action, null, o.quantity, {
             source: 'auto', bypassRisk: true, account, ocType: 'Cover', serverMode, beforeSend,
             futuresPriceType: 'MKP',
-        });
-        return;
+        }), 1, false);
+        return sent;
     }
     // stocks (現股): whole lots at market, the odd remainder as an
     // IntradayOdd limit at the price limit (零股沒有市價)
@@ -713,18 +736,22 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     const lotPrice = lots > 0 && (auction || unlimited) ? await price() : null;
     if (lots > 0 && lotPrice === null && (unlimited || inStockClosingAuction(Date.now(), 0)))
         throw Object.assign(new Error(unlimited ? '沒有漲跌幅限制的商品不收市價單，又查不到報價、成交價或參考價，未送出' : '收盤集合競價不收市價單，又查不到今天的漲跌停價，未送出'), { mutationNotStarted: true });
-    if (lots > 0) await placeQuickOrder(contract, o.action, lotPrice, lots, { source: 'auto', bypassRisk: true, account, serverMode, beforeSend,
+    if (lots > 0) {
         // like a market order it does not rest, except into the auction
-        ...(lotPrice === null ? {} : { orderType: unlimited ? noLimitOrderType(contract.code) : inStockClosingAuction() ? 'ROD' as const : 'IOC' as const }) });
+        const orderType = lotPrice === null ? undefined : unlimited ? noLimitOrderType(contract.code) : inStockClosingAuction() ? 'ROD' as const : 'IOC' as const;
+        note(await placeQuickOrder(contract, o.action, lotPrice, lots, { source: 'auto', bypassRisk: true, account, serverMode, beforeSend,
+            ...(orderType ? { orderType } : {}) }), 1000, orderType === 'ROD');
+    }
     if (odd > 0) {
         // the whole lots already went out: say so (they are read back)
         const partial = lots > 0 ? { partialSent: lots * 1000 } : {};
         const limit = await price();
         if (limit === null) throw Object.assign(new Error(`零股 ${odd} 股需要漲跌停價，未送出`), { mutationNotStarted: true, ...partial });
         try {
-            await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode, beforeSend });
+            note(await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode, beforeSend }), 1, true);
         } catch (e) {
             throw Object.assign(e instanceof Error ? e : new Error(String(e)), partial);
         }
     }
+    return sent;
 }
