@@ -18,6 +18,12 @@ export class WatchlistWriteError extends Error {
 export const watchlistDoubt = (error: unknown): WatchlistDoubt | null =>
     error instanceof WatchlistWriteError ? error.reason : null;
 
+/** 清單寫入出錯的通知：不知道結果時不說失敗，也說明正在重新讀取 */
+export const watchlistErrorNotice = (error: unknown, action: string, body = '與伺服器同步時發生錯誤') =>
+    watchlistDoubt(error) === 'unconfirmed'
+        ? { kind: 'err' as const, title: `${action}結果未確認`, body: '正在重新讀取清單，請核對後再操作' }
+        : { kind: 'err' as const, title: `${action}失敗`, body };
+
 type Member = Pick<ServerWatchlistContract, 'code'> & { security_type?: string | null; region?: string | null };
 type StoredMember = Member & { exchange?: string | null; target_code?: string | null };
 

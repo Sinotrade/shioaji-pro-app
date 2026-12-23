@@ -6,6 +6,7 @@ import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, typ
 import { watchlistKey } from '../hooks/use-hotkeys';
 import type { WatchItem } from '../hooks/use-watchlist';
 import type { ServerWatchlist } from '../lib/shioaji';
+import { watchlistDoubt } from '../lib/watchlist-confirm';
 import { isTauri } from '../lib/runtime';
 import type { ContractInfo, SecurityType } from '../lib/types/contract';
 import { suggestionLinkKey, type ProductSuggestion } from '../lib/product-search';
@@ -110,7 +111,7 @@ export function Watchlist({
     const { suggestions, staleSuggestions, searching, searchError, activeIdentity, setActiveIdentity } = search;
     // Rows of the previous query stay drawn while the next one runs: same height, nothing to pick.
     const stale = staleSuggestions.length > 0;
-    const [addError, setAddError] = useState(false);
+    const [addError, setAddError] = useState<string | false>(false);
     const [addRow, setAddRow] = useState<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const listId = useId();
@@ -244,8 +245,10 @@ export function Watchlist({
             else if (item) await onAdd(item.code, item.security_type, item.contract);
             else await onAdd(code);
             if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) setInput('');
-        } catch {
-            if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) setAddError(true);
+        } catch (error) {
+            if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) {
+                setAddError(watchlistDoubt(error) === 'unconfirmed' ? '加入自選結果未確認，正在重新讀取清單，請核對後再加' : '加入自選失敗，可重新搜尋');
+            }
         } finally {
             submitBusy.current = false;
             setBusy(false);
@@ -710,7 +713,7 @@ export function Watchlist({
                         }} />
                         {isTauri && <div role='status' className={styles.loadingHint}>原生版官方名稱更新未啟用，使用券商與內建名稱</div>}
                         {(searchError || searching || addError) && <AsyncStatus phase={searchError || addError ? 'error' : 'loading'}
-                            text={addError ? '加入自選失敗，可重新搜尋' : searchError ? '搜尋失敗，可重試' : '搜尋中…'}
+                            text={addError || (searchError ? '搜尋失敗，可重試' : '搜尋中…')}
                             // Under kept rows a visible line would push the popup up a row per keystroke.
                             className={stale && !addError ? styles.srOnly : styles.loadingHint}
                             action={searchError || addError ? <button type='button' onMouseDown={(event) => event.preventDefault()} onClick={() => {
