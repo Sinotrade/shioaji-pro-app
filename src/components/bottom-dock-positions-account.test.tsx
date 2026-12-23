@@ -60,7 +60,7 @@ it('持倉只因券商暫時性錯誤失敗：灰字＋重試、原文在 title�
 });
 async function click(label: string) {
     const button = view!.root.findAllByType('button').find(b => b.children.filter(c => typeof c === 'string').join('').trim() === label)!;
-    await act(async () => { await button.props.onClick({ stopPropagation: vi.fn() }); });
+    await act(async () => { await button.props.onClick({ stopPropagation: vi.fn() }); await vi.dynamicImportSettled(); });
 }
 it('closes the row owner with Cover even when another account is selected', async () => {
     mocks.place.mockResolvedValue({ status: { status: 'Submitted', deal_quantity: 0 } });
