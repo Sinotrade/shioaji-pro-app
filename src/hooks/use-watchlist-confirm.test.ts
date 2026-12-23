@@ -89,6 +89,7 @@ afterEach(async () => {
 });
 const mount = async () => { await act(async () => { root = create(createElement(Probe)); }); };
 const rename = async (name: string) => { let ok = false; await act(async () => { ok = await state.renameCurrentList(name); }); return ok; };
+const wait = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
 const KEPT = '重新命名沒有完成，原清單還在';
 
 // ---- 改名 ----
@@ -282,7 +283,7 @@ it('刪除清單的回應 id 空白、重讀又是空陣列：不當成已刪除
     await mount();
     api.del.mockImplementation(async () => { api.get.mockResolvedValue([]); return BROKEN; });
     await act(async () => { await state.deleteCurrentList(); });
-    expect(titles()).toEqual(['刪除清單失敗']);
+    expect(titles()).toEqual(['刪除清單失敗', '重新讀取自選清單失敗']);
     expect(data.get(ACTIVE)).toBe(idOf('甲'));
     expect(state.serverLists.map((l) => l.name)).toEqual(['甲', '乙']);
 });
@@ -346,6 +347,7 @@ it('存順序前讀到空陣列：不當成清單被刪掉', async () => {
     await mount();
     api.get.mockResolvedValueOnce([]);
     await act(async () => { state.reorderSymbol('A', 'C'); });
+    await wait(600);
     expect(titles()).toEqual([]);
     expect(onServer()['甲']).toBe('BCA');
 });
@@ -432,4 +434,185 @@ it('沒看過任何清單：兩次都是空的才建預設清單', async () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(server.map((l) => l.name)).toEqual(['我的自選']);
     expect(state.activeListId).toBe(idOf('我的自選'));
+});
+
+// ---- 沒有可靠的讀取就不整份覆寫 ----
+
+it.each([['一直回空陣列', async () => []], ['一直失敗', async () => { throw new Error('offline'); }]])(
+    '存順序前的讀取%s：不寫入，別的裝置加的商品不會被蓋掉', async (_, answer) => {
+        await mount();
+        server[0]!.contracts.push(...members('D'));
+        api.get.mockImplementation(answer);
+        await act(async () => { state.reorderSymbol('A', 'C'); });
+        await wait(600);
+        expect(api.put).not.toHaveBeenCalled();
+        expect(onServer()['甲']).toBe('ABCD');
+        expect(state.loadError).toBe(true);
+    });
+
+it.each([
+    ['存順序', async () => { state.reorderSymbol('B', 'C'); }],
+    ['改名', async () => { await state.renameCurrentList('丙'); }],
+])('這次移除過、別的裝置又加回來的商品：%s不會弄丟它', async (_, change) => {
+    await mount();
+    await act(async () => { await state.removeSymbol('A'); });
+    expect(onServer()['甲']).toBe('BC');
+    server[0]!.contracts.push(...members('A'));
+    await act(change);
+    await wait(600);
+    expect(onServer()['甲']).toBe('BCA');
+    expect(api.put).not.toHaveBeenCalled();
+    expect(codes()).toBe('BCA');
+    // 重讀後再試一次就會成功
+    expect(await rename('丙')).toBe(true);
+    expect(onServer()).toEqual({ 乙: 'X', 丙: 'BCA' });
+});
+
+it('移除後第一次讀到舊資料、再讀就對了：照常改名', async () => {
+    await mount();
+    const stale = copy(server);
+    await act(async () => { await state.removeSymbol('A'); });
+    api.get.mockResolvedValueOnce(stale);
+    expect(await rename('丙')).toBe(true);
+    expect(onServer()).toEqual({ 乙: 'X', 丙: 'BC' });
+});
+
+// ---- 刪除原清單失敗後再試 ----
+
+it('改名：第一次刪除沒成功、期間別的裝置加了商品：不再刪，兩份都留著', async () => {
+    await mount();
+    api.del.mockImplementationOnce(async () => { server[0]!.contracts.push(...members('D')); throw new Error('timeout'); });
+    expect(await rename('丙')).toBe(true);
+    expect(api.del).toHaveBeenCalledTimes(1);
+    expect(onServer()).toEqual({ 甲: 'ABCD', 乙: 'X', 丙: 'ABC' });
+    expect(titles()).toEqual(['已用新名稱建立，舊清單保留']);
+});
+
+it('改名：第一次刪除沒成功、又讀不到清單：不再刪，兩份都留著', async () => {
+    await mount();
+    api.del.mockImplementationOnce(async () => { api.get.mockResolvedValueOnce([]); throw new Error('timeout'); });
+    expect(await rename('丙')).toBe(true);
+    expect(api.del).toHaveBeenCalledTimes(1);
+    expect(onServer()).toMatchObject({ 甲: 'ABC', 丙: 'ABC' });
+    expect(titles()).toEqual(['已重新命名，舊清單未刪除']);
+});
+
+it('改名：第一次刪除其實已成功但沒收到回應：算完成', async () => {
+    await mount();
+    api.del.mockImplementationOnce(async () => { server.shift(); throw new Error('timeout'); });
+    expect(await rename('丙')).toBe(true);
+    expect(titles()).toEqual(['已重新命名']);
+});
+
+// ---- 改名後的畫面 ----
+
+it('改名前別的裝置已加了商品：改名後畫面照伺服器的內容', async () => {
+    await mount();
+    server[0]!.contracts.push(...members('D'));
+    expect(await rename('丙')).toBe(true);
+    expect(onServer()).toEqual({ 乙: 'X', 丙: 'ABCD' });
+    expect(codes()).toBe('ABCD');
+    await act(async () => { state.reorderSymbol('D', 'A'); });
+    expect(onServer()['丙']).toBe('DABC');
+});
+
+it('改名完成後本機儲存空間已滿：仍算完成', async () => {
+    await mount();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => data.get(k) ?? null, removeItem: () => undefined, setItem: () => { throw new Error('quota'); } });
+    expect(await rename('丙')).toBe(true);
+    expect(titles()).toEqual(['已重新命名']);
+});
+
+// ---- 送出建立但沒收到回應 ----
+
+it('改名：新清單已建立但沒收到回應，用同樣的名稱再改一次就接著完成，不重複建立', async () => {
+    await mount();
+    const make = api.post.getMockImplementation()!;
+    api.post.mockImplementationOnce(async (...args: unknown[]) => { await make(...args); throw new TypeError('Failed to fetch'); });
+    expect(await rename('丙')).toBe(false);
+    expect(api.del).not.toHaveBeenCalled();
+    expect(onServer()).toEqual({ 甲: 'ABC', 乙: 'X', 丙: 'ABC' });
+    expect(api.notify.mock.calls[0]![0]).toMatchObject({ title: KEPT, body: expect.stringContaining('再改一次') });
+    expect(await rename('丙')).toBe(true);
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(onServer()).toEqual({ 乙: 'X', 丙: 'ABC' });
+    expect(state.serverLists.map((l) => l.name).sort()).toEqual(['丙', '乙']);
+    expect(codes()).toBe('ABC');
+});
+
+it('改名：沒收到回應、再試時新清單的內容不完整，當成名稱重複，不刪原清單', async () => {
+    await mount();
+    api.post.mockImplementationOnce(async () => { server.push(list('丙', 'AB')); throw new TypeError('Failed to fetch'); });
+    expect(await rename('丙')).toBe(false);
+    expect(await rename('丙')).toBe(false);
+    expect(api.del).not.toHaveBeenCalled();
+    expect(titles()).toEqual([KEPT, '清單名稱重複']);
+});
+
+it('建立：已建立但沒收到回應，說明清單已在選單裡', async () => {
+    await mount();
+    api.post.mockImplementationOnce(async () => { server.push(list('丙', '')); throw new TypeError('Failed to fetch'); });
+    await act(async () => { await expect(state.createList('丙')).rejects.toThrow(); });
+    expect(titles()).toEqual(['沒有收到建立的結果，但清單已在選單裡']);
+    expect(state.serverLists.map((l) => l.name)).toEqual(['甲', '乙', '丙']);
+});
+
+it('改名：伺服器拒絕建立（4xx），只說明失敗，不說可能已建立', async () => {
+    await mount();
+    api.post.mockRejectedValue(Object.assign(new Error('400 商品錯誤'), { status: 400 }));
+    expect(await rename('丙')).toBe(false);
+    expect(api.notify.mock.calls[0]![0].body).not.toContain('可能已經建立');
+});
+
+it('改名：新清單存成別的交易所或 target_code，不刪原清單', async () => {
+    server[0]!.contracts = [{ code: 'A', security_type: 'FUT', exchange: 'TAIFEX', target_code: 'A1' } as Member];
+    await mount();
+    api.post.mockImplementation(async (_: string, body: { name: string; contracts: Member[] }) => {
+        const made = { ...list(body.name, ''), contracts: [{ ...body.contracts[0]!, target_code: 'A2' }] };
+        server.push(made);
+        return made;
+    });
+    expect(await rename('丙')).toBe(false);
+    expect(api.del).not.toHaveBeenCalled();
+});
+
+// ---- 清單在別處刪光 ----
+
+it('清單都在別處刪光：按重試、隔幾秒的兩次讀取都是空的才採用，之後可以建新清單', async () => {
+    await mount();
+    server = [];
+    await act(async () => { await state.reloadFromServer(); });
+    expect(state).toMatchObject({ loadError: true, activeListId: idOf('甲') });
+    vi.useFakeTimers();
+    await act(async () => { state.retryLoad(); });
+    expect(state.serverLists).toHaveLength(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(state).toMatchObject({ loading: false, loadError: false, activeListId: '', serverLists: [] });
+    expect(codes()).toBe('');
+    expect(api.post).not.toHaveBeenCalled();
+    expect(data.get(ACTIVE)).toBe(idOf('甲'));
+    await act(async () => { await state.createList('丙'); });
+    expect(state.activeListId).toBe(idOf('丙'));
+});
+
+it('按重試後第二次讀到清單：不採用空的', async () => {
+    await mount();
+    api.get.mockResolvedValueOnce([]);
+    await act(async () => { await state.reloadFromServer(); });
+    vi.useFakeTimers();
+    api.get.mockResolvedValueOnce([]);
+    await act(async () => { state.retryLoad(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(state).toMatchObject({ loadError: false, activeListId: idOf('甲') });
+    expect(codes()).toBe('ABC');
+});
+
+it('自動重試（系統匣視窗打開時）不採用空的', async () => {
+    await mount();
+    api.get.mockResolvedValue([]);
+    vi.useFakeTimers();
+    await act(async () => { state.retryLoad({ auto: true }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(state).toMatchObject({ loadError: true, activeListId: idOf('甲') });
+    expect(state.serverLists).toHaveLength(2);
 });

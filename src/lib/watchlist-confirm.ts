@@ -19,6 +19,7 @@ export const watchlistDoubt = (error: unknown): WatchlistDoubt | null =>
     error instanceof WatchlistWriteError ? error.reason : null;
 
 type Member = Pick<ServerWatchlistContract, 'code'> & { security_type?: string | null; region?: string | null };
+type StoredMember = Member & { exchange?: string | null; target_code?: string | null };
 
 /** 同一檔：美股與台股分開；同代碼的股票與指數分開，但舊清單可能沒有存型別 */
 export function sameMember(a: Member, b: Member): boolean {
@@ -27,6 +28,14 @@ export function sameMember(a: Member, b: Member): boolean {
 }
 export const sameMembers = (a: readonly Member[], b: readonly Member[]): boolean =>
     a.length === b.length && a.every((member, i) => sameMember(member, b[i]!));
+
+/** 同上，並比對交易所與 target_code（伺服器可能不回某些欄位：兩邊都有才比） */
+export const sameStored = (a: readonly ServerWatchlistContract[], b: readonly StoredMember[]): boolean =>
+    sameMembers(a, b) && a.every((member, i) => {
+        const other = b[i]!;
+        return (!member.exchange || !other.exchange || member.exchange === other.exchange) &&
+            (!member.target_code || !other.target_code || member.target_code === other.target_code);
+    });
 
 /** 移除後還在：型別不同就不會被移除，也不會報錯，所以同代碼都算；只有股票與指數是不同的兩檔 */
 export const stillListed = (members: readonly Member[], removed: Member): boolean =>

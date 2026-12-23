@@ -46,6 +46,6 @@ it('treats 404 on the retry as deleted: the first delete went through', async ()
 
 it('still throws when the new list could not be created, leaving the old one alone', async () => {
     mocks.post.mockRejectedValue(new Error('500'));
-    await expect(renameWatchlist(old, '新名')).rejects.toThrow('500');
+    await expect(renameWatchlist(old, '新名')).rejects.toMatchObject({ reason: 'unconfirmed' });
     expect(mocks.del).not.toHaveBeenCalled();
 });

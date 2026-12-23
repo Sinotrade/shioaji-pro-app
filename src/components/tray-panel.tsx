@@ -153,7 +153,7 @@ export function TrayPanel() {
     useEffect(() => {
         if (!watchlistIdle) return;
         const onShow = () => {
-            if (document.visibilityState === 'visible') retryLoad();
+            if (document.visibilityState === 'visible') retryLoad({ auto: true });
         };
         window.addEventListener('focus', onShow);
         document.addEventListener('visibilitychange', onShow);
