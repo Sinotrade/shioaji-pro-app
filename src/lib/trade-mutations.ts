@@ -45,7 +45,7 @@ export async function cancelEligible(rows: Trade[], send: (ids: string[]) => Pro
 /** partial：刪單範圍的帳戶有共用 id 的委託，畫面上的委託可能不完整 */
 export function cancellationSummary(results: PromiseSettledResult<Trade>[], partial = false) {
     let skipped = 0;
-    let confirmed = 0, inPart = 0, filled = 0, unconfirmed = 0, notSent = 0, unknown = 0, denied = 0, refused = 0;
+    let confirmed = 0, inPart = 0, ended = 0, filled = 0, unconfirmed = 0, notSent = 0, unknown = 0, denied = 0, refused = 0;
     const notes = new Map<string, number>();
     // Each failure kind shows its reason (#244: a refused cancel only said
     // "失敗或結果未知"). Server text can carry identity numbers, so they are masked.
@@ -60,7 +60,7 @@ export function cancellationSummary(results: PromiseSettledResult<Trade>[], part
                 if (endedInPart(result.value)) inPart++;
                 const note = brokerStatusNote(result.value);
                 if (note) notes.set(note, (notes.get(note) ?? 0) + 1);
-            } else if (outcome === 'filled') filled++;
+            } else if (outcome === 'filled') { if (endedInPart(result.value)) ended++; else filled++; }
             else if (outcome === 'pending') unconfirmed++; else { unknown++; unknownReasons.add(''); }
         } else if (result.reason instanceof SharedOrderError) skipped++;
         else if (flag(result.reason, 'mutationNotStarted')) { notSent++; notSentReasons.add(reasonOf(result.reason)); }
@@ -74,6 +74,7 @@ export function cancellationSummary(results: PromiseSettledResult<Trade>[], part
     const parts = [`已確認取消 ${confirmed} 筆${detail}`];
     if (skipped) parts.push(`未刪單 ${skipped} 筆（${SHARED_ORDER_REASON}）`);
     if (filled) parts.push(`已全部成交、無可取消 ${filled} 筆`);
+    if (ended) parts.push(`部分成交後已結束、無可取消 ${ended} 筆`);
     if (unconfirmed) parts.push(`已送出未確認 ${unconfirmed} 筆`);
     if (notSent) parts.push(`未送出 ${notSent} 筆${why(notSentReasons)}`);
     if (unknown) parts.push(`失敗或結果未知 ${unknown} 筆${why(unknownReasons)}`);
@@ -83,7 +84,7 @@ export function cancellationSummary(results: PromiseSettledResult<Trade>[], part
     // Anything not cancelled as asked (not sent, unconfirmed, unknown) is an
     // error tone: a cancel-all that left orders working must not look fine.
     return {
-        kind: skipped || unresolved || notSent || denied || refused ? 'err' as const : partial ? 'warn' as const : filled ? 'info' as const : 'ok' as const,
+        kind: skipped || unresolved || notSent || denied || refused ? 'err' as const : partial ? 'warn' as const : filled || ended ? 'info' as const : 'ok' as const,
         body: `${parts.join('；')}。${unresolved ? '未確認項目請手動更新委託核對，勿自動重送。' : notSent ? '未送出的委託仍在，請確認後再處理。' : ''}${denied ? NO_TRADE_PERMISSION_GUIDANCE : ''}${partial ? `${SHARED_ORDERS_PARTIAL}。` : ''}`,
     };
 }
