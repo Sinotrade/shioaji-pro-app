@@ -8,6 +8,7 @@ import type { Account } from '../lib/types/portfolio';
 const S: Account = { account_type: 'S', broker_id: 'BR', account_id: 'S1', signed: true, person_id: '', username: '' };
 const F: Account = { account_type: 'F', broker_id: 'BR', account_id: 'F1', signed: true, person_id: '', username: '' };
 const m = vi.hoisted(() => ({ withStock: true }));
+vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ loaded: true, accounts: [S, F] }) }));
 vi.mock('../hooks/use-query', () => ({
     useQuery: () => ({ data: [

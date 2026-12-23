@@ -57,8 +57,10 @@ import { useConditionalView, useStreamStatus, type ConditionalView } from '../li
 import { useConditionalSettings } from '../lib/conditional/settings';
 import { useBracketPolicy } from '../lib/conditional/bracket-policy';
 import { flattenSummary, pauseAll, pauseAllEligible, runFlatten } from '../lib/conditional/runtime';
-import { dismissFlattenLeftover } from '../lib/conditional/flatten-leftovers';
+import { dismissFlattenLeftover, isCloseUnknown } from '../lib/conditional/flatten-leftovers';
 import { currentProtectionEnv } from '../lib/protection-env';
+import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { pauseAllButton } from '../lib/conditional/pause-all';
 import { useBackgroundPrograms, useBackgroundSetting } from '../lib/execution/background';
 import { bracketViews } from '../lib/execution/bracket-contract';
@@ -69,6 +71,7 @@ import { BracketRearm } from './background-bracket-status';
 import { ConditionalSettingsDialog, FlattenDialog } from './conditional-dialogs';
 import { FORM_DEFAULTS, NewConditionalDialog, SendControl, sendOf, ValidityControl, validityOf, type SendState, type ValidityState } from './conditional-form';
 import { useLastPrice } from './conditional-ui';
+import { PRESS_GUARD_MS, usePressGuard } from './confirm-press';
 import * as styles from './conditional-panel.css';
 
 /** Window event: show (or open) the 條件單管理 panel. */
@@ -77,7 +80,7 @@ export const OPEN_CONDITIONAL_PANEL_EVENT = 'sj:open-conditional-panel';
 /** Width below which the panel switches to cards (dock / narrow column). */
 export const NARROW_PX = 640;
 /** Clicks this soon after a button changed meaning are ignored. */
-const CONFIRM_GUARD_MS = 400;
+const CONFIRM_GUARD_MS = PRESS_GUARD_MS;
 const CONFIRM_TIMEOUT_MS = 10_000;
 
 // ---- small hooks ----
@@ -213,6 +216,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
 }) {
     const { busy, message, run } = useRun();
     const confirm = useConfirmStep<Step>();
+    const messageSettled = usePressGuard(message?.text ?? '');
     const src = row.source;
     // the App takes background bracket decisions from the main window only
     const elsewhere = src.type === 'bgBracket' && !isMainWindow();
@@ -275,22 +279,25 @@ function RowActions({ row, expanded, onToggle, compact }: {
         confirm.arm(null);
         const o = src.leftover.order;
         void run(async () => {
+            await ensureServerMode(captureServerMode(), { notDone: '沒有再平倉' });
             if (currentProtectionEnv() !== src.leftover.env) throw new Error('伺服器或模擬／正式模式與全平時不同，未送出');
+            if (isCloseUnknown(o, src.leftover.env)) throw new Error('前一張平倉結果不明，請先核對委託；未送出');
             const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account });
             if (r.remaining.length || r.notSent.length || r.cancelFailed.length) throw new Error(flattenSummary(r));
         }, '已再次平倉');
     };
-    // 操作欄：固定格位（主要文字鈕｜其他動作｜編輯｜暫停／繼續｜刪除），沒有的動作留空
+    // 操作欄：主要文字鈕｜其他動作｜編輯｜暫停／繼續｜刪除，靠右排（欄寬見 opsWidth）
     type Act = { key: string; label: string; title: string; run: () => void; tone?: 'primary' | 'danger' | 'plain'; expands?: boolean };
     const acts: Act[] = [];
-    if (message?.text.includes('未穿價') && pendingId) acts.push({ key: 'force', label: '仍要送出', title: '目前已未穿價；仍要依原設定送出一次', run: () => send(true), tone: 'danger' });
+    if (message?.text.includes('未穿價') && pendingId) acts.push({ key: 'force', label: '仍要送出', title: '目前已未穿價；仍要依原設定送出一次', run: () => { if (messageSettled()) send(true); }, tone: 'danger' });
     if (a.send) acts.push({ key: 'send', label: confirm.step === 'send' ? '確認送出' : '現在送出', title: '重新檢查行情、環境與帳戶後，依原設定送出一次', run: () => send(), tone: confirm.step === 'send' ? 'danger' : 'primary' });
     if (a.confirm) acts.push({ key: 'confirm', label: '確認成交', title: '展開確認這筆委託的結果', run: onToggle, tone: 'primary', expands: true });
     if (a.rearm) acts.push({ key: 'rearm', label: '重新啟用', title: '重新查詢持倉、確認口數後，在這個盤別重新開始盯停損停利；不會立即送單', run: onToggle, tone: 'primary', expands: true });
     if (a.retry) acts.push({ key: 'retry', label: confirm.step === 'retry' ? '確認再平倉' : '再平倉', title: '重新查詢委託與持倉，刪除此商品未成交委託後再平倉剩餘部位', run: retry, tone: confirm.step === 'retry' ? 'danger' : 'primary' });
     if (a.keep && (pendingId || bg)) acts.push({ key: 'keep', label: '保留盯價', title: '先不送單；價格回到觸發價另一側、再次穿過時才會觸發',
         run: () => void run(() => bg ? resolveBackgroundTrigger(bg.programId, bg.levelId, 'keep') : resolvePendingTrigger(pendingId!, 'keep')) });
-    if (a.acknowledge) acts.push({ key: 'ack', label: '我已核對', title: '已在委託與持倉確認結果；不會送出任何委託',
+    if (a.acknowledge) acts.push({ key: 'ack', label: '我已核對', title: src.type === 'leftover' ? '已在委託與持倉確認結果；不會送出任何委託'
+            : '已在委託與持倉確認結果。確認後，若有停損停利正在等這張委託且仍穿價，會立即依剩餘部位送出',
         run: () => void run(async () => src.type === 'bracket' ? acknowledgeBracketExit(src.plan.id)
             : src.type === 'exit' ? acknowledgeExit(src.exit.id) : src.type === 'leftover' ? dismissFlattenLeftover(src.leftover.id) : undefined) });
     if (a.reconcile && row.attention && src.type === 'bracket') acts.push({ key: 'reconcile', label: '對帳', title: '向券商更新此帳戶委託（會使用查詢額度）',
@@ -338,16 +345,8 @@ function RowActions({ row, expanded, onToggle, compact }: {
                         </button>
                     ) : null],
                 ];
-                // wide table: fixed slots (empty ones keep their place, rows line up);
-                // narrow card: the same order, packed to the right
-                if (compact) {
-                    return <div className={styles.opsRow}>{slots.filter(([, el]) => el).map(([k, el]) => <span key={k} className={styles.opsItem}>{el}</span>)}</div>;
-                }
-                return (
-                    <div className={styles.opsGrid}>
-                        {slots.map(([k, el]) => <span key={k} className={k === 'primary' ? styles.opsPrimary : styles.opsSlot}>{el}</span>)}
-                    </div>
-                );
+                // packed to the right, 刪除 last: it lines up in every row
+                return <div className={styles.opsRow}>{slots.filter(([, el]) => el).map(([k, el]) => <span key={k} className={styles.opsItem}>{el}</span>)}</div>;
             })()}
             {deleting && <span className={styles.opsNote.danger}>再按一次刪除</span>}
             {message && !deleting && <span className={styles.opsNote[message.tone]} role='status' title={message.text}>{message.text}</span>}
@@ -518,7 +517,7 @@ function OcoEdit({ legs, onDone }: { legs: TriggerOrder[]; onDone: () => void })
 function BracketEdit({ row, onDone }: { row: CondRow; onDone: () => void }) {
     const plan = row.source.type === 'bracket' ? row.source.plan : null;
     // the armed stop may have moved (移動停損／保本): edit from where it is now
-    const curStop = row.source.type === 'bracket' ? (row.source.legs.find(l => l.kind === 'stop')?.price ?? plan?.stopPrice ?? null) : null;
+    const curStop = row.source.type === 'bracket' ? (row.source.legs.find(l => l.kind === 'stop' && !l.time)?.price ?? plan?.stopPrice ?? null) : null;
     const [stop, setStop] = useState(curStop === null ? '' : String(curStop));
     const [take, setTake] = useState(plan?.takePrice === null || !plan ? '' : String(plan.takePrice));
     const { busy, message, run } = useRun();
@@ -614,60 +613,132 @@ function StatusLabel({ row }: { row: CondRow }) {
     return <span className={styles.tone[row.status.tone]} title={text} data-testid='cond-status'>{shortStatus(text)}</span>;
 }
 
-function TableRow({ row, expanded, onToggle }: { row: CondRow; expanded: boolean; onToggle: () => void }) {
+/** 條件 cut into the parts that must stay whole: a word with its price, then its label. */
+export function conditionParts(condition: string): string[] {
+    return condition.split(/ (?=· )/).flatMap(p => {
+        const m = /^(.*\d(?: 檔)?) ((?!檔$)\D+)$/.exec(p);
+        return m ? [m[1]!, m[2]!] : [p];
+    }).flatMap(p => p.split(/(?=（)/));
+}
+
+/** One line: whole parts drop from the end when there is no room (「…」, full text on hover), a price is never cut.
+ * `width` is the column's own, so 「…」 is measured again whenever another column takes from it. */
+function ConditionText({ text, width }: { text: string; width: number }) {
+    const ref = useRef<HTMLSpanElement>(null);
+    const [more, setMore] = useState(false);
+    useLayoutEffect(() => {
+        const el = ref.current;
+        if (el) setMore(el.scrollHeight > el.clientHeight + 1);
+    }, [text, width]);
+    return (
+        <span className={styles.condition}>
+            <span ref={ref} className={styles.conditionParts}>
+                {conditionParts(text).map((p, i) => <span key={i}>{i > 0 && !p.startsWith('（') ? '\u00a0' : ''}{p}</span>)}
+            </span>
+            {more && <span className={styles.conditionMore} aria-hidden>…</span>}
+        </span>
+    );
+}
+
+// ---- columns ----
+
+type Column = 'name' | 'kind' | 'side' | 'condition' | 'price' | 'status' | 'validity' | 'account' | 'ops';
+/** px; 商品 holds a futures name with its month, 條件 a word with its price */
+const COLUMN_PX = { name: 140, kind: 68, side: 92, condition: 150, price: 118, status: 92, validity: 80, account: 100 };
+
+const TAG_PX = 16;
+
+/** 操作 is as wide as the widest row's buttons (RowActions: one text button, then icons) */
+function opsWidth(rows: readonly CondRow[]): number {
+    const widths = rows.map(({ actions: a, attention }) => {
+        const texts = [a.send, a.confirm, a.rearm, a.retry, a.keep, a.acknowledge, a.reconcile && attention].filter(Boolean).length;
+        const icons = [texts > 1, a.modify, a.pause || a.resume, a.handled || a.cancel].filter(Boolean).length;
+        return (texts > 0 ? 76 + 4 : 0) + icons * 28 - 4;
+    });
+    return Math.max(76, ...widths) + 20;
+}
+
+/** The columns that fit and their widths. 帳戶, 有效期, 現價 and then 類型 give way
+ * first; spare room goes to a second price in 條件, then to 商品 and 帳戶. 條件
+ * has no width of its own: it gets what remains (`condition`). `tags`: room for the
+ * 背景／視窗 tag beside 類型, or beside 方向／數量 when 類型 is hidden. */
+function columnsFor(width: number, ops: number | null, tags: boolean): { show: Set<Column>; px: Partial<Record<Column, number>>; condition: number } {
+    const base = { ...COLUMN_PX, kind: COLUMN_PX.kind + (tags ? TAG_PX : 0) };
+    const show = new Set<Column>(['name', 'side', 'condition', 'status']);
+    let used = COLUMN_PX.name + COLUMN_PX.side + COLUMN_PX.condition + COLUMN_PX.status + (ops ?? 0);
+    if (ops !== null) show.add('ops');
+    for (const c of ['kind', 'price', 'validity', 'account'] as const) {
+        if (used + base[c] > width) break;
+        used += base[c];
+        show.add(c);
+    }
+    if (tags && !show.has('kind')) { base.side += TAG_PX; used += TAG_PX; }
+    // 50px: 停損 and 停利 with their prices on one line
+    const spare = Math.max(0, width - used - 50);
+    const name = Math.min(60, Math.round(spare * 0.7));
+    const account = show.has('account') ? Math.min(26, Math.round(spare * 0.3)) : 0;
+    return { show, condition: width - used - name - account + base.condition,
+        px: { ...base, condition: undefined, ops: ops ?? undefined, name: base.name + name, account: base.account + account } };
+}
+
+function TableRow({ row, columns, condition, expanded, onToggle }: { row: CondRow; columns: Set<Column>; condition: number; expanded: boolean; onToggle: () => void }) {
     const cls = [row.attention ? styles.rowAlert : '', expanded ? styles.rowSelected : '', styles.rowClickable].filter(Boolean).join(' ');
     return (
         <>
             {/* the row opens its details (full status, edit, history) */}
             <tr className={cls} onClick={onToggle} aria-expanded={expanded}>
                 <td className={styles.nameCell}><ProductCell row={row} /></td>
-                <td>{KIND_LABEL[row.kind]}<RunnerTag row={row} /></td>
-                <td><SideText side={row.side} /></td>
-                <td className={styles.numCell} title={row.condition}>{row.condition}</td>
-                <td className={`${styles.colPrice} ${styles.numCell}`}><PriceCell row={row} /></td>
+                {columns.has('kind') && <td><span className={styles.withTag}><span>{KIND_LABEL[row.kind]}</span><RunnerTag row={row} /></span></td>}
+                <td><span className={styles.withTag}><SideText side={row.side} />{!columns.has('kind') && <RunnerTag row={row} />}</span></td>
+                <td className={styles.numCell} title={columns.has('kind') ? row.condition : `${KIND_LABEL[row.kind]}：${row.condition}`}><ConditionText text={row.condition} width={condition} /></td>
+                {columns.has('price') && <td className={styles.numCell}><PriceCell row={row} /></td>}
                 <td className={styles.statusCell}><StatusLabel row={row} /></td>
-                <td className={`${styles.muted} ${styles.colValidity}`}>{row.validity}</td>
-                <td className={styles.colAccount}><AccountText row={row} /></td>
-                <td className={styles.opsCell}><RowActions row={row} expanded={expanded} onToggle={onToggle} /></td>
+                {columns.has('validity') && <td className={styles.muted}>{row.validity}</td>}
+                {columns.has('account') && <td><AccountText row={row} /></td>}
+                {columns.has('ops') && <td className={styles.opsCell}><RowActions row={row} expanded={expanded} onToggle={onToggle} /></td>}
             </tr>
             {expanded && (
                 <tr className={styles.expand}>
-                    <td colSpan={9}><Expanded row={row} onClose={onToggle} /></td>
+                    <td colSpan={columns.size}><Expanded row={row} onClose={onToggle} /></td>
                 </tr>
             )}
         </>
     );
 }
 
-function Table({ rows, ended, expanded, onToggle }: {
+function Table({ rows, width, ended, expanded, onToggle }: {
     rows: CondRow[];
+    width: number;
     ended: boolean;
     expanded: string | null;
     onToggle: (id: string) => void;
 }) {
     const attention = rows.filter(r => r.attention);
     const running = rows.filter(r => !r.attention);
+    // 已結束: usually nothing left to press, then its width goes to the other columns
+    const ops = !ended || rows.some(r => Object.values(r.actions).some(Boolean));
+    const background = useBackgroundSetting() === true;
+    const { show, px, condition } = columnsFor(width, ops ? opsWidth(rows) : null, background && rows.some(r => rowRunner(r) !== null));
+    const heads: [Column, string][] = [['name', '商品'], ['kind', '類型'], ['side', '方向／數量'], ['condition', '條件'], ['price', '現價／距離'],
+        ['status', '狀態'], ['validity', ended ? '結束時間' : '有效期'], ['account', '帳戶'], ['ops', '操作']];
+    const shown = heads.filter(([c]) => show.has(c));
+    const row = (r: CondRow) => <TableRow key={r.id} row={r} columns={show} condition={condition} expanded={expanded === r.id} onToggle={() => onToggle(r.id)} />;
     return (
         <table className={styles.table}>
             {/* one table, one set of widths: 需要你處理 and 執行中 line up */}
-            <colgroup>
-                <col className={styles.cName} /><col className={styles.cKind} /><col className={styles.cSide} /><col />
-                <col className={`${styles.cPrice} ${styles.colPrice}`} /><col className={styles.cStatus} />
-                <col className={`${styles.cValidity} ${styles.colValidity}`} /><col className={`${styles.cAccount} ${styles.colAccount}`} />
-                <col className={styles.cOps} />
-            </colgroup>
+            <colgroup>{shown.map(([c]) => <col key={c} style={px[c] === undefined ? undefined : { width: px[c] }} />)}</colgroup>
             <thead>
                 <tr>
-                    <th>商品</th><th>類型</th><th>方向／數量</th><th className={styles.thRight}>條件</th><th className={`${styles.colPrice} ${styles.thRight}`}>現價／距離</th>
-                    <th>狀態</th><th className={styles.colValidity}>{ended ? '結束時間' : '有效期'}</th>
-                    <th className={styles.colAccount}>帳戶</th><th className={`${styles.thRight} ${styles.opsCell}`}>操作</th>
+                    {shown.map(([c, label]) => (
+                        <th key={c} className={c === 'ops' ? `${styles.thRight} ${styles.opsCell}` : c === 'condition' || c === 'price' ? styles.thRight : undefined}>{label}</th>
+                    ))}
                 </tr>
             </thead>
             <tbody>
-                {attention.length > 0 && <tr className={styles.section}><td colSpan={9}>需要你處理</td></tr>}
-                {attention.map(r => <TableRow key={r.id} row={r} expanded={expanded === r.id} onToggle={() => onToggle(r.id)} />)}
-                {!ended && attention.length > 0 && running.length > 0 && <tr className={styles.section}><td colSpan={9}>執行中</td></tr>}
-                {running.map(r => <TableRow key={r.id} row={r} expanded={expanded === r.id} onToggle={() => onToggle(r.id)} />)}
+                {attention.length > 0 && <tr className={styles.section}><td colSpan={shown.length}>需要你處理</td></tr>}
+                {attention.map(row)}
+                {!ended && attention.length > 0 && running.length > 0 && <tr className={styles.section}><td colSpan={shown.length}>執行中</td></tr>}
+                {running.map(row)}
             </tbody>
         </table>
     );
@@ -825,7 +896,7 @@ export function ConditionalPanel({ contract }: { contract?: ContractInfo | null 
                                     {rows.map(r => <Card key={r.id} row={r} expanded={expanded === r.id} onToggle={() => toggle(r.id)} />)}
                                 </div>
                             ) : (
-                                <Table rows={rows} ended={tab === 'ended'} expanded={expanded} onToggle={toggle} />
+                                <Table rows={rows} width={width} ended={tab === 'ended'} expanded={expanded} onToggle={toggle} />
                             )}
                         </div>
                     </>
@@ -834,7 +905,8 @@ export function ConditionalPanel({ contract }: { contract?: ContractInfo | null 
             {creating && <NewConditionalDialog contract={contract ?? null} onClose={() => setCreating(false)} defaults={{ ...FORM_DEFAULTS,
                 send: settings.defaultSend, validity: settings.defaultValidity, ocoMode: settings.ocoMode, quickQty: settings.quickQty }} />}
             {dialog === 'settings' && <ConditionalSettingsDialog onClose={() => setDialog(null)} />}
-            {dialog === 'flatten' && <FlattenDialog contract={contract ?? null} rows={view.rows} onClose={() => setDialog(null)} />}
+            {/* a US product is no scope here: 全平並取消 only covers Taiwan accounts */}
+            {dialog === 'flatten' && <FlattenDialog contract={contract?.region === 'US' ? null : contract ?? null} rows={view.rows} onClose={() => setDialog(null)} />}
         </div>
     );
 }

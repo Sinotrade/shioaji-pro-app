@@ -1,4 +1,5 @@
 import '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 // #216 閃電下單的觸價單與自動停損停利：觸價模式在點的價位掛觸價單（方向由
 // 成交價決定、反向在持倉內＝出場）、鎖定一起關閉；梯形上的觸價單點一下刪除、
@@ -16,13 +17,18 @@ const m = vi.hoisted(() => ({ readClose: vi.fn(), watch: vi.fn(), readHeld: vi.f
     marks: new Map<string, { buy: LadderMark[]; sell: LadderMark[] }>(), background: false, protectedQty: 0,
     /** 今天還沒有任何成交（開盤前）：沒有即時成交、沒有快照 */
     noTrade: false,
+    /** 給行情 hook 的「這個時刻之前的不算」 */
+    since: undefined as unknown,
+    snapshot: { close: 100 } as unknown,
+    /** 指定這筆行情（試撮用） */
+    quote: undefined as unknown,
     /** 設定的字級（html font-size＝16px×字級） */
     scale: 1 as 1 | 1.15 | 1.3 }));
 const accounts: Account[] = [{ account_type: 'F', broker_id: 'BR', account_id: 'F5678', signed: true, person_id: '', username: '' }];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: undefined, selectedFutures: accounts[0] }) }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
-vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => (m.noTrade ? { quote: undefined, snapshot: undefined, book: undefined }
-    : { quote: { tick: { close: '100', volume: 1 } }, snapshot: { close: 100 }, book: undefined }) }));
+vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: (...args: unknown[]) => (m.since = args[3], m.noTrade ? { quote: undefined, snapshot: undefined, book: undefined }
+    : { quote: m.quote ?? { tick: { close: '100', volume: 1 } }, snapshot: m.snapshot, book: undefined }) }));
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: m.marks, protectedQty: m.protectedQty, background: m.background }) }));
 vi.mock('../lib/flash-conditional', () => ({ flashAddTrigger: m.add, flashModifyTrigger: m.modify, flashRemoveTrigger: m.remove, flashPlaceBracket: m.bracket, flashStopProtections: m.stop,
     flashReadHeld: m.readHeld, flashRestoreProtection: m.restoreProt, flashReadClose: m.readClose, flashLastPrice: async () => 100, flashEnvIs: async () => true }));
@@ -34,6 +40,7 @@ vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step, fixedTickOf: () => 1 }));
 vi.mock('../ui', () => import('../ui/test-double'));
 vi.mock('../lib/theme-store', async (orig) => ({ ...(await orig<typeof import('../lib/theme-store')>()), useThemeSettings: () => ({ mode: 'dark', convention: 'tw', fontScale: m.scale }) }));
+import { OrderPanelHoldContext, type OrderPanelHold } from '../lib/order-panel-hold';
 import { FlashOrder } from './flash-order';
 import * as styles from './flash-order.css';
 
@@ -47,11 +54,19 @@ const cell = (r: ReactTestRenderer, side: 'buy' | 'sell', price: number) =>
 const listeners: Record<string, ((e: unknown) => void)[]> = {};
 const fire = (type: string, e: unknown) => { for (const fn of [...(listeners[type] ?? [])]) fn(e); };
 const roots: ReactTestRenderer[] = [];
+/** 一般／閃電切換的登記：>0 時不能切換 */
+const holds = { count: 0 };
+const hold: OrderPanelHold = () => {
+    holds.count += 1;
+    let active = true;
+    return () => { if (active) { active = false; holds.count -= 1; } };
+};
 
 const position = (net: number) => [{ account: accounts[0], id: 1, code: 'TXFR1', direction: net > 0 ? 'Buy' as const : 'Sell' as const, quantity: Math.abs(net), price: 100, last_price: 100, pnl: 0 }];
-const mount = async (opts: { order?: FlashOrderOpts; net?: number } = {}) => {
+const mount = async (opts: { order?: FlashOrderOpts; net?: number; held?: boolean } = {}) => {
     let r!: ReactTestRenderer;
-    const el = createElement(FlashOrder, { contract: fut, trades: [], positions: opts.net ? position(opts.net) : [], orderOpts: opts.order, onOrderOptsChange: vi.fn() });
+    const panel = createElement(FlashOrder, { contract: fut, trades: [], positions: opts.net ? position(opts.net) : [], orderOpts: opts.order, onOrderOptsChange: vi.fn() });
+    const el = opts.held ? createElement(OrderPanelHoldContext.Provider, { value: hold }, panel) : panel;
     await act(async () => {
         r = create(el, { createNodeMock: () => ({ getBoundingClientRect: () => ({ top: 0 }), clientHeight: 21 * 22, addEventListener() {}, removeEventListener() {} }) });
     });
@@ -381,15 +396,17 @@ it('自動停損停利: a 新倉 order is protected even against a position; a r
 
     // 自動 + reduce: the position goes away while the confirmation is open → refused
     const view = await mount({ order: PROTECT, net: 1 });
+    let confirm!: () => void;
     m.place.mockImplementationOnce(async (...a: unknown[]) => {
-        await act(async () => {
-            view.update(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts: PROTECT, onOrderOptsChange: vi.fn() }));
-        });
+        await new Promise<void>(resolve => { confirm = resolve; });
         (a[4] as { beforeSend: () => void }).beforeSend();
         return { order: { id: 'x' }, status: { status: 'Submitted' } };
     });
     await arm(view);
-    await click(view, 'sell', 101);
+    let sending!: Promise<void>;
+    await act(async () => { sending = cell(view, 'sell', 101).props.onClick({ altKey: false }); });
+    await act(async () => { view.update(createElement(FlashOrder, { contract: fut, trades: [], positions: [], orderOpts: PROTECT, onOrderOptsChange: vi.fn() })); });
+    await act(async () => { confirm(); await sending; });
     expect(operationNotice(m.notify, '⚡ 閃電下單失敗')).toMatchObject({ kind: 'err', body: expect.stringContaining('持倉已變動') });
 });
 
@@ -737,4 +754,116 @@ it('some protections ended before another failed: no close, and the ended ones a
     await act(async () => { await button(r, '平倉')!.props.onClick(); });
     expect(m.place).not.toHaveBeenCalled();
     expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '⚡ 部分停損停利已取消（未受保護）' }));
+});
+
+const deferred = <T,>() => { let resolve!: (v: T) => void; let reject!: (e: unknown) => void; const promise = new Promise<T>((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; };
+const pressing = (r: ReactTestRenderer) => { void button(r, '平倉')!.props.onClick(); };
+
+it.each([
+    ['the close went out', () => m.place.mockResolvedValue({ order: { id: 'c' }, status: { status: 'Submitted' } })],
+    ['the close was not sent', () => m.place.mockRejectedValue(Object.assign(new Error('refused'), { mutationNotStarted: true }))],
+])('期貨平倉: no switching and no second 平倉 until the 停損停利 is back (%s)', async (_name, setup) => {
+    setup();
+    m.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }], env: 'e' });
+    const back = deferred<string>();
+    m.watch.mockReturnValue(back.promise);
+    const r = await mount({ order: PROTECT, net: 2, held: true });
+    await arm(r);
+    await act(async () => { pressing(r); });
+    expect(m.watch).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    expect(button(r, '平倉')!.props.disabled).toBe(true);
+    await act(async () => { back.resolve('restored'); });
+    expect(holds.count).toBe(0);
+    expect(button(r, '平倉')!.props.disabled).toBe(false);
+});
+
+it('觸價單 place, move and delete hold the switch until answered, also when they fail', async () => {
+    const add = deferred<object>();
+    m.add.mockReturnValue(add.promise);
+    m.marks = new Map([['105.00', { buy: [{ id: 'tg-9', side: 'buy', price: 105, quantity: 1, kind: 'trigger', protects: false, paused: false, pending: false,
+        editable: true, condition: 'above', title: '' } as unknown as LadderMark], sell: [] }]]);
+    const r = await mount({ held: true });
+    await arm(r);
+    await act(async () => { void r.root.findAll(n => n.type === 'div' && n.props['data-trigger'] === 'buy')[4]!.props.onClick(); });
+    expect(m.add).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    await act(async () => { add.resolve({ id: 'tg-1' }); });
+    expect(holds.count).toBe(0);
+
+    const ev = (clientY: number) => ({ button: 0, clientY, preventDefault() {}, stopPropagation() {} });
+    const chip = () => byTestId(r, 'flash-trigger-mark')[0]!;
+    const modify = deferred<undefined>();
+    m.modify.mockReturnValue(modify.promise);
+    await act(async () => { chip().props.onPointerDown(ev(5 * 22 + 5)); });
+    await act(async () => { fire('pointermove', ev(2 * 22 + 5)); });
+    await act(async () => { fire('pointerup', ev(2 * 22 + 5)); });
+    expect(m.modify).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    await act(async () => { modify.reject(new Error('主視窗沒有回應')); });
+    expect(holds.count).toBe(0);
+
+    const remove = deferred<undefined>();
+    m.remove.mockReturnValue(remove.promise);
+    await act(async () => { chip().props.onPointerDown(ev(5 * 22 + 5)); });
+    await act(async () => { fire('pointerup', ev(5 * 22 + 5)); });
+    await act(async () => { chip().props.onClick({ stopPropagation() {} }); });
+    expect(m.remove).toHaveBeenCalledTimes(1);
+    expect(holds.count).toBe(1);
+    await act(async () => { remove.reject(new Error('主視窗沒有回應')); });
+    expect(holds.count).toBe(0);
+});
+
+// 整股／期貨的試撮（開盤前、收盤前、暫停交易後）不是成交：不能拿來判斷觸價方向
+const trialTick = { date: '2026/12/22', time: '08:45:05.000000', close: '100', volume: 1, simtrade: true };
+it('a trial price is never the trigger reference: refused with the reason until a real trade', async () => {
+    m.quote = { tick: trialTick };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-22T08:45:06+08:00'));
+    try {
+        const r = await mount();
+        await arm(r);
+        await trig(r, 'buy', 105);
+        expect(m.add).not.toHaveBeenCalled();
+        expect(JSON.stringify(m.notify.mock.calls)).toContain('尚未收到成交價');
+    } finally { m.quote = undefined; now.mockRestore(); }
+});
+
+it('a trial phase during the day uses the last real trade of the day as the reference', async () => {
+    // 試撮價 100、最後成交 107：105 在成交價下方
+    m.quote = { tick: { ...trialTick, time: '13:25:05.000000' }, lastTrade: { ...trialTick, time: '13:24:58.000000', close: '107', simtrade: false } };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-22T13:25:06+08:00'));
+    try {
+        const r = await mount();
+        await arm(r);
+        await trig(r, 'buy', 105);
+        expect(m.add).toHaveBeenCalledTimes(1);
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ condition: 'below', price: 105 });
+    } finally { m.quote = undefined; now.mockRestore(); }
+});
+
+it('開盤後還沒有成交：上一個時段的成交價不決定觸價方向，也不要上一個時段的快照', async () => {
+    const at = (time: string) => Date.parse(`${time}+08:00`);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at('2026-12-23T08:46:00'));
+    const night = { close: '100', volume: 1, date: '2026-12-23', time: '04:59:00' };
+    m.snapshot = undefined;
+    m.quote = { tick: night, bidask: { date: '2026-12-23', time: '08:45:01', bid_price: [], ask_price: [], bid_volume: [], ask_volume: [] } };
+    try {
+        const r = await mount();
+        expect(m.since).toBe(at('2026-12-23T08:45:00'));
+        await arm(r);
+        await trig(r, 'buy', 105);
+        expect(m.add).not.toHaveBeenCalled();
+        expect(operationNotice(m.notify, '⚡ 觸價單未建立')).toMatchObject({ body: expect.stringContaining('尚未收到成交價') });
+        expect(operationNotice(m.notify, '⚡ 觸價單未建立')).toMatchObject({ body: expect.stringContaining('條件單面板') });
+        m.quote = { tick: night }; // 只有時鐘說開盤（國定假日）：照用最近的價，不拒絕
+        const holiday = await mount();
+        await arm(holiday);
+        await trig(holiday, 'buy', 105);
+        expect(m.add.mock.calls[0]![0]).toMatchObject({ condition: 'above', price: 105 });
+        m.snapshot = { close: 107, datetime: '2026-12-23 08:45:30' }; // 睡眠醒來：舊的 tick 還在，快照是新的
+        const woken = await mount();
+        await arm(woken);
+        await trig(woken, 'buy', 98); // 價格梯以 107 置中：這一列是 105
+        expect(m.add.mock.calls[1]![0]).toMatchObject({ condition: 'below', price: 105 });
+    } finally { m.quote = undefined; m.snapshot = { close: 100 }; now.mockRestore(); }
 });

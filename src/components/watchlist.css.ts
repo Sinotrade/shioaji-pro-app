@@ -124,6 +124,8 @@ export const change = style([number, { selectors: {
 } }]);
 export const small = style({ ...flex, ...mono, justifyContent: 'flex-end', fontSize: fontSize[2], gap: space[1], fontWeight: 400 });
 globalStyle(`${base}[data-mode="big"][data-fit] ${change} ${small}`, { fontSize: 'inherit' });
+// 查不到商品資料的列：標籤靠右，對齊其他列的報價
+export const unavailable = style({ ...flex, justifyContent: 'flex-end', minHeight: vars.rowHeight.base });
 export const closed = style({ color: color.mutedForeground });
 export const details = style({
     ...rowInset, ...flex, marginTop: space[1], flexWrap: 'wrap', gap: space[5], fontSize: fontSize[2],
@@ -224,6 +226,8 @@ globalStyle(`${list}[data-scrolled] ${pinned}::after`, {
     background: `linear-gradient(to right, ${color.mutedForeground}, transparent)`, opacity: 0.25,
 });
 
+// 查不到商品資料的列點了不會連動，游標不像可以點
+globalStyle(`${base}[data-unavailable], ${tableRow}[data-unavailable]`, { cursor: 'default' });
 export const cards = style({ display: 'grid', padding: space[4], gap: space[4], alignContent: 'start' });
 globalStyle(`${cards} > ${section}`, { gridColumn: '1 / -1' });
 export const card = style({
@@ -238,6 +242,7 @@ export const card = style({
             gridTemplateColumns: `minmax(0, min(${rem(148)}, 61%)) minmax(0, 1fr)`, columnGap: space[2],
             paddingLeft: `calc(${space[4]} + ${space[1]})`, paddingRight: space[3],
         },
+        '&[data-unavailable]': { cursor: 'default' },
         '&[aria-current], &[data-checked]': { borderColor: color.accent, background: color.accentDim },
         '&[data-drop="before"]': { boxShadow: `inset ${space[2]} 0 ${color.info}` },
         '&[data-drop="after"]': { boxShadow: `inset calc(-1 * ${space[2]}) 0 ${color.info}` },

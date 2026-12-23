@@ -4,6 +4,8 @@
 // authoritative reconcile (update_status), acknowledging an unknown exit and
 // removing a plan. Nothing here sends or resends an order.
 
+import { SharedOrderLock } from './shared-order-lock';
+import { isSharedOrder } from '../lib/shared-order';
 import { useEffect, useState } from 'react';
 import {
     acknowledgeBracketExit,
@@ -21,12 +23,14 @@ import {
     unprotectedQuantity,
     lateFillQuantity,
     workingEntryAfterExit,
+    exitKindWord,
 } from '../lib/bracket-core';
 import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import { currentProtectionEnv, protectionEnvLabel } from '../lib/protection-env';
 import { useServerInfo } from '../lib/server-info-store';
 import { useTriggerFeed } from '../lib/trigger-engine';
+import { StableLabel, usePressGuard } from './confirm-press';
 import * as styles from './bracket-status.css';
 
 const PHASE: Record<ReturnType<typeof bracketPhase>, string> = {
@@ -43,7 +47,7 @@ const EXIT: Record<string, string> = {
     filled: '出場已成交',
     incomplete: '出場未完全成交',
     'not-sent': '出場未送出',
-    unknown: '出場結果未知（不會自動重送）',
+    unknown: '出場結果未知：部位可能沒有保護，請立刻核對委託與持倉（不會自動重送）',
 };
 
 function Row({ plan, envNow, feedMissing, executing, stale }: {
@@ -67,6 +71,7 @@ function Row({ plan, envNow, feedMissing, executing, stale }: {
     const unprotected = unprotectedQuantity(plan);
     const unknownExit = plan.exit?.status === 'unknown' && !plan.exit.acknowledged;
     const elsewhere = plan.env !== envNow;
+    const settled = usePressGuard([confirmRemove, confirmCancel, busy, message, workingEntry > 0, plan.entryCancel, unknownExit, isLive(plan)].join('|'));
     const notRunning = stale || (isLive(plan) && (elsewhere || feedMissing || !executing));
     const tone = unprotected > 0 || unknownExit || plan.exit?.status === 'not-sent' || plan.exit?.status === 'incomplete'
         ? 'err' : plan.issues.length > 0 || notRunning ? 'warn' : 'ok';
@@ -97,7 +102,7 @@ function Row({ plan, envNow, feedMissing, executing, stale }: {
             </div>
             {plan.exit && (
                 <div className={styles.note[tone === 'ok' ? 'ok' : 'err']}>
-                    {plan.exit.kind === 'stop' ? '停損' : '停利'} {EXIT[plan.exit.status] ?? plan.exit.status}
+                    {exitKindWord(plan.exit)} {EXIT[plan.exit.status] ?? plan.exit.status}
                     {` ${plan.exit.filled}/${plan.exit.quantity}`}
                     {plan.exit.detail ? ` — ${reveal(plan.exit.detail)}` : ''}
                 </div>
@@ -132,7 +137,6 @@ function Row({ plan, envNow, feedMissing, executing, stale }: {
             ) : isLive(plan) && !notRunning ? (
                 <div className={styles.note.ok}>回報追蹤正常</div>
             ) : null}
-            {message && <div className={styles.note.muted}>{message}</div>}
             <div className={styles.actions}>
                 {isLive(plan) && (
                     <button
@@ -157,18 +161,20 @@ function Row({ plan, envNow, feedMissing, executing, stale }: {
                     </button>
                 )}
                 {workingEntry > 0 && plan.entryCancel !== 'unconfirmed' && (
-                    <button
+                    isSharedOrder({ order: plan, account: plan.account }) ? <SharedOrderLock /> : <button
                         className={styles.button}
                         disabled={busy || plan.entryCancel === 'sending'}
                         title='只送出一次刪單，不會自動重試或重送任何委託'
                         onClick={() => {
+                            if (!settled()) return;
                             if (!confirmCancel) { setConfirmCancel(true); return; }
                             setConfirmCancel(false);
                             void run(() => cancelRemainingEntry(plan),
                                 v => v === 'cancelled' ? '已確認取消剩餘進場單' : '刪單已送出但未確認取消，請按「刪單待確認 · 對帳」');
                         }}
                     >
-                        {plan.entryCancel === 'sending' ? '刪單處理中…' : confirmCancel ? '再按一次：刪除剩餘進場單' : '刪除剩餘進場單'}
+                        <StableLabel label={plan.entryCancel === 'sending' ? '刪單處理中…' : confirmCancel ? '再按一次：刪除剩餘進場單' : '刪除剩餘進場單'}
+                            all={['再按一次：刪除剩餘進場單']} />
                     </button>
                 )}
                 {unknownExit && (
@@ -185,6 +191,7 @@ function Row({ plan, envNow, feedMissing, executing, stale }: {
                     className={styles.button}
                     disabled={busy}
                     onClick={() => {
+                        if (!settled()) return;
                         if (isLive(plan) && !confirmRemove) {
                             setConfirmRemove(true);
                             return;
@@ -192,9 +199,12 @@ function Row({ plan, envNow, feedMissing, executing, stale }: {
                         void run(() => dismissBracket(plan.id));
                     }}
                 >
-                    {confirmRemove ? '再按一次：移除並撤銷保護' : isLive(plan) ? '移除追蹤' : '關閉'}
+                    <StableLabel label={confirmRemove ? '再按一次：移除並撤銷保護' : isLive(plan) ? '移除追蹤' : '關閉'}
+                        all={isLive(plan) || confirmRemove ? ['再按一次：移除並撤銷保護'] : []} />
                 </button>
             </div>
+            {/* below the buttons: appearing never moves them */}
+            {message && <div className={styles.note.muted}>{message}</div>}
         </div>
     );
 }

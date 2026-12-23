@@ -1,5 +1,7 @@
 import { canTrade } from './account-tradable';
+import { bookNo, hasBookNo, isDealOf, isSharedOrder, otherBookNo } from './shared-order';
 import { isExchangeReturn, isFuturesReservation, type OrderEventReport } from './order-report';
+import { isRefusalReport } from './order-refusal';
 import { reportBody } from './portfolio-projection';
 import type { Account } from './types/portfolio';
 import type { AccountedTrade, OrderStatusName } from './types/order';
@@ -31,7 +33,11 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         || !['Buy', 'Sell'].includes(report.action ?? '') || !num(order.quantity)
         || !num(order.price) || !num(rec(body?.status)?.cancel_quantity)
         || typeof contract.code !== 'string' || !['STK', 'FUT', 'OPT', 'WRT'].includes(String(contract.security_type))) return null;
-    const old = rows.find(t => t.order.id === report.id && t.account?.account_type === account.account_type && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id);
+    const shared = isSharedOrder({ order: report, account });
+    const old = rows.find(t => t.order.id === report.id
+        && ((!shared && !isSharedOrder(t)) || (t.order.ordno === report.ordno
+            && (hasBookNo(report.ordno) || t.status.order_ts === report.ts)))
+        && t.account?.account_type === account.account_type && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id);
     const code = report.market === 'futures'
         ? (typeof contract.full_code === 'string' && contract.full_code ? contract.full_code
             : old?.contract.target_code || old?.contract.code || (report.opType === 'New' ? codeHint ?? undefined : undefined))
@@ -55,7 +61,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     let cancelled = old?.status.cancel_quantity ?? 0;
     if (old && isExchangeReturn(report)) {
         // Reject ends the order but states no order terms or cancelled lots.
-        if (old.order.action !== report.action || (old.order.ordno && report.ordno && old.order.ordno !== report.ordno)) return null;
+        if (old.order.action !== report.action || otherBookNo(old.order, report.ordno)) return null;
         if (old.status.status === 'Filled') return rows;
         return rows.map(t => t !== old ? t : { ...t, status: { ...t.status,
             status: 'Cancelled', msg: ['交易所退單', report.opMsg].filter(Boolean).join(' ') } });
@@ -65,7 +71,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
     if (old?.status.status === 'Cancelled') {
         // The accompanying Cancel may arrive second. Only accept the exact balance once.
         if (report.market !== 'futures' || report.opType !== 'Cancel' || report.opCode !== '00' || deals + cancelled === quantity) return rows;
-        if ((old.order.ordno && old.order.ordno !== report.ordno) || deals + cancelled + report.cancelQuantity !== quantity) return null;
+        if ((bookNo(old.order) && bookNo(old.order) !== report.ordno) || deals + cancelled + report.cancelQuantity !== quantity) return null;
         return rows.map(t => t !== old ? t : { ...t, status: { ...t.status, cancel_quantity: cancelled + report.cancelQuantity } });
     }
     if (report.opType === 'UpdateQty') {
@@ -95,7 +101,9 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
         account,
         contract: { code, security_type: contract.security_type as 'STK' | 'FUT' | 'OPT' | 'WRT',
             exchange: contract.exchange as 'TSE' | 'OTC' | 'OES' | 'TAIFEX', target_code: null },
-        order: { ...old?.order, id: report.id, seqno: report.seqno, ordno: report.ordno,
+        order: { ...old?.order, id: report.id, seqno: old && isSharedOrder(old) ? old.order.seqno : report.seqno,
+            // 回報沒有書號（空白、00）不會抹掉已知的書號
+            ordno: bookNo(report) || (old && bookNo(old.order)) || report.ordno,
             action: report.action as 'Buy' | 'Sell', price: report.price, quantity,
             order_lot: report.orderLot, octype: report.ocType, account,
             // 股票委託回報帶 order_cond（不帶 daytrade_short）：SSE 比 HTTP 回應早到時也有信用條件
@@ -104,7 +112,7 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
             ...(['ROD', 'IOC', 'FOK'].includes(report.orderType) ? { order_type: report.orderType as 'ROD' | 'IOC' | 'FOK' } : {}),
             ...(typeof order.custom_field === 'string' ? { custom_field: order.custom_field } : {}) },
         status: { ...old?.status, id: report.id, order_ts: old?.status.order_ts ?? report.ts,
-            status: report.failed ? 'Failed' : status === 'Submitted' && (reserved || stillReserved) ? 'PreSubmitted' : status,
+            status: isRefusalReport(report) ? 'Failed' : report.failed ? 'Inactive' : status === 'Submitted' && (reserved || stillReserved) ? 'PreSubmitted' : status,
             status_code: report.opCode, msg: report.opMsg, order_quantity: quantity,
             deal_quantity: deals, cancel_quantity: cancelled, modified_price: report.modifiedPrice,
             deals: old?.status.deals ?? [] },
@@ -128,7 +136,8 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     if (body?.subaccount) return null;
     const seq = body?.exchange_seq;
     if (typeof seq !== 'string' || !seq) return null;
-    const old = rows.find(t => t.order.id === report.tradeId && t.account?.account_id === body?.account_id
+    const old = rows.find(t => isDealOf(t, report)
+        && t.account?.account_id === body?.account_id
         && t.account?.broker_id === body?.broker_id && t.account?.account_type === (report.market === 'stock' ? 'S' : 'F'));
     if (!old) return null;
     if (old.order.action !== report.action) return null;

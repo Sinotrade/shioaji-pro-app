@@ -129,6 +129,9 @@ export interface TradeCacheHealth {
 // dock 的帳戶範圍篩選比對不會因 order.account 格式差異落空
 export type AccountedTrade = Trade & {
     account?: import('./portfolio').Account;
+    /** 只用在結果未確認的委託（order-status-label unbookedKind）。undefined：還沒有完成的
+     * 更新看過它；false：更新完仍未確認；true：使用者核對後釋放，不再算在場上 */
+    released?: boolean;
 };
 
 // statuses where the order is still working (cancellable / modifiable)

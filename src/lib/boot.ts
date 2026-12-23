@@ -68,8 +68,9 @@ import {
 } from './paper-report-subscription';
 import { timedAutostart } from './server-actions';
 import { autoRestartVerdict, clearAutoRestarts, isDevkitShell, noteAutoRestart, TOO_MANY_RESTARTS_NOTICE, versionMismatchNotice } from './boot-auto-restart';
-import { refreshTradingStateForModeChange, startTradingState } from './trading-state';
+import { refreshTradingStateForModeChange, reportedOrderRemaining, startTradingState } from './trading-state';
 import { watchProtectionEnv } from './protection-env';
+import { serverStartErrorCopy } from './server-start-error';
 import { SERVER_DISCONNECTED_TEXT, serverHealthIssue, serverHealthReady } from './server-health';
 import { FAST_START_SCHEDULE, pollDelay } from './poll-until';
 import { serverReadsReady, setServerIdentityVerified, setServerReadsReady } from './server-identity';
@@ -214,7 +215,7 @@ export function bootstrap() {
         if (ev.kind === 'deal') setTrayStatus('filled');
         else if (ev.failed) setTrayStatus('error');
         else if (ev.opType === 'New') setTrayStatus('order');
-        const d = describeOrderReport(ev);
+        const d = describeOrderReport(ev, reportedOrderRemaining(ev));
         logNotice({
             kind: d.kind === 'err' ? 'err' : 'info',
             title: d.title,
@@ -405,7 +406,7 @@ async function run() {
                         notify({
                             kind: 'err',
                             title: '伺服器自動啟動失敗',
-                            body: res.output.slice(0, 120),
+                            body: res.error?.kind === 'login_limited' ? serverStartErrorCopy(res.error).body : res.output.slice(0, 120),
                         });
                         // The identity-aware watchdog below can recover if
                         // a compatible server appears later. It must never

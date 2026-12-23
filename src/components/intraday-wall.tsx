@@ -1,5 +1,7 @@
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
+import { reloadAfterRecovery } from '../lib/chart-history-recovery';
+import { quotaMessage } from '../lib/quote-quota';
 // src/components/intraday-wall.tsx — 當日走勢牆: a grid of compact
 // intraday (分時) charts driven by a chosen watchlist, with a
 // configurable layout (cols×rows) and paging when the list doesn't fit.
@@ -21,13 +23,16 @@ import {
     type UTCTimestamp,
 } from 'lightweight-charts';
 import { ChevronLeft, ChevronRight, Settings2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuote } from '../hooks/use-stream';
-import { ensureContract } from '../lib/contracts-cache';
+import { ensureContract, useContract } from '../lib/contracts-cache';
 import { colorWithOpacity } from '../lib/indicator-defs';
-import { limitStateOf } from '../lib/limit-state';
+import { limitsSameDay, limitStateOf, windowQuoteReference, windowValues } from '../lib/limit-state';
+import { requestWindowSnapshot } from '../lib/window-snapshot';
+import { useSnapshotBaseline } from '../hooks/use-display-book';
 import {
     CLOSE_GRACE,
+    pastSessionReference,
     sessionMinutes,
     sessionWindowFor,
     tickBucket,
@@ -40,6 +45,7 @@ import {
 } from '../lib/shioaji';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
 import type { ContractInfo } from '../lib/types/contract';
+import { onListRenamed, withListRenamed, type ListRenamed } from '../lib/watchlist-sync';
 import type { KBars, Snapshot } from '../lib/types/market';
 import { fmtPrice } from '../lib/utils/format';
 import {
@@ -203,6 +209,8 @@ function MiniIntraday({
     const limitLinesRef = useRef<IPriceLine[]>([]);
     const sessionRef = useRef<SessionWindow | null>(null);
     const refPriceRef = useRef(0);
+    const refShownRef = useRef(false); // 平盤線畫著（知道參考價）
+    const { snapshot: snap } = useSnapshotBaseline(contract.code, undefined, contract);
     const limitsRef = useRef<{ up: number; down: number } | null>(null);
     // 生效的 Y 軸模式（'mem' 解析後的結果）— provider 讀這個
     const effScaleRef = useRef<ScaleMode>('auto');
@@ -234,9 +242,12 @@ function MiniIntraday({
     } | null>(null);
     const [reloadSeq, setReloadSeq] = useState(0);
     const [empty, setEmpty] = useState(false);
+    const [historyQuota, setHistoryQuota] = useState<string | null>(null); // 流量用完的說明（#650）
     const [loading, setLoading] = useState(true);
 
     const quote = useQuote(contract.code);
+    const quoteRef = useRef({});
+    quoteRef.current = { snapshot: snap, tick: quote?.tick, index: quote?.index };
     const themeSettings = useThemeSettings();
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
@@ -422,11 +433,29 @@ function MiniIntraday({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [themeKey, dispKey, isIndex]);
 
+    const paintRef = (ref: number, win: SessionWindow) => {
+        refPriceRef.current = ref;
+        refShownRef.current = true;
+        priceRef.current?.applyOptions({
+            baseValue: { type: 'price', price: ref },
+        });
+        const minutes = sessionMinutes(win);
+        fillerRef.current?.setData(
+            minutes.map((m, i) =>
+                i === 0 || i === minutes.length - 1
+                    ? { time: m as UTCTimestamp, value: ref }
+                    : { time: m as UTCTimestamp },
+            ),
+        );
+        refLineRef.current?.applyOptions({ price: ref });
+    };
+
     useEffect(() => {
         const loadKey = `${contract.code}|${reloadSeq}|${themeKey}|${dispKey}`;
         loadedRef.current = '';
         sessionRef.current = null;
         refPriceRef.current = 0;
+        refShownRef.current = false;
         limitsRef.current = null;
         hiRef.current = -Infinity;
         loRef.current = Infinity;
@@ -440,7 +469,9 @@ function MiniIntraday({
             disp.scale === 'mem' ? resolveScaleMode(contract) : disp.scale;
         setLoading(true);
         setEmpty(false);
+        setHistoryQuota(null);
         let cancelled = false;
+        let stopWaiting = () => {};
         // 價格/美國線/均價/量能資料清空（filler 時段軸另外處理）
         const clearSeries = () => {
             priceRef.current?.setData([]);
@@ -457,8 +488,6 @@ function MiniIntraday({
             // 圖上殘留的前一次資料（換時段自動重載時是上一段走勢）；
             // live 累計狀態已歸零，從現在開始重畫
             clearSeries();
-            const ref = Number(contract.reference);
-            if (!Number.isFinite(ref) || ref <= 0) return;
             const pend =
                 pendingWinRef.current?.code === contract.code
                     ? pendingWinRef.current.start
@@ -467,21 +496,18 @@ function MiniIntraday({
                 contract.security_type,
                 pend > 0 ? pend + 60 : nowWallClockUtc(),
             );
-            refPriceRef.current = ref;
-            priceRef.current.applyOptions({
-                baseValue: { type: 'price', price: ref },
-            });
-            const minutes = sessionMinutes(win);
-            fillerRef.current.setData(
-                minutes.map((m, i) =>
-                    i === 0 || i === minutes.length - 1
-                        ? { time: m as UTCTimestamp, value: ref }
-                        : { time: m as UTCTimestamp },
-                ),
-            );
-            refLineRef.current?.applyOptions({ price: ref });
-            const lu = Number(contract.limit_up);
-            const ld = Number(contract.limit_down);
+            const values = windowValues(contract, win, quoteRef.current);
+            const ref = Number(values.reference);
+            if (!ref && contract.security_type !== 'OPT') requestWindowSnapshot(contract, win.start);
+            // 選擇權夜盤沒有參考價：先開空框架，第一筆成交再畫平盤線（#659）
+            if (ref > 0) paintRef(ref, win);
+            else if (!(Number(contract.reference) > 0)) return;
+            else {
+                fillerRef.current.setData([]);
+                refLineRef.current?.applyOptions({ price: 0 });
+            }
+            const lu = values.up;
+            const ld = values.down;
             if (Number.isFinite(lu) && Number.isFinite(ld) && lu > ld && ld > 0) {
                 limitsRef.current = { up: lu, down: ld };
             }
@@ -522,8 +548,13 @@ function MiniIntraday({
                 for (const b of bars) {
                     if (b.time > win.end) b.time = win.end;
                 }
+                const values = windowValues(contract, win, quoteRef.current);
+                // 不知道那個時段的參考價：不拿前一天收盤代替（除權息日不同），只拿第一個價當基準、不畫平盤線
+                const known = Number(values.reference) ||
+                    (contract.security_type === 'OPT' && Number(contract.reference) > 0 ? pastSessionReference(contract.security_type, all, win) : null);
+                if (!known) requestWindowSnapshot(contract, win.start);
                 const ref =
-                    Number(contract.reference) ||
+                    known ||
                     bars[0]?.open ||
                     last?.close ||
                     0;
@@ -532,8 +563,8 @@ function MiniIntraday({
                     return;
                 }
                 refPriceRef.current = ref;
-                const lu = Number(contract.limit_up);
-                const ld = Number(contract.limit_down);
+                const lu = values.up;
+                const ld = values.down;
                 if (
                     Number.isFinite(lu) &&
                     Number.isFinite(ld) &&
@@ -611,7 +642,8 @@ function MiniIntraday({
                             : { time: m as UTCTimestamp },
                     ),
                 );
-                refLineRef.current?.applyOptions({ price: ref });
+                refLineRef.current?.applyOptions({ price: known || 0 });
+                refShownRef.current = !!known;
                 // 漲跌停模式畫停板線（無軸標籤，小格不佔空間）
                 const filler = fillerRef.current;
                 for (const line of limitLinesRef.current) {
@@ -657,20 +689,38 @@ function MiniIntraday({
                 loadedRef.current = loadKey;
                 chartApiRef.current?.timeScale().fitContent();
             })
-            .catch(() => {
+            .catch((error: unknown) => {
                 if (cancelled) return;
-                // 失敗 — 開空框架讓 live 直接畫，歷史由使用者手動更新
+                // 失敗 — 開空框架讓 live 直接畫，歷史由使用者手動更新；
+                // 連線還沒接上造成的，恢復後重抓一次（#398）
+                stopWaiting = reloadAfterRecovery(error,
+                    { contract, start: dateStrOffset(4), end: dateStrOffset(-1), revision: reloadSeq }, setReloadSeq);
                 scaffoldEmptyFrame();
                 setEmpty(true);
+                setHistoryQuota(quotaMessage(error));
             })
             .finally(() => {
                 if (!cancelled) setLoading(false);
             });
         return () => {
             cancelled = true;
+            stopWaiting();
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contract, reloadSeq, themeKey, dispKey]);
+
+    // 快照晚到：換成那個時段的參考價；合約的漲跌停若是別的時段的，一起拿掉（#707）
+    useEffect(() => {
+        const win = sessionRef.current;
+        const ref = win && windowQuoteReference(contract, win, { snapshot: snap });
+        if (!win || !ref) return;
+        if (!windowValues(contract, win, quoteRef.current).up) {
+            limitsRef.current = null;
+            for (const line of limitLinesRef.current.splice(0)) fillerRef.current?.removePriceLine(line);
+        }
+        paintRef(ref, win);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [snap]);
 
     const liveQuote = quote?.tick ?? quote?.index;
     useEffect(() => {
@@ -710,10 +760,12 @@ function MiniIntraday({
         if (label < lastLabelRef.current) return;
         const chg = Number(quote?.tick?.price_chg);
         if (quote?.tick && Number.isFinite(chg) && p - chg > 0) {
+            // 平盤線是用別的價代替或還沒畫（選擇權夜盤、不知道參考價）：換成交易所的參考價
+            if (!refShownRef.current || Math.abs(p - chg - refPriceRef.current) > 1e-9) paintRef(p - chg, win);
             refPriceRef.current = p - chg;
         } else if (quote?.index) {
             const r = Number(quote.index.reference);
-            if (Number.isFinite(r) && r > 0) refPriceRef.current = r;
+            if (Number.isFinite(r) && r > 0 && (!refShownRef.current || Math.abs(r - refPriceRef.current) > 1e-9)) paintRef(r, win);
         }
         hiRef.current = Math.max(hiRef.current, p);
         loRef.current = Math.min(loRef.current, p);
@@ -790,7 +842,7 @@ function MiniIntraday({
             )}
             {empty && !loading && (
                 <div className={styles.centerMsg} style={{ position: 'absolute', inset: 0 }}>
-                    <AsyncStatus phase='empty' text='無資料' className={panel.mono} />
+                    <AsyncStatus phase={historyQuota ? 'error' : 'empty'} text={historyQuota ?? '無資料'} className={panel.mono} />
                 </div>
             )}
         </div>
@@ -831,7 +883,7 @@ function CellHead({
             : null;
     const dir =
         chgPct === null || chgPct === 0 ? 'flat' : chgPct > 0 ? 'up' : 'down';
-    const locked = hasPx ? limitStateOf(contract, price) : null;
+    const locked = hasPx && limitsSameDay(contract, ref > 0 ? ref : undefined) ? limitStateOf(contract, price) : null;
     const isSim = !!quote?.tick?.simtrade;
     return (
         <div className={styles.cellHead}>
@@ -866,6 +918,11 @@ function CellHead({
             )}
         </div>
     );
+}
+
+/** 牆開過夜時商品資料早上會換新：每一格用快取裡目前的那份，漲跌停才是當天的（#707） */
+function WallCell({ contract, children }: { contract: ContractInfo; children: (contract: ContractInfo) => ReactNode }) {
+    return children(useContract(contract.code) ?? contract);
 }
 
 // ---- the wall panel ----
@@ -947,6 +1004,14 @@ export function IntradayWallPanel({
                   dispStore.perCode[editTarget.code],
               );
 
+    // 清單改名後 id 會變：跟到新的那一份。改名後才回來的舊讀取結果也照樣換過
+    const renames = useRef<ListRenamed[]>([]);
+    useEffect(() => onListRenamed((renamed) => {
+        renames.current.push(renamed);
+        setLists((shown) => withListRenamed(shown, renamed));
+        setListId((id) => (id === renamed.from ? renamed.to : id));
+    }), []);
+
     // load server watchlists（重試 — server 可能還在暖機）
     useEffect(() => {
         let cancelled = false;
@@ -954,8 +1019,10 @@ export function IntradayWallPanel({
             for (let attempt = 0; attempt < 5; attempt++) {
                 try {
                     const ls = await fetchWatchlists();
+                    // 伺服器出錯時也可能回空陣列：再讀，不當成沒有清單
+                    if (!ls.length && attempt < 4) throw new Error('empty');
                     if (cancelled) return;
-                    setLists(ls);
+                    setLists(renames.current.reduce(withListRenamed, ls));
                     setPhase('ready');
                     return;
                 } catch {
@@ -1436,8 +1503,7 @@ export function IntradayWallPanel({
                     }}
                 >
                     {cells.map((contract) => (
-                        <div
-                            key={contract.code}
+                        <WallCell key={contract.code} contract={contract}>{(contract) => <div
                             className={styles.cell}
                             title={`${contract.code} ${contract.name} — 點擊連動`}
                             onClick={() => onPick?.(contract.code)}
@@ -1458,7 +1524,7 @@ export function IntradayWallPanel({
                                 contract={contract}
                                 disp={resolveCellDisp(dispStore, contract)}
                             />
-                        </div>
+                        </div>}</WallCell>
                     ))}
                 </div>
             )}

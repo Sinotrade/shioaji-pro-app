@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../test/server-mode-confirmed';
 
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
 const m = vi.hoisted(() => ({ cancel: vi.fn(), reduce: vi.fn(), place: vi.fn(), refresh: vi.fn(), rows: [] as unknown[], locked: false, sameEnv: true }));
@@ -18,7 +19,8 @@ vi.mock('./us-trading-state', async () => {
     return { usRemaining: real.usRemaining, observeUsTrade: vi.fn(), refreshUsAccount: m.refresh, getUsTradingState: () => ({ trades: m.rows }) };
 });
 
-import { cancelUsTrade, mergeMonotonic, placeReplacement, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError } from './us-order-actions';
+import { cancelUsTrade, mergeMonotonic, placeReplacement, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError, usReductionConfirmed } from './us-order-actions';
+import { settleQtyChange } from '../qty-change-guard';
 import type { AccountedUsTrade } from '../types/us';
 import type { ServerModeGuard } from '../server-info-store';
 
@@ -52,6 +54,12 @@ describe('cancelUsTrade', () => {
         m.cancel.mockRejectedValue(new Error('400 此委託不存在 -2054'));
         await expect(cancelUsTrade(row())).rejects.toBeInstanceOf(UsCancelTooEarlyError);
         await expect(cancelUsTrade(row())).rejects.toThrow('剛送出的委託稍後再刪');
+    });
+
+    it('a cancel with an unknown result says so', async () => {
+        m.rows = [row()];
+        m.cancel.mockRejectedValue(Object.assign(new Error('委託結果不確定'), { mutationOutcomeUnknown: true }));
+        await expect(cancelUsTrade(row())).rejects.toMatchObject({ mutationOutcomeUnknown: true });
     });
 
     it('confirms by read-back and reports shares actually cancelled (fills meanwhile excluded)', async () => {
@@ -144,6 +152,19 @@ describe('cancelUsTrade', () => {
     });
 });
 
+describe('usReductionConfirmed', () => {
+    it.each([
+        ['the cancelled shares grew by the reduction', { cancel_quantity: '4' }, true],
+        ['the order ended', { status: 'Filled', deal_quantity: '10' }, true],
+        ['nothing changed', {}, false],
+        ['only part of it shows', { cancel_quantity: '3' }, false],
+    ] as const)('%s: %s', async (_name, after, confirmed) => {
+        m.rows = [row(after as never)];
+        expect(await usReductionConfirmed(row(), 4, 0)).toBe(confirmed);
+        expect(m.refresh).toHaveBeenCalledTimes(confirmed ? 1 : 3);
+    });
+});
+
 describe('reduceUsTrade', () => {
     it('sends the amount to reduce and bounds it by the remainder', async () => {
         m.reduce.mockResolvedValue({ order: { id: 't1' } });
@@ -155,6 +176,21 @@ describe('reduceUsTrade', () => {
     it('maps the HTTP 400 -2054 rejection to the retry-later message', async () => {
         m.reduce.mockRejectedValue(Object.assign(new Error('400 此委託不存在 (-2054)'), { status: 400 }));
         await expect(reduceUsTrade(row(), 1)).rejects.toBeInstanceOf(UsCancelTooEarlyError);
+    });
+
+    it('an unknown result stays unknown for the caller and the account is read again', async () => {
+        m.reduce.mockRejectedValue(Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }));
+        await expect(reduceUsTrade(row(), 4)).rejects.toMatchObject({ mutationOutcomeUnknown: true });
+        expect(m.refresh).toHaveBeenCalledWith(H);
+        // the row is still the old one: a second press must not reduce twice
+        await expect(reduceUsTrade(row(), 4)).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(m.reduce).toHaveBeenCalledTimes(1);
+        settleQtyChange({ kind: 'order', id: 't1', opType: 'UpdateQty' });
+    });
+
+    it('a change that was not sent stays "not sent"', async () => {
+        m.reduce.mockRejectedValue(Object.assign(new Error('上一次改量的結果還沒確認'), { mutationNotStarted: true }));
+        await expect(reduceUsTrade(row(), 4)).rejects.toMatchObject({ mutationNotStarted: true });
     });
 
     it('refuses to reduce an order with nothing left', async () => {
@@ -198,6 +234,12 @@ describe('price change = cancel then re-place', () => {
         let same = true;
         m.place.mockImplementation(async (_c, _o, _a, opts: { beforeDispatch: () => void }) => { same = false; opts.beforeDispatch(); return {}; });
         await expect(placeReplacement(row(), order, env(() => same))).rejects.toThrow('刪單時不同');
+    });
+
+    it('step 2 with an unknown result says so, so the window does not offer a resend', async () => {
+        m.place.mockRejectedValue(Object.assign(new Error('處理中, 請再確認委託狀態'), { mutationOutcomeUnknown: true, orderId: 'late' }));
+        await expect(placeReplacement(row(), order, env(() => true))).rejects.toMatchObject({ mutationOutcomeUnknown: true, orderId: 'late' });
+        expect(m.place).toHaveBeenCalledOnce();
     });
 
     it('step 2 passes the contract type, so placeUsOrder can refuse an index', async () => {

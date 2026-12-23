@@ -1,7 +1,8 @@
 // 梯子底部合計列：對齊欄位、整股（張）含回補狀態、零股（股）、期貨（口，無回補）、遮金額、設定開關、窄面板退讓的結構
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));
 vi.mock('../lib/flash-conditional', () => ({ flashStopProtections: async () => ({ stopped: 0, blocked: [], failed: [], restore: [] }) }));
 import type { Account } from '../lib/types/portfolio';
@@ -26,6 +27,12 @@ import { FlashOrder } from './flash-order';
 import { FitVol } from './fit-vol';
 import { noteStockOrderConditions, resetStockOrderConditionsForTest } from '../lib/stock-order-conditions';
 import * as styles from './flash-order.css';
+
+// "Today" is the Taipei day: noon, so that no run crosses midnight.
+const atNoon = () => vi.setSystemTime(new Date('2026-12-22T04:00:00Z'));
+atNoon();
+beforeEach(atNoon);
+afterAll(() => { vi.useRealTimers(); });
 
 const stock = { code: '2317', security_type: 'STK', exchange: 'TSE', reference: 100, limit_up: 110, limit_down: 90, day_trade: 'Yes' } as unknown as ContractInfo;
 const futures = { code: 'TXFL6', security_type: 'FUT', exchange: 'TAIFEX', reference: 100, limit_up: 110, limit_down: 90, multiplier: 200 } as unknown as ContractInfo;

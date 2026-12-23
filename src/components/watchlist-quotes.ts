@@ -2,14 +2,14 @@ import type { WatchItem } from '../hooks/use-watchlist';
 import { pickUsReference, usSessionViewFor } from '../hooks/use-us-snapshot';
 import { contractLinkKey } from '../lib/contract-key';
 import { marketTime } from '../lib/display-book';
-import { limitStateOf } from '../lib/limit-state';
+import { limitStateOf, sessionReference } from '../lib/limit-state';
 import { getQuote, type QuoteState } from '../lib/stream';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot, SseBidAsk, SseIndexQuote, SseTick } from '../lib/types/market';
 import { fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { usSnapshotToTw } from '../lib/us/us-adapter';
 import type { UsSnapshot } from '../lib/us/us-history';
-import { usTickTradeDate, type UsClock, type UsExtLine } from '../lib/us/us-session-view';
+import { usLineReference, usTickTradeDate, type UsClock, type UsExtLine } from '../lib/us/us-session-view';
 import { fmtVolumeRatio, ratioSnapshotStale, volumeRatioOf } from '../lib/volume-ratio';
 import { fmtClock, fmtInt, fmtNum, fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
@@ -26,12 +26,12 @@ function rowSnapshot(item: WatchItem): Snapshot | undefined {
 }
 
 // 參考價跟著報價推（同報價板）：權證的合約參考價是 0；App 跨夜開著時合約已換新交易日、報價還是前一天的
-function twRef(contract: ContractInfo, tick?: SseTick, index?: SseIndexQuote, snap?: Snapshot): number {
+function twRef(contract: ContractInfo, tick?: SseTick, index?: SseIndexQuote, snap?: Snapshot): number | undefined {
     if (index) return Number(index.reference);
     const derived = tick
         ? tick.price_chg ? Number(tick.close) - Number(tick.price_chg) : NaN
         : snap ? snap.close - snap.change_price : NaN;
-    return Number.isFinite(derived) && derived > 0 ? derived : contract.reference;
+    return Number.isFinite(derived) && derived > 0 ? derived : sessionReference(contract) ?? undefined;
 }
 
 function numeric(value: unknown) {
@@ -140,7 +140,7 @@ export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock
         post: session?.ext?.session === 'AfterHours' ? session.ext.price : undefined,
         extChg: session?.ext?.chg,
     };
-    return { values, us, ref: prev ?? 0, atLimit, priceDigits, prev: main?.prevClose, ext: session?.ext };
+    return { values, us, ref: prev ?? 0, lineRef: us ? usLineReference(main) : ref, atLimit, priceDigits, prev: main?.prevClose, ext: session?.ext };
 }
 
 export function extValues(ext: UsExtLine) {

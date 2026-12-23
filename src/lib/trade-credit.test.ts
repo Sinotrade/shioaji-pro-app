@@ -2,6 +2,7 @@
 // orderCond／daytradeShort 到送單、確認視窗寫出信用條件，並在送出前照下單
 // 面板現行規則再檢查一次（融券不能買、當沖先賣只限現股＋可當沖、零股只能現股）。
 import { beforeEach, expect, it, vi } from 'vitest';
+import '../test/server-mode-confirmed';
 import type { Account } from './types/portfolio';
 import type { ContractBase } from './types/contract';
 const m = vi.hoisted(() => ({ confirm: vi.fn(), stock: vi.fn(), future: vi.fn(), accounts: [] as Account[], confirmOn: true, onRisk: undefined as undefined | (() => void) }));
@@ -116,6 +117,7 @@ it('runs afterConfirm after the confirmation and before dispatch; a throw refuse
 it('without a confirmation, a mode learned during the order is not adopted (unknown → production refuses)', async () => {
     m.confirmOn = false;
     const store = await import('./server-info-store');
+    store.observeServerInfo(store.beginServerInfoRequest(), { simulation: true } as never);
     store.forgetServerInfo('fixture');
     // the mode becomes known as production right where a confirmation would have been
     m.onRisk = () => { store.observeServerInfo(store.beginServerInfoRequest(), { simulation: false } as never); };

@@ -47,8 +47,10 @@ import {
 } from '../lib/index-volume';
 import { recalledIndexClose } from '../lib/index-close-quote';
 import { hasPriceLimits, limitsSameDay, limitStateOf, quoteReference } from '../lib/limit-state';
+import { useSessionValues } from '../hooks/use-session-values';
 import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { focusSector } from '../lib/sector-sync';
+import { confirmEmpty, noTimes, quotaMessage } from '../lib/quote-quota';
 import { fetchKbars, fetchSnapshots } from '../lib/shioaji';
 import { SECTOR_LABELS } from '../lib/stock-index';
 import {
@@ -221,11 +223,12 @@ export function QuoteBoard({
     // 參考價跟著報價自己推（現價減漲跌）：盤前開 App 或 App 跨夜開著時，合約已換成新交易日的參考價與漲跌停，
     // 快照或即時成交卻還是前一天的，拿新的參考價算漲跌幅、畫區間軌會對不上（沒成交的 0／0 快照照用合約參考價）
     const quoteRef = quoteReference(tick, snapshot);
+    const sessionValues = useSessionValues(contract);
     // 美股：參考價取這個交易日的快照 reference／適用的合約檔參考價
     const usRef = isUs ? pickUsReference(tick, usSnap, contract).price : null;
-    const ref = isUs ? (usRef ? Number(usRef) : undefined) : index ? Number(index.reference) : quoteRef ?? contract.reference;
+    const ref = isUs ? (usRef ? Number(usRef) : undefined) : index ? Number(index.reference) : quoteRef ?? sessionValues.reference ?? undefined;
     // 漲跌停跟著合約走：報價推出的參考價和合約差超過半個跳動時，兩者不是同一個交易日，不判停板、不畫區間軌
-    const sameDay = isUs || limitsSameDay(contract, quoteRef);
+    const sameDay = isUs || sessionValues.known && limitsSameDay(contract, quoteRef);
     const chg = isUs
         // 沒有成交價（剛上市還沒成交）就沒有漲跌
         ? usView?.main?.chg
@@ -269,7 +272,7 @@ export function QuoteBoard({
     // 全盤的開高低（使用者指定）：K 線是全盤時，有夜盤的期貨、選擇權開盤價用交易日第一筆（前一個交易日 15:00 夜盤開盤），
     // 最高、最低也含夜盤；K 線切到僅日盤時照日盤。只有日盤時段（含 08:30 試撮、收盤後）的報價要補夜盤，
     // 夜盤時段的即時成交本來就從 15:00 算起。
-    // shortcut: 日盤到 16:15 的匯率、黃金、原油期權（K 線也沒有僅日盤可選）照日盤，要補再依商品時段框夜盤
+    // shortcut: 日盤到 16:15 的匯率、黃金等期權（K 線也沒有僅日盤可選）照日盤，要補再依商品時段框夜盤
     const quoteAt = tick ? (tick.date && tick.time ? `${tick.date} ${tick.time}` : undefined) : snapshot?.datetime;
     const quoteT = quoteAt ? wallClockToUtc(quoteAt) : undefined;
     const sessionWin =
@@ -301,7 +304,7 @@ export function QuoteBoard({
                 PREVIOUS_AMOUNT_RETRY_MS,
                 undefined,
                 isTransientError,
-            ).then((k) => {
+            ).then((k) => confirmEmpty(Promise.resolve(k), noTimes)).then((k) => {
                 const ohl = nightSessionOhl(k, nightWin!);
                 // 只看夜盤時段內的 K 判斷凌晨尾段有沒有缺（findKbarGap 有密度門檻，冷門合約不會誤判）
                 // 不含 05:00 後的收盤定盤寬限：那幾根會被 findKbarGap 歸到當天日盤自成一組，收盤後被誤判成缺尾段
@@ -333,7 +336,7 @@ export function QuoteBoard({
               ? '開盤為前一交易日 15:00 夜盤開盤；夜盤資料尚未齊全，高低與量可能不完整'
               : '開盤為前一交易日 15:00 夜盤開盤，高低與量含夜盤'
           : nightQuery.error
-            ? '夜盤資料取得失敗，開高低與量為日盤'
+            ? `${quotaMessage(nightQuery.error) ?? '夜盤資料取得失敗'}，開高低與量為日盤`
             : nightQuery.updatedAt !== null ? '夜盤時段沒有成交，開高低與量為日盤' : undefined;
     // 量的提示：全盤補到夜盤（或補不到）時和「開」用同一句註記；僅日盤、沒有夜盤的商品不寫
     const volNote = sessionNote;
@@ -515,7 +518,9 @@ export function QuoteBoard({
         timeText ? `更新 ${timeText}` : undefined,
     ].filter(Boolean).join('\n') || undefined;
     // 停板組取自合約，和報價不是同一個交易日時註明（不判斷誰新誰舊：盤前是報價舊，期貨夜盤合約沒換時是合約舊）
-    const limitTitle = sameDay || !hasPriceLimits(contract) ? undefined : `漲跌停取自合約（參考 ${boardPrice(contract.reference)}），和現價不是同一個交易日`;
+    const limitTitle = sameDay || !hasPriceLimits(contract) ? undefined
+        : !sessionValues.known ? '漲跌停是日盤的，選擇權夜盤沒有提供'
+        : `漲跌停取自合約（參考 ${boardPrice(contract.reference)}），和現價不是同一個交易日`;
     // 讀屏：指數的快照說明在價格提示、讀回註記在家數組提示，標題屬性讀屏多半不念，一併放進補充文字
     const details = [
         ref ? `參考 ${boardPrice(ref)}` : undefined,

@@ -1,10 +1,12 @@
 // 美股逐筆操作（刪單／減量／兩步改價）
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
-const m = vi.hoisted(() => ({ cancel: vi.fn(), place: vi.fn(), reduce: vi.fn(), state: {} as Record<string, unknown>,
+const m = vi.hoisted(() => ({ cancel: vi.fn(), place: vi.fn(), reduce: vi.fn(), reduced: vi.fn(async (): Promise<boolean> => true), state: {} as Record<string, unknown>,
     accounts: [] as unknown[], accountListeners: new Set<() => void>() }));
 vi.mock('../lib/account-store', () => ({
     useAccounts: () => ({ accounts: [H] }),
@@ -15,7 +17,7 @@ vi.mock('../lib/account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../lib/privacy', () => ({ usePrivacyMode: () => false, usePrivacyMoney: () => false, maskAccountId: (id: string) => id, maskMoney: (t: string) => t }));
 vi.mock('../lib/us/us-order-actions', async () => {
     const real = await vi.importActual<typeof import('../lib/us/us-order-actions')>('../lib/us/us-order-actions');
-    return { ...real, cancelUsTrade: m.cancel, placeReplacement: m.place, reduceUsTrade: m.reduce };
+    return { ...real, cancelUsTrade: m.cancel, placeReplacement: m.place, reduceUsTrade: m.reduce, usReductionConfirmed: m.reduced };
 });
 vi.mock('../lib/us/us-trading-state', async () => {
     const real = await vi.importActual<typeof import('../lib/us/us-trading-state')>('../lib/us/us-trading-state');
@@ -68,13 +70,28 @@ it('shows the friendly -2054 message on cancel', async () => {
 
 it('reduces by whole shares through the US reduce action', async () => {
     m.reduce.mockResolvedValue({});
+    let reduced!: (ok: boolean) => void;
+    m.reduced.mockImplementationOnce(() => new Promise<boolean>(r => { reduced = r; }));
     await mount();
     await act(async () => { btn(/^減量$/)!.props.onClick(); });
     const input = view.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '減少股數')[0]!;
     await act(async () => { input.props.onChange({ target: { value: '3' } }); });
     await act(async () => { await btn(/確認減量/)!.props.onClick(); });
     expect(m.reduce).toHaveBeenCalledWith(trade, 3);
-    expect(all()).toContain('減量 3 股已送出');
+    expect(all()).toContain('減量 3 股已送出，等待確認');
+    await act(async () => reduced(false));
+    expect(all()).toContain('未確認減量 3 股，請看委託列');
+});
+
+it('an unknown reduction closes the box and says to check first', async () => {
+    m.reduce.mockRejectedValue(Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }));
+    await mount();
+    await act(async () => { btn(/^減量$/)!.props.onClick(); });
+    const input = () => view.root.findAll(n => n.type === 'input' && n.props['aria-label'] === '減少股數')[0];
+    await act(async () => { input()!.props.onChange({ target: { value: '3' } }); });
+    await act(async () => { await btn(/確認減量/)!.props.onClick(); });
+    expect(input()).toBeUndefined();
+    expect(all()).toContain('減量結果不確定，可能已減少 3 股');
 });
 
 it('changes price in two confirmed steps and shows both results', async () => {
@@ -189,4 +206,14 @@ it('keys US rows by account and order, never by the bare code', () => {
     expect(fmtUsPnl('12.3456')).toBe('+12.35');
     expect(fmtUsPnl('-3')).toBe('-3.00');
     expect(fmtUsPnl(null)).toBe('—');
+});
+
+it('the mode cannot be confirmed: the original order is not cancelled either', async () => {
+    vi.mocked(ensureServerMode).mockRejectedValueOnce(Object.assign(new Error('還無法確認伺服器是模擬還是正式環境'), { mutationNotStarted: true as const }));
+    await mount();
+    await openReprice('170.5');
+    await act(async () => { await btn(/確認刪除原委託/)!.props.onClick(); });
+    expect(m.cancel).not.toHaveBeenCalled();
+    expect(m.place).not.toHaveBeenCalled();
+    expect(all()).toContain('還無法確認伺服器是模擬還是正式環境');
 });

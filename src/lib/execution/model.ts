@@ -178,9 +178,8 @@ export interface OrderSlot {
     detail: string | null;
     acknowledged: boolean;
     cancel: CancelState | null;
-    /** Background engine: the broker said no fill can follow (a successful
-     * Cancel order report, or a final status in a refreshed listing) —
-     * never a cancel request's answer. A later fill is unexpected data. */
+    /** The remainder ended. While the slot is still working, its final
+     * fill count remains unconfirmed and trailing deals still apply. */
     closed?: boolean;
     /** Background engine: final in a complete listing with every fill. */
     listed?: boolean;
@@ -188,6 +187,8 @@ export interface OrderSlot {
      * protect (after the order was reported closed / of another session). */
     fillPx?: Record<string, number>;
     excluded?: number;
+    /** Background engine: the broker refused the order. Absent: not known. */
+    rejected?: boolean;
 }
 
 export type RestoreReason = 'restart' | 'disconnect' | 'env' | 'resume' | 'unknownNotSent';

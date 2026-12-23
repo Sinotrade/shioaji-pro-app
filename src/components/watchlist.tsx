@@ -6,6 +6,7 @@ import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, typ
 import { watchlistKey } from '../hooks/use-hotkeys';
 import type { WatchItem } from '../hooks/use-watchlist';
 import type { ServerWatchlist } from '../lib/shioaji';
+import { watchlistDoubt } from '../lib/watchlist-confirm';
 import { isTauri } from '../lib/runtime';
 import type { ContractInfo, SecurityType } from '../lib/types/contract';
 import { suggestionLinkKey, type ProductSuggestion } from '../lib/product-search';
@@ -14,6 +15,7 @@ import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
 import { ConfirmDialog, Dialog, Menu, TooltipProvider } from '../ui';
 import { ROOT_PX, vars } from '../theme.css';
 import { PanelChrome } from './panel-chrome';
+import { failedLookups } from '../lib/watchlist-expired';
 import { HOLDINGS_ID, type WatchlistHoldings } from '../lib/watchlist-holdings';
 import { HoldingsAccounts, HoldingsStatus, holdingsChoice, serverListLabel } from './watchlist-holdings';
 import { Tool, ViewMenu } from './watchlist-view';
@@ -34,6 +36,7 @@ const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
 const suggestionKey = (s: ProductSuggestion) => s.region === 'US' ? suggestionLinkKey(s) : s.code;
 
 export function Watchlist({
+    defaults,
     items,
     holdings,
     selectedCode, selectedType,
@@ -62,6 +65,8 @@ export function Watchlist({
     onTransfer?: (contracts: ContractInfo[], target: string, move: boolean) => Promise<void>;
     onToTop?: (contracts: ContractInfo[]) => void;
     onRemoveMany?: (contracts: ContractInfo[]) => void;
+    /** 版面給這個面板的預設呈現（Block.watchDefaults，未驗證） */
+    defaults?: unknown;
     items: WatchItem[];
     holdings?: WatchlistHoldings;
     /** 目前選取商品的連動 key（contractLinkKey：台股裸代碼、美股 `US:CODE`） */
@@ -106,7 +111,7 @@ export function Watchlist({
     const { suggestions, staleSuggestions, searching, searchError, activeIdentity, setActiveIdentity } = search;
     // Rows of the previous query stay drawn while the next one runs: same height, nothing to pick.
     const stale = staleSuggestions.length > 0;
-    const [addError, setAddError] = useState(false);
+    const [addError, setAddError] = useState<string | false>(false);
     const [addRow, setAddRow] = useState<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const listId = useId();
@@ -240,8 +245,10 @@ export function Watchlist({
             else if (item) await onAdd(item.code, item.security_type, item.contract);
             else await onAdd(code);
             if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) setInput('');
-        } catch {
-            if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) setAddError(true);
+        } catch (error) {
+            if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) {
+                setAddError(watchlistDoubt(error) === 'unconfirmed' ? '加入自選結果未確認，正在重新讀取清單，請核對後再加' : '加入自選失敗，可重新搜尋');
+            }
         } finally {
             submitBusy.current = false;
             setBusy(false);
@@ -287,7 +294,7 @@ export function Watchlist({
     const [dragging, setDragging] = useState<string | null>(null);
     const [drop, setDrop] = useState<string | null>(null);
     const source = useRef<string | null>(null);
-    const stored = useWatchPrefs(activeListId);
+    const stored = useWatchPrefs(activeListId, defaults);
     const prefs = useMemo(() => readOnly ? { ...stored, sort: 'custom' as const } : stored, [readOnly, stored]);
     const table = prefs.mode === 'table';
     const cards = prefs.mode === 'chart' || prefs.mode === 'grid';
@@ -528,7 +535,7 @@ export function Watchlist({
         </Fragment>;
     });
     return <TooltipProvider>
-        <div ref={frameRef} className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
+        <div ref={frameRef} data-panel-focus className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
             escape(e);
             if (readOnly || watchlistKey(e) !== '/' || locked || edit || creating || renaming || !e.currentTarget.contains(e.target as Node)) return;
             e.preventDefault();
@@ -706,7 +713,7 @@ export function Watchlist({
                         }} />
                         {isTauri && <div role='status' className={styles.loadingHint}>原生版官方名稱更新未啟用，使用券商與內建名稱</div>}
                         {(searchError || searching || addError) && <AsyncStatus phase={searchError || addError ? 'error' : 'loading'}
-                            text={addError ? '加入自選失敗，可重新搜尋' : searchError ? '搜尋失敗，可重試' : '搜尋中…'}
+                            text={addError || (searchError ? '搜尋失敗，可重試' : '搜尋中…')}
                             // Under kept rows a visible line would push the popup up a row per keystroke.
                             className={stale && !addError ? styles.srOnly : styles.loadingHint}
                             action={searchError || addError ? <button type='button' onMouseDown={(event) => event.preventDefault()} onClick={() => {
@@ -794,6 +801,12 @@ export function Watchlist({
                         {!readOnly && !fetching && loadError && (
                             <AsyncStatus phase='error' text='自選清單讀取或同步失敗。'
                                 action={<button className={controls.button()} type="button" disabled={loading} onClick={onRetryLoad}>重試</button>}
+                                className={styles.loadingHint} />
+                        )}
+                        {/* 只影響這幾檔：清單照樣能編輯。重新讀取時保留畫面上的列 */}
+                        {!readOnly && !fetching && !loadError && items.some(i => failedLookups.has(i.contract)) && (
+                            <AsyncStatus phase='error' text='部分商品資料讀取失敗。'
+                                action={<button className={controls.button()} type="button" disabled={loading} onClick={() => void (onReload ?? onRetryLoad)()}>重試</button>}
                                 className={styles.loadingHint} />
                         )}
                         {!readOnly && !fetching && !loadError && items.length === 0 && (activeListId ? (

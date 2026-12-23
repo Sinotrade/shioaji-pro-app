@@ -11,9 +11,12 @@ import { useUsMarketClock } from '../hooks/use-us-market-clock';
 import { usSessionViewFor } from '../hooks/use-us-snapshot';
 import type { WatchItem } from '../hooks/use-watchlist';
 import { useWatchlist } from '../hooks/use-watchlist';
-import { isExpiredMember } from '../lib/watchlist-expired';
+import { failedLookups, isExpiredMember } from '../lib/watchlist-expired';
+import { useWatchPrefs } from '../lib/watchlist-prefs';
 import { contractLinkKey } from '../lib/contract-key';
+import { quoteReference, sessionReference } from '../lib/limit-state';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
+import { confirmEmpty, noRows, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { isTauri } from '../lib/runtime';
 import {
     fetchScanner
@@ -24,6 +27,7 @@ import { positionKey } from '../lib/position-key';
 import { queryDisplayState } from '../lib/query-display-state';
 import type { ScannerItem } from '../lib/types/market';
 import { fmtUsPrice } from '../lib/us/decimal';
+import { usLineReference } from '../lib/us/us-session-view';
 import {
     fmtInt,
     fmtPct,
@@ -32,8 +36,10 @@ import {
     fmtStockLots,
 } from '../lib/utils/format';
 import { AsyncStatus } from './async-status';
+import { useLastingQuery } from '../hooks/use-lasting-query';
 import * as panel from './panel.css';
 import { Sparkline } from './sparkline';
+import { SymbolLogo } from './symbol-logo';
 import * as styles from './tray-panel.css';
 
 type SectionKey = 'positions' | 'watchlist' | 'movers';
@@ -75,7 +81,8 @@ async function pickCode(code: string) {
     }
 }
 
-function WatchMini({ item, spark }: { item: WatchItem; spark: boolean }) {
+function WatchMini({ item, spark, logo }: { item: WatchItem; spark: boolean; logo: boolean }) {
+    const c = item.contract;
     // link key: bare code for TW, `US:CODE` for US (quotes and the main window both use it)
     const linkKey = contractLinkKey(item.contract);
     const us = item.contract.region === 'US';
@@ -96,7 +103,8 @@ function WatchMini({ item, spark }: { item: WatchItem; spark: boolean }) {
           : index
             ? Number(index.close)
             : item.snapshot?.close || undefined;
-    const ref = index ? Number(index.reference) : item.contract.reference;
+    // 跟著報價推（同報價板）：夜盤的參考價和商品資料的可能不是同一個時段
+    const ref = index ? Number(index.reference) : quoteReference(tick, item.snapshot) ?? sessionReference(item.contract) ?? undefined;
     const pct = us
         ? usMain?.pct
         : close !== undefined && ref
@@ -105,21 +113,23 @@ function WatchMini({ item, spark }: { item: WatchItem; spark: boolean }) {
     const dir = !pct ? 'flat' : pct > 0 ? 'up' : 'down';
     return (
         <button
-            className={spark ? styles.rowSpark : styles.row}
+            className={logo ? (spark ? styles.rowLogoSpark : styles.rowLogo) : spark ? styles.rowSpark : styles.row}
             // 已到期或下市的替代列不能連動成主視窗的目前商品
             disabled={expired}
             onClick={() => void pickCode(linkKey)}
         >
+            {logo && <SymbolLogo code={c.code} name={expired ? c.code : c.name} region={c.region} exchange={c.exchange}
+                type={c.security_type} root={c.root} size="small" />}
             <span className={styles.code}>{item.contract.code}</span>
             <span className={styles.name}>{item.contract.name}</span>
-            {/* US has no kbars here: keep the grid cell so the price stays in its column */}
-            {spark && (us || expired) && <span />}
-            {spark && !us && !expired && (
+            {/* no line for an expired row: keep the grid cell so the price stays in its column */}
+            {spark && expired && <span />}
+            {spark && !expired && (
                 <Sparkline
                     contract={item.contract}
                     // 試撮價不進走勢圖（可能是漲跌停價，會撐爆刻度），列上照常顯示
                     last={tick?.simtrade ? undefined : close}
-                    reference={ref || undefined}
+                    reference={us ? usLineReference(usMain) : ref || undefined}
                     height={18}
                     stretch
                 />
@@ -141,14 +151,16 @@ export function TrayPanel() {
     );
     const [gearOpen, setGearOpen] = useState(false);
     const privMoney = usePrivacyMoney();
-    const { items, loading: watchlistLoading, loadError: watchlistError, retryLoad } = useWatchlist();
+    const { items, activeListId, loading: watchlistLoading, loadError: watchlistError, retryLoad } = useWatchlist();
+    // same switch as the watchlist panel showing this list
+    const { logo } = useWatchPrefs(activeListId);
     // Only the main window creates the default list, and nothing polls: while
-    // the tray has no rows, read again each time it is shown.
-    const watchlistIdle = items.length === 0 && !watchlistLoading;
+    // the tray has no rows, or rows whose lookup failed, read again each time it is shown.
+    const watchlistIdle = !watchlistLoading && (items.length === 0 || items.some((item) => failedLookups.has(item.contract)));
     useEffect(() => {
         if (!watchlistIdle) return;
         const onShow = () => {
-            if (document.visibilityState === 'visible') retryLoad();
+            if (document.visibilityState === 'visible') retryLoad({ auto: true });
         };
         window.addEventListener('focus', onShow);
         document.addEventListener('visibilitychange', onShow);
@@ -159,17 +171,18 @@ export function TrayPanel() {
     }, [watchlistIdle, retryLoad]);
 
     const portfolio = useTradingState();
-    const positionsQuery = portfolio.queries.positions;
+    const positionsQuery = useLastingQuery(portfolio.queries.positions);
     const moversPoll = useQuery<ScannerItem[]>(
         useCallback(
             () =>
                 sections.has('movers')
-                    ? fetchScanner('ChangePercentRank', 6, true)
+                    ? confirmEmpty(fetchScanner('ChangePercentRank', 6, true), noRows)
                     : Promise.resolve([]),
             [sections],
         ),
         'tray-movers', sections.has('movers'),
     );
+    useReloadAfterQuotaReset(moversPoll.error, () => void moversPoll.refresh());
 
     const positions = portfolio.positions;
     const positionsState = queryDisplayState(positionsQuery);
@@ -327,6 +340,7 @@ export function TrayPanel() {
                                 key={contractLinkKey(item.contract)}
                                 item={item}
                                 spark={spark}
+                                logo={logo}
                             />
                         ))}
                         {items.length === 0 && (
@@ -387,7 +401,7 @@ export function TrayPanel() {
                             <span className={styles.empty}>
                                 <AsyncStatus
                                     phase={moversPoll.error ? 'error' : moversPoll.updatedAt === null ? 'loading' : 'empty'}
-                                    text={moversPoll.error ? '排行尚未取得' : moversPoll.updatedAt === null ? '載入排行…' : '目前沒有排行資料'}
+                                    text={moversPoll.error ? quotaMessage(moversPoll.error) ?? '排行尚未取得' : moversPoll.updatedAt === null ? '載入排行…' : '目前沒有排行資料'}
                                 />
                             </span>
                         )}

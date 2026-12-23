@@ -1,8 +1,9 @@
 // #402 梯子每個價位的我的委託格接在真的 FlashOrder 上：分段膠囊（預設）、面板寬度不到 330px
 // 整個面板改精簡並在齒輪選單註明、精簡設定存檔、遮金額、同價多筆、刪單送出中、零股萬的寫法
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));
 vi.mock('../lib/flash-conditional', () => ({ flashStopProtections: async () => ({ stopped: 0, blocked: [], failed: [], restore: [] }) }));
 import type { Account } from '../lib/types/portfolio';
@@ -27,6 +28,12 @@ vi.mock('../lib/privacy', async (orig) => ({ ...(await orig<typeof import('../li
 import { FlashOrder } from './flash-order';
 import * as styles from './flash-order.css';
 import { CANCEL_PENDING_MAX_MS } from '../lib/flash-cells';
+
+// "Today" is the Taipei day: noon, so that no run crosses midnight.
+const atNoon = () => vi.setSystemTime(new Date('2026-12-22T04:00:00Z'));
+atNoon();
+beforeEach(atNoon);
+afterAll(() => { vi.useRealTimers(); });
 
 const stock = { code: '2317', security_type: 'STK', exchange: 'TSE', reference: 100, limit_up: 110, limit_down: 90, day_trade: 'Yes' } as unknown as ContractInfo;
 const S = accounts[0]!;

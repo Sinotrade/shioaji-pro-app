@@ -124,3 +124,10 @@ it('rechecks previously buffered accounts and stops queued reads', async () => {
     await expect(query.read('S', account, next)).rejects.toThrow('已丟棄回應');
     expect(next).not.toHaveBeenCalled();
 });
+
+it('waitWarrants false: a trades query is sent at once, without the warrant table', async () => {
+    m.warrantPreload = new Promise(() => undefined);
+    await expect(api.fetchTrades('S', m.accounts[0], { refresh: true, waitWarrants: false })).resolves.toEqual([]);
+    expect(m.fetch).toHaveBeenCalledOnce();
+    expect(JSON.parse(m.fetch.mock.calls[0]![1].body)).not.toHaveProperty('waitWarrants');
+});

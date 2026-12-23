@@ -2,6 +2,7 @@ import { anchoredBarTime } from './chart-bucket-anchor';
 import { scopedFlashRows } from './flash-account';
 import { CLOSE_GRACE, isDaySessionTick, sessionWindowFor, supportsSessionSplit, type SessionContractLike, type SessionKind } from './intraday-session';
 import { stockQtyUnit } from './odd-lot';
+import { orderRowId } from './shared-order';
 import type { ContractBase } from './types/contract';
 import type { Candle } from './types/market';
 import type { AccountedTrade, Deal } from './types/order';
@@ -88,7 +89,7 @@ function sameMarket(a: ContractBase, b: ContractBase) {
 // the closing-auction print at 13:30:00.x would be labelled 13:31, a bar that never exists.
 // Same rule as intraday-session (isDaySessionLabel): prints within CLOSE_GRACE after the close
 // belong to the session's last bar. Anything later (after-hours lots) stays unmatched.
-// Futures/options whose day session runs to 16:15 (FX, gold, oil) close at 16:15 and 05:00 instead.
+// Futures/options whose day session runs to 16:15 (FX, gold, TOPIX) close at 16:15 and 05:00 instead.
 function closeLabel(contract: ContractBase, label: number) {
     const secType = contract.security_type;
     if (!secType) return label;
@@ -296,7 +297,7 @@ export function projectChartFills(input: ChartFillsInput, cache: ProjectionCache
         const action = trade.order.action;
         if (!nonempty(trade.order.id) || (action !== 'Buy' && action !== 'Sell')) continue;
         const ownerKey = `${owner.account_type}:${owner.broker_id}:${owner.account_id}`;
-        const key = `${ownerKey}|${code}|${trade.order.id}`;
+        const key = `${ownerKey}|${code}|${orderRowId(trade)}`;
         const deals = Array.isArray(trade.status.deals) ? trade.status.deals : [];
         const unit = contract.security_type === 'FUT' || contract.security_type === 'OPT' ? '口' : stockQtyUnit(trade.order.order_lot);
         const duplicate = tradesNow.has(key);

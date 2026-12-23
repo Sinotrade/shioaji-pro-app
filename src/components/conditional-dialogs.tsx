@@ -7,10 +7,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounts } from '../lib/account-store';
 import type { AccountRef } from '../lib/bracket-core';
 import { accountTag, type CondRow } from '../lib/conditional/rows';
-import { closeHowText, loadFlattenPreview, planFlatten, quantityText, workingInScope, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
+import { closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
 import { flattenSummary, remainingText, runFlatten } from '../lib/conditional/runtime';
+import { isCloseUnknown, useFlattenLeftovers } from '../lib/conditional/flatten-leftovers';
 import { remainingScopes } from '../lib/conditional/flatten-text';
 import { currentProtectionEnv } from '../lib/protection-env';
+import { captureServerMode } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
+import { isSharedOrder, SHARED_ORDER_REASON, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
 import { setConditionalSettings, useConditionalSettings } from '../lib/conditional/settings';
 import { useBracketPolicy } from '../lib/conditional/bracket-policy';
 import { BRACKET_POLICY_TEXT, DEFAULT_BRACKET_POLICY } from '../lib/execution/bracket-contract';
@@ -26,6 +30,7 @@ import { AlertSystemNotifySetting } from './alert-system-notify-setting';
 import { BackgroundExecutionSetting } from './background-execution-setting';
 import { Seg } from './conditional-form';
 import { Dialog } from './conditional-ui';
+import { StableLabel, usePressGuard } from './confirm-press';
 import * as styles from './conditional-panel.css';
 
 function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
@@ -132,10 +137,10 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         ? { account_type: selected.account_type, broker_id: selected.broker_id, account_id: selected.account_id } : null;
     const [kind, setKind] = useState<ScopeKind>(contract ? 'code' : 'account');
     const [armed, setArmed] = useState(false);
-    const armedAt = useRef(0);
     const [busy, setBusy] = useState(false);
     const [result, setResult] = useState<FlattenResult | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const settled = usePressGuard([armed, busy, result !== null].join('|'));
     const runEnv = useRef<string | null>(null);
     const scope = scopeOf(kind, contract, account);
     useEffect(() => { setArmed(false); }, [kind]);
@@ -161,48 +166,68 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     }, [armed]);
     const preview = useMemo(() => {
         if (!scope) return null;
+        const unable = demo ? [] : noTradeAccounts(scope);
         const conditional = rows.filter(r => ['trigger', 'oco', 'bracket', 'bgBracket'].includes(r.source.type))
-            .filter(r => [r.code, r.orderCode].some(c => inScope(scope, r.account, c)));
+            .filter(r => [r.code, r.orderCode].some(c => inScope(scope, r.account, c))
+                // the conditional orders of an account that cannot trade stay (同 executeFlatten)
+                && !unable.some(a => a.account_type === r.account?.account_type && a.broker_id === r.account.broker_id && a.account_id === r.account.account_id));
         const byKind = new Map<string, number>();
         for (const r of conditional) byKind.set(r.kind, (byKind.get(r.kind) ?? 0) + 1);
-        const working = workingInScope(source.trades, scope);
+        const listed = workingInScope(source.trades, scope);
+        const working = listed.filter(t => !isSharedOrder(t));
+        const kept = listed.filter(isSharedOrder);
         const plan = planFlatten(source.positions, scope);
-        return { conditional, byKind, working, plan };
+        // 有刪不掉的委託，該帳戶的該商品不平倉（同 executeFlatten）
+        const closes = plan.orders.filter(o => !kept.some(t => (t.contract.target_code || t.contract.code) === o.code
+            && t.order.account?.account_id === o.account.account_id));
+        return { conditional, unable, byKind, working, kept, plan, closes, partial: ordersMayBePartial(source.trades, scope) };
     }, [scope, rows, source.trades, source.positions]);
     const go = () => {
         if (!scope) return;
-        if (!armed) { armedAt.current = Date.now(); setArmed(true); return; }
-        if (Date.now() - armedAt.current < 400) return; // a double-click never passes both steps
+        if (!settled()) return; // a double-click never passes both steps
+        if (!armed) { setArmed(true); return; }
         setArmed(false);
         if (conditionalDemoActive()) { setError('示範資料：不會執行全平並取消'); return; }
         setBusy(true);
         setError(null);
-        runEnv.current = currentProtectionEnv();
-        void runFlatten(scope).then(setResult, e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+        void ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有平倉，條件單照舊' }).then(() => {
+            runEnv.current = currentProtectionEnv();
+            return runFlatten(scope);
+        }).then(setResult, e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
     };
     const scopeOptions = [
         { id: 'code' as const, label: contract ? (contract.target_code || contract.code) : '此商品', disabled: !contract },
         { id: 'account' as const, label: '此帳戶', disabled: !account, title: account ? accountTag(account, id => maskAccountId(id, priv)) : '沒有選擇帳戶' },
         { id: 'all' as const, label: '全部帳戶' },
     ];
-    const closes = preview?.plan.orders ?? [];
+    const closes = preview?.closes ?? [];
+    // #661 a close without an answer may stand: 再平倉 leaves it out until it is checked
+    useFlattenLeftovers();
+    const codes = (list: readonly { code: string }[]) => [...new Set(list.map(o => o.code))].join('、');
+    const unchecked = (result?.remaining ?? []).filter(o => isCloseUnknown(o, runEnv.current));
+    const uncheckedCloses = closes.filter(o => isCloseUnknown(o, currentProtectionEnv()));
     const retryRemaining = () => {
-        if (!result?.remaining.length) return;
+        if (!result?.remaining.length || !settled()) return;
         // only where it ran: another server / mode never gets these closes
         if (runEnv.current !== currentProtectionEnv()) {
             setError('伺服器或模擬／正式模式已和全平時不同，未再平倉；請重新開啟全平並取消預覽');
             return;
         }
+        const left = result.remaining.filter(o => isCloseUnknown(o, runEnv.current));
+        const again = result.remaining.filter(o => !left.includes(o));
+        if (!again.length) return;
         setBusy(true);
         setError(null);
         void (async () => {
-            const merged: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [] };
+            const merged: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [...left] };
             // one run per account, only its remaining products (never 全部帳戶)
-            for (const scope of remainingScopes(result.remaining)) {
+            for (const scope of remainingScopes(again)) {
                 const r = await runFlatten(scope);
                 for (const k of ['cancelFailed', 'sent', 'notSent', 'skipped', 'remaining'] as const) (merged[k] as unknown[]).push(...r[k]);
                 merged.stopped += r.stopped;
                 merged.cancelled += r.cancelled;
+                merged.gone = (merged.gone ?? 0) + (r.gone ?? 0);
+                merged.ordersMayBePartial ||= r.ordersMayBePartial;
             }
             setResult(merged);
         })().catch(e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
@@ -212,7 +237,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
             footer={result ? (
                 <>
                     <span className={styles.grow} />
-                    {result.remaining.length > 0 && (
+                    {result.remaining.length > unchecked.length && (
                         <button type='button' className={styles.button.dangerSolid} disabled={busy} onClick={retryRemaining}
                             title='重新查詢委託與持倉後，平倉剩餘部位'>
                             {busy ? '處理中…' : '再平倉剩餘部位'}
@@ -225,7 +250,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                     <span className={styles.grow} />
                     <button type='button' className={styles.button.plain} onClick={onClose}>取消</button>
                     <button type='button' className={styles.button.dangerSolid} disabled={busy || !scope || loading} onClick={go}>
-                        {busy ? '處理中…' : armed ? '再按一次：確認全平' : '確認全平'}
+                        <StableLabel label={busy ? '處理中…' : armed ? '再按一次：確認全平' : '確認全平'} all={['再按一次：確認全平']} />
                     </button>
                 </>
             )}>
@@ -237,8 +262,10 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                 <div className={styles.summary} role='status'>
                     <Info size={13} aria-hidden style={{ flex: 'none', marginTop: 4 }} />
                     <span>
-                        {reveal(flattenSummary(result))}
+                        {/* 未平倉的部位只在下面那行寫一次 */}
+                        {reveal(flattenSummary({ ...result, remaining: [] }))}
                         {result.remaining.length > 0 && <><br /><b className={styles.tone.err}>{reveal(remainingText(result).join('；'))}</b>（已列入需要你處理）</>}
+                        {unchecked.length > 0 && <><br /><b className={styles.tone.warn}>{codes(unchecked)} 前一張平倉結果不明，請先核對委託</b>（在條件單面板按「我已核對」後才能再平倉）</>}
                     </span>
                 </div>
             ) : loading ? (
@@ -250,11 +277,15 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         {fresh?.error && <><span className={styles.tone.warn}>部分查詢失敗，以下依畫面上的資料：{fresh.error}</span><br /></>}
                         ① 暫停並取消 <b>{preview.conditional.length}</b> 張條件單
                         {preview.byKind.size > 0 && `（${[...preview.byKind].map(([k, n]) => `${KIND_WORD[k] ?? k} ${n}`).join('、')}）`}<br />
-                        ② 刪除 <b>{preview.working.length}</b> 張未成交委託<br />
+                        ② 刪除 <b>{preview.working.length}</b> 張未成交委託
+                        {preview.kept.length > 0 && <span className={styles.tone.warn}>；{[...new Set(preview.kept.map(t => t.contract.target_code || t.contract.code))].join('、')} 未刪單 {preview.kept.length} 筆（{SHARED_ORDER_REASON}），該商品不平倉</span>}<br />
                         ③ 平倉 {closes.length ? closes.map((o, i) => (
                             <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity)}）</span>
-                        )) : <b>目前沒有部位</b>}（只平掉持有的口數，不會反手開倉）
+                        )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
+                        {uncheckedCloses.length > 0 && <><br /><b className={styles.tone.err}>{codes(uncheckedCloses)} 前一張平倉結果不明，可能已成立，請先核對委託；確認全平會再送一次</b></>}
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}
+                        {preview.unable.length > 0 && <><br /><span className={styles.tone.warn}>{preview.unable.map(a => accountTag(a as AccountRef, id => maskAccountId(id, priv))).join('、')} 不能交易：條件單保留，不刪單也不平倉</span></>}
+                        {preview.partial && <><br /><span className={styles.tone.warn}>{SHARED_ORDERS_PARTIAL}</span></>}
                     </span>
                 </div>
             )}

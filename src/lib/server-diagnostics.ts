@@ -4,10 +4,16 @@
 
 import type { DesktopSettings } from './tauri';
 
+/** 券商暫時不接受登入：短時間內查詢或登入太多次，回 503 */
+export const LOGIN_LIMITED_RE = /操作異常，請\s*1\s*分鐘後再重新登入/;
+export const LOGIN_LIMITED_TEXT =
+    '券商暫時不接受登入，和金鑰設定無關 — 短時間內查詢或登入太多次時會這樣。請等 60 秒再啟動';
+
 // translate known server-start failures into something a user can act on
 // (the raw log buries the ERROR line below INFO noise — see the
 // "msg receiver error: Closed" support case)
 export function diagnoseOutput(output: string): string | null {
+    if (LOGIN_LIMITED_RE.test(output)) return LOGIN_LIMITED_TEXT;
     if (/not exist/i.test(output))
         return 'API Key 不存在或已失效 — 請至永豐「API 管理頁」確認或重建金鑰後重新填入';
     if (/invalid (secret_key|api_key)|base58/i.test(output))

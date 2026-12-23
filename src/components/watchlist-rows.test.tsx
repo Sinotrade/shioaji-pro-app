@@ -25,7 +25,7 @@ vi.mock('../hooks/use-product-search', () => ({
     }),
 }));
 
-import { expiredMembers } from '../lib/watchlist-expired';
+import { expiredMembers, failedLookups } from '../lib/watchlist-expired';
 import { Sparkline } from './sparkline';
 vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
@@ -33,7 +33,7 @@ vi.mock('../ui', () => import('../ui/test-double'));
 import { Watchlist } from './watchlist';
 import { watchQuote } from './watchlist-quotes';
 import { HOLDINGS_ID } from '../lib/watchlist-holdings';
-import { writeWatchPrefs } from '../lib/watchlist-prefs';
+import { defaultConfig, saveView, writeWatchPrefs } from '../lib/watchlist-prefs';
 import * as styles from './watchlist.css';
 
 function item(code: string, over: Record<string, unknown> = {}, snapshot?: Record<string, unknown>) {
@@ -160,6 +160,40 @@ it('已到期或下市的替代列：點擊、按鍵都不選成目前商品，�
     expect(onSelect).toHaveBeenCalledTimes(1);
 });
 
+it.each(['list', 'compact', 'expanded', 'big', 'table', 'chart', 'grid'] as const)('查不到商品資料的成員在 %s 呈現方式都看得到代碼、「無法載入」與原因，可移除、可移動', (mode) => {
+    saveView('w', mode, defaultConfig);
+    const gone = item('TXFL6', { name: '沒有查詢權限', security_type: 'FUT', reference: 0 });
+    expiredMembers.add(gone.contract);
+    const { onSelect, onRemove, onReorder } = render([item('2330'), gone, item('2317')]);
+    const row = r!.root.find((n) => (n.type === 'div' || n.type === 'tr') && n.props['data-code'] === 'TXFL6');
+    expect(row.props['data-mode']).toBe(mode);
+    const shown = text(row).split('|');
+    expect(shown).toEqual(expect.arrayContaining(['TXFL6', '無法載入', '沒有查詢權限']));
+    expect(text(row)).not.toMatch(/—|0\.00/);
+    act(() => row.props.onClick());
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(row.props.draggable).toBe(true);
+    act(() => row.props.onKeyDown({ key: 'ArrowUp', altKey: true, target: row, currentTarget: row, preventDefault: vi.fn() }));
+    expect(onReorder).toHaveBeenLastCalledWith(gone.contract, expect.objectContaining({ code: '2330' }));
+    act(() => row.props.onKeyDown({ key: 'Delete', target: row, currentTarget: row, preventDefault: vi.fn() }));
+    act(() => button('確認移除 1 檔').props.onClick());
+    expect(onRemove).toHaveBeenCalledWith(gone.contract);
+});
+
+it('部分商品資料讀取失敗時提供重試，清單照樣能編輯；沒有權限的不要求重試', () => {
+    const failed = item('2330');
+    const onReload = vi.fn();
+    render([failed, item('2317')], { onReload });
+    expect(text(r!.root)).not.toContain('部分商品資料讀取失敗');
+    failedLookups.add(failed.contract);
+    rerender([failed, item('2317')]);
+    expect(text(r!.root)).toContain('部分商品資料讀取失敗');
+    act(() => button('重試').props.onClick());
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(button('編輯清單').props.disabled).toBeFalsy();
+    expect(button('新增清單').props.disabled).toBeFalsy();
+});
+
 it('已到期或下市的替代列不訂閱報價、不抓走勢圖，但留著走勢圖欄位', () => {
     store.set('sj-pro-watchlist-spark', '1');
     const gone = item('TXF202001', { name: '已到期或下市' });
@@ -183,6 +217,15 @@ it('試撮價不進走勢圖：列上照常顯示，線圖只收真成交', () =
     expect(rowOf('2330').findByType(Sparkline).props.last).toBeUndefined();
     expect(text(rowOf('2330')).split('|')).toContain('105.00');
     expect(rowOf('2317').findByType(Sparkline).props.last).toBe(102);
+});
+
+it('美股列也有走勢圖：價格取一般盤，基準線是列上漲跌所對的參考價；標「昨收」時基準就是昨收', () => {
+    store.set('sj-pro-watchlist-spark', '1');
+    const snap = { tradeDate: '2026-12-18', ts: 1000, close: 102, reference: 100, changePrice: 2, changeRate: 2, session: 'Regular', totalVolume: 1 };
+    const us = (code: string, over: object = {}) => ({ ...item(code, { region: 'US', exchange: 'NASDAQ' }), usSnapshot: { ...snap, code, ...over } }) as any;
+    render([us('AAPL'), us('MSFT', { reference: 102, changePrice: 0, changeRate: 0, session: 'PreMarket', extClose: 105 })]);
+    expect(rowOf('AAPL').findByType(Sparkline).props).toMatchObject({ last: 102, reference: 100 });
+    expect(rowOf('MSFT').findByType(Sparkline).props).toMatchObject({ last: 102, reference: 102 });
 });
 
 it('權證（合約參考價 0）的漲跌幅跟著即時成交算，不停在載入時的快照值', () => {
@@ -425,4 +468,16 @@ it('表頭和列用同一組欄寬、同一種靠右樣式：一般清單、唯�
     act(() => r!.unmount());
     render([item('2330')], { activeListId: HOLDINGS_ID, holdings });
     expect(check()).toBe('span');
+});
+
+it('面板有自己的預設：沒存過設定時不放走勢線，打開走勢線就照使用者的', () => {
+    const defaults = { spark: false, columns: ['chg'] };
+    render([item('2330')], { defaults });
+    expect(text(rowOf('2330'))).not.toContain('SPARK');
+    act(() => saveView('w', 'list', { spark: true }));
+    expect(text(rowOf('2330'))).toContain('SPARK');
+    act(() => r!.unmount());
+    store.clear();
+    render([item('2330')]);
+    expect(text(rowOf('2330'))).toContain('SPARK');
 });

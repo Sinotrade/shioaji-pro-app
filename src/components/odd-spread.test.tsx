@@ -1,4 +1,5 @@
 import { reconcileOrdersOnce } from '../test/mock-order-reconciliation';
+import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 // 整零價差面板：設計稿數字、按鈕啟用規則、確認後重新驗證、點價拆單、執行狀態列
 import { createElement } from 'react';
@@ -60,6 +61,7 @@ const feed: OddSpreadFeed = {
         bids: [{ price: 1095, vol: 380 }, { price: 1090, vol: 1020 }, { price: 1085, vol: 640 }, { price: 1080, vol: 3410 }, { price: 1075, vol: 2200 }, { price: 1070, vol: 150 }],
     },
     roundLast: 1085, roundChange: 5, oddLast: 1095, oddChange: 15, oddTime: '10:52:57', oddAvailable: true,
+    roundTrial: null, oddTrial: null, roundBookTrial: false, oddBookTrial: false,
 };
 
 const text = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : text(c))).join('');
@@ -171,6 +173,8 @@ it.each(['買整 → 賣零', '買零 → 賣整'])('未達成本（%s）：第�
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(text(executeButton(direction))).toContain('再按一次確認 · 虧損');
     expect(executeButton(direction).props.className).not.toBe(warningClass);
+    await act(async () => { executeButton(direction).props.onClick(); }); // a double-click never sends
+    expect(mocks.start).not.toHaveBeenCalled();
     await act(async () => { vi.advanceTimersByTime(4999); executeButton(direction).props.onClick(); });
     expect(mocks.start).toHaveBeenCalledTimes(1);
     expect(mocks.start.mock.calls[0]![0].plan.direction).toBe(direction === '買整 → 賣零' ? 'buyRoundSellOdd' : 'buyOddSellRound');
@@ -277,7 +281,9 @@ it('虧損第二次確認後仍依設定跳委託確認，期間價差改變則�
     mocks.confirm.mockImplementationOnce(() => new Promise(resolve => { approve = resolve; }));
     await render({ feed: lossFeed });
     await act(async () => { executeButton().props.onClick(); });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600);
     await act(async () => { executeButton().props.onClick(); });
+    now.mockRestore();
     expect(mocks.confirm).toHaveBeenCalledTimes(1);
     expect(mocks.start).not.toHaveBeenCalled();
     await rerender({ feed: { ...lossFeed, odd: { ...lossFeed.odd, bids: [{ price: 1075, vol: 5000 }] } } });
@@ -458,6 +464,16 @@ it('結果不明且委託列有同價量無標記的委託：列出候選由使�
     expect(mocks.claim).toHaveBeenCalledWith('os-1', 'odd:1', 'X1');
 });
 
+it('候選委託還沒有書號（空白、全 0）：按鈕用序號', async () => {
+    mocks.candidates.mockReturnValue([{ order: { id: 'X1', seqno: '1030CD', ordno: '     ' } }, { order: { id: 'X2', seqno: '1030CE', ordno: '00000' } }]);
+    await render({ execs: [rec({
+        phase: 'unknown',
+        slots: [{ key: 'odd:1', leg: 'odd', action: 'Sell', price: 1090, quantity: 620, status: 'unknown', filled: 0 }],
+    })] });
+    expect(button('是 1030CD')).toBeTruthy();
+    expect(button('是 1030CE')).toBeTruthy();
+});
+
 it('刪單失敗：列出失敗的委託與原因，按鈕改為「再次取消」可重試', async () => {
     const exec = rec({
         phase: 'oddPending',
@@ -615,4 +631,45 @@ it('較早執行還有標記「未送出」但未確認的委託：擋下新單�
     expect(text(view.root)).toContain('在確認前，同商品不能開始新的價差單');
     await act(async () => { button('確認沒有送出，結束追蹤').props.onClick(); });
     expect(mocks.action).toHaveBeenCalledWith('os-old', { type: 'abandonUnknown', key: 'odd:0' });
+});
+
+it.each([
+    ['零股', { oddBookTrial: true, oddTrial: { price: 1200, change: 120 }, oddLast: null, oddChange: null, oddTime: null }],
+    ['整股', { roundBookTrial: true, roundTrial: { price: 1200, change: 120 }, roundLast: null, roundChange: null }],
+])('%s試撮：不試算價差、不能送出，五檔與價格照樣顯示並標「試撮」', async (_l, trial) => {
+    await render({ feed: { ...feed, ...trial } as OddSpreadFeed });
+    const all = text(view.root);
+    expect(button('買整賣零').props.disabled).toBe(true);
+    expect(button('買零賣整').props.disabled).toBe(true);
+    expect(all).not.toContain('+4.85 元/股');
+    expect(all).toContain('試撮中');
+    expect(all).toContain('1,200');
+    // 價格旁一個、五檔欄頭一個
+    expect(view.root.findAll(n => n.type === 'span' && text(n) === '試撮' && n.children.every(c => typeof c === 'string'))).toHaveLength(2);
+    const rows = view.root.findAll(n => n.type === 'div' && typeof n.props.className === 'string' && n.props.className.includes('ladderRow'));
+    expect(rows).toHaveLength(7);
+    expect(rows.some(r => r.props.className === styles.ladderRow.cross)).toBe(false);
+});
+
+it('確認期間變成試撮：不送出', async () => {
+    mocks.risk.confirmManualOrders = true;
+    let answer!: (ok: boolean) => void;
+    mocks.confirm.mockReturnValue(new Promise<boolean>(r => { answer = r; }));
+    await render();
+    await act(async () => { button('買整賣零').props.onClick(); });
+    await rerender({ feed: { ...feed, oddBookTrial: true } as OddSpreadFeed });
+    await act(async () => { answer(true); });
+    expect(mocks.start).not.toHaveBeenCalled();
+});
+
+it('第二腳等試撮結束：顯示等待補單，不能以最新價補單，仍可取消', async () => {
+    await render({ execs: [rec({
+        phase: 'hedgeDecision',
+        slots: [{ key: 'odd:0', leg: 'odd', action: 'Sell', price: 1095, quantity: 1000, status: 'filled', filled: 1000, orderId: 'A' }],
+        pendingHedge: { leg: 'round', action: 'Buy', quantity: 1, reason: '試撮中，等第一筆真正的五檔再補單', orders: [], version: 2, waiting: 1 },
+    })] });
+    expect(text(view.root)).toContain('試撮中，等待補單');
+    expect(button('以最新價補單').props.disabled).toBe(true);
+    await act(async () => { button('取消').props.onClick(); });
+    expect(mocks.action).toHaveBeenCalledWith('os-1', { type: 'hedgeDecline', version: 2 });
 });

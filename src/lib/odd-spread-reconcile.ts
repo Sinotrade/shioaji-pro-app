@@ -16,13 +16,14 @@
 
 import { accountMatches } from './flash-account';
 import { isOddLot } from './odd-lot';
+import { isResultUnknown } from './order-refusal';
 import type { ExecEvent, ExecState, OrderSlot, ReportStatus } from './odd-spread-exec';
 
 type AccountIdentity = { account_type: string; broker_id: string; account_id: string };
 
 export interface TradeLike {
     account?: AccountIdentity;
-    contract: { code: string };
+    contract: { code: string; security_type?: string | null };
     order: {
         id: string;
         action: string;
@@ -90,6 +91,8 @@ export function reconcileEvents(
     rowGen: (t: TradeLike) => string | null | undefined = () => gen,
 ): ExecEvent[] {
     const events: ExecEvent[] = [];
+    // 結果不明的列什麼都不能證明：這筆維持「結果不明」，等回報或使用者核對
+    trades = trades.filter(t => !isResultUnknown(t));
     // 舊快照（其他身分下讀到的列）不能把 id 授予目前身分
     const fresh = (t: TradeLike) => gen !== null && rowGen(t) === gen;
     for (const slot of rec.state.slots) {

@@ -1,4 +1,5 @@
 import { canTrade } from './account-tradable';
+import { isDealOf, otherBookNo } from './shared-order';
 import { orderLookupOrdno, type OrderEventReport } from './order-report';
 import type { Account, AccountedPosition } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
@@ -46,7 +47,7 @@ export function positionFill(report: OrderEventReport, accounts: Account[], trad
     // Account selectors/position snapshots cannot represent a subaccount.
     // Never apply its fill to the parent account's position.
     if (!account || text(body.subaccount) || body.combo === true || (body.combo && typeof body.combo === 'object')) return null;
-    const trade = trades.find(t => t.order.id === report.tradeId
+    const trade = trades.find(t => isDealOf(t, report)
         && t.account?.account_type === account.account_type
         && t.account?.account_id === account.account_id && t.account?.broker_id === account.broker_id);
     const lot = text(body.order_lot);
@@ -59,12 +60,12 @@ export function positionFill(report: OrderEventReport, accounts: Account[], trad
     if ((text(body.full_code) || text(body.code)) !== code) return null;
     if (trade && (trade.order.action !== report.action
         || (trade.order.seqno && report.seqno && trade.order.seqno !== report.seqno)
-        || (trade.order.ordno && report.ordno && trade.order.ordno !== orderLookupOrdno(report))
+        || otherBookNo(trade.order, orderLookupOrdno(report))
         || (type === 'S' && trade.order.order_cond && trade.order.order_cond !== condition))) return null;
     if (!code || !report.tradeId) return null;
     // Request-only flags: recorded when this App window sent the order, or the
     // background engine program that sent it (QA 12/03).
-    const recorded = type === 'S' ? stockOrderConditions(account, { seqno: report.seqno, ordno: report.ordno })
+    const recorded = type === 'S' ? stockOrderConditions(account, { id: report.tradeId, seqno: report.seqno, ordno: report.ordno })
         ?? orderConditionsHint(report.tradeId, account) ?? undefined : undefined;
     return {
         key: `${type}:${account.broker_id}:${account.account_id}:${Math.floor(report.ts / 86400)}:${text(body.exchange_seq)}:${report.tradeId}`,
@@ -142,7 +143,8 @@ export function applyPositionFill(rows: AccountedPosition[], fill: PositionFill,
             if (!futures) {
                 const m = marked(p);
                 return [{ ...m, quantity: q, pnl: m.pnl * q / p.quantity,
-                    ...('yd_quantity' in m ? { yd_quantity: Math.min(m.yd_quantity, q) } : {}) }];
+                    ...('yd_quantity' in m ? { yd_quantity: Math.min(m.yd_quantity, q) } : {}),
+                    ...(m.doubtful ? { doubtful: Math.min(m.doubtful, q) } : {}) }];
             }
             const m = marked(p);
             const lots = rowLots(m);

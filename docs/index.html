@@ -731,11 +731,11 @@
   <div class="wrap">
     <div class="sec-head">
       <h2 id="panels-h">三十種面板，自己挑、自己排</h2>
-      <p>以下都是 App 的實際畫面（模擬環境；含帳務的畫面已開啟帳號與金額遮蔽）。每一種都是一個面板，可以多開、拖拉、彈出成獨立視窗，排好存成自己的版面。</p>
+      <p>以下都是 App 的實際畫面（模擬環境，標準看盤用的是測試資料；含帳務的畫面已開啟帳號與金額遮蔽）。每一種都是一個面板，可以多開、拖拉、彈出成獨立視窗，排好存成自己的版面。</p>
     </div>
     <div class="asm" data-asm>
       <div class="asm-pin">
-        <div class="asm-stage" role="img" aria-label="自選清單、K 線圖、當日走勢、閃電下單、五檔、下單面板組成一個版面（App 實際畫面）"><div class="asm-p" style="--x:0;--y:0;--w:17;--h:100;--i:0"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/panel-watchlist-dark.webp"><img src="images/panels/panel-watchlist-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:17;--y:0;--w:45;--h:60;--i:1"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/panel-chart-dark.webp"><img src="images/panels/panel-chart-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:17;--y:60;--w:45;--h:40;--i:2"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/panel-intraday-dark.webp"><img src="images/panels/panel-intraday-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:62;--y:0;--w:19;--h:100;--i:3"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/panel-flash-dark.webp"><img src="images/panels/panel-flash-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:81;--y:0;--w:19;--h:36;--i:4"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/panel-depth-dark.webp"><img src="images/panels/panel-depth-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:81;--y:36;--w:19;--h:64;--i:5"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/panel-ticket-dark.webp"><img src="images/panels/panel-ticket-light.webp" alt="" loading="lazy" decoding="async"></picture></div><span class="asm-tag">存成版面：盤中</span></div>
+        <div class="asm-stage" style="aspect-ratio: 5 / 3" role="img" aria-label="標準看盤版面（App 實際畫面、測試資料）：左邊自選清單，中間當日走勢和 K 線、下面是成交明細和持倉，右邊五檔和閃電下單"><div class="asm-p" style="--x:0.16;--y:0.26;--w:16.61;--h:100;--i:0"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/std-watchlist-dark.webp"><img src="images/panels/std-watchlist-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:16.77;--y:0.26;--w:20.78;--h:71.88;--i:1"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/std-intraday-dark.webp"><img src="images/panels/std-intraday-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:37.55;--y:0.26;--w:37.4;--h:71.88;--i:2"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/std-chart-dark.webp"><img src="images/panels/std-chart-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:16.77;--y:72.14;--w:20.78;--h:28.12;--i:3"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/std-tape-dark.webp"><img src="images/panels/std-tape-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:37.55;--y:72.14;--w:37.4;--h:28.12;--i:4"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/std-dock-dark.webp"><img src="images/panels/std-dock-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:74.95;--y:0.26;--w:24.9;--h:21.88;--i:5"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/std-depth-dark.webp"><img src="images/panels/std-depth-light.webp" alt="" loading="lazy" decoding="async"></picture></div><div class="asm-p" style="--x:74.95;--y:22.14;--w:24.9;--h:78.12;--i:6"><picture><source media="(prefers-color-scheme: dark)" srcset="images/panels/std-flash-dark.webp"><img src="images/panels/std-flash-light.webp" alt="" loading="lazy" decoding="async"></picture></div><span class="asm-tag">內建版面：標準看盤</span></div>
       </div>
     </div>
     <div class="gal" data-gal>
@@ -1096,15 +1096,15 @@ codex plugin add shioaji@sinotrade</pre>
     <ol class="dl-steps">
       <li><b>下載</b><span>選你的平台；macOS 版有 Apple 簽章與公證。</span></li>
       <li><b>登入</b><span>填 API Key 和 Secret Key，先選模擬環境；正式環境要再匯入憑證。</span></li>
-      <li><b>開始</b><span>預設版面已排好自選、K 線、五檔和下單面板；打開 AI Agent，選好 AI 服務就能開始用。</span></li>
+      <li><b>開始</b><span>預設版面已排好自選、當日走勢、K 線、持倉、五檔和閃電下單；打開 AI Agent，選好 AI 服務就能開始用。</span></li>
     </ol>
     <div class="dl">
       <div class="card mac"><span class="mac-tag">Mac 優先</span><h3>macOS <small>13.3 以上</small></h3><div class="dl-links" id="dl-mac"><a href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">Apple Silicon<span>.dmg</span></a><a href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">Intel<span>.dmg</span></a></div></div>
-      <div class="card"><h3>Windows <small>10／11 x64</small></h3><div class="dl-links" id="dl-win"><a href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">安裝程式<span>.msi</span></a><a href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">Setup<span>.exe</span></a></div></div>
+      <div class="card"><h3>Windows <small>10／11 x64</small></h3><div class="dl-links" id="dl-win"><a href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">安裝程式<span>.exe</span></a></div></div>
       <div class="card"><h3>Linux <small>x86_64</small></h3><div class="dl-links" id="dl-linux"><a href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">AppImage<span>.AppImage</span></a><a href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">Debian／Ubuntu<span>.deb</span></a><a href="https://github.com/Sinotrade/shioaji-pro-app/releases/latest">RHEL／Fedora<span>.rpm</span></a></div></div>
     </div>
     <a class="oss" href="https://github.com/Sinotrade/shioaji-pro-app"><svg class="i"><use href="#i-github"/></svg><span><b>開源</b>介面程式碼全部在 GitHub 公開（AGPL-3.0），可以 fork、修改、自己建置。</span><span class="stars" data-stars hidden></span><span class="go">看原始碼</span></a>
-    <p class="dl-note">舊版本和更新紀錄在 <a href="https://github.com/Sinotrade/shioaji-pro-app/releases">GitHub Releases</a>。</p>
+    <p class="dl-note">之前用 .msi 安裝的 Windows 使用者不用重裝，會照常自動更新。舊版本和更新紀錄在 <a href="https://github.com/Sinotrade/shioaji-pro-app/releases">GitHub Releases</a>。</p>
   </div>
 </section>
 

@@ -1,6 +1,7 @@
 // 閃電連動：換標的、換對應商品、換群組（linkKey 變了）同一次 render 解除點價
 // 下單，確認視窗開著時的那筆不送；商品列的種類標籤；價差對照列。
 import { readFileSync } from 'node:fs';
+import '../test/server-mode-confirmed';
 import { resolve } from 'node:path';
 import { createElement, useLayoutEffect } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -247,6 +248,8 @@ it('a cancel still waiting to be dispatched is dropped once the panel pauses (or
     const r = await mount(cdf, { linkKey: 'A|future|near|2330', trades: [trade] });
     await act(async () => { r.root.findAllByType('button').find(b => text(b).startsWith('全刪'))!.props.onClick(); });
     expect(mocks.cancel).toHaveBeenCalledOnce();
+    (mocks.cancel.mock.calls[0]![4] as () => void)();
+    expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'info', title: '刪單等待中' }));
     expect(() => guard()).not.toThrow();
     await show(r, cdf, { linkKey: 'A|future|near|2317', trades: [trade], paused: '載入個股期…' });
     expect(() => guard()).toThrow();

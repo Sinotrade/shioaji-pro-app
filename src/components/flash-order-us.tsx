@@ -16,9 +16,13 @@ import { selectAccount, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
+import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { classifyOrderError, orderErrorNotice } from '../lib/order-outcome';
+import { ensureServerMode } from '../lib/server-mode-ready';
+import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Action } from '../lib/types/order';
@@ -30,6 +34,7 @@ import { cancelUsTrade, UsCancelTooEarlyError } from '../lib/us/us-order-actions
 import { buildUsOrderReq, usOrderProblem } from '../lib/us/us-order-rules';
 import { usRoundToTick, usStepPrice } from '../lib/us/us-tick';
 import { observeUsTrade, useUsTradingState, usIsWorking, usRemaining } from '../lib/us/us-trading-state';
+import { lookUpUsSend } from '../lib/us/us-unknown-send';
 import { fmtCompactInt, fmtInt } from '../lib/utils/format';
 import * as styles from './flash-order.css';
 import * as us from './flash-order-us.css';
@@ -84,6 +89,8 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     const armed = armedFor === armKey && !paused;
     const armKeyRef = useRef(armKey);
     armKeyRef.current = armKey;
+    const qtyNowRef = useRef(qty);
+    qtyNowRef.current = qty;
     // 換商品、換帳戶、換連動或交易連線中斷：一律重新上鎖（之後換回來也不會自動恢復）
     useEffect(() => { setArmedFor(null); }, [armKey]);
     useEffect(() => { if (!live) setArmedFor(null); }, [live]);
@@ -190,14 +197,16 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
 
     // 同一價位同一方向送單中：擋連點（確認視窗關閉時雙擊會送兩筆）
     const inflightRef = useRef(new Set<string>());
+    const hold = useOrderPanelHold();
     const send = useCallback(async (action: Action, price: string) => {
         if (!armed || blockReason || !account) return;
         const flightKey = `${action}:${price}`;
         if (inflightRef.current.has(flightKey)) return;
         inflightRef.current.add(flightKey);
-        try { await sendOnce(action, price); } finally { inflightRef.current.delete(flightKey); }
+        const release = hold();
+        try { await sendOnce(action, price); } finally { release(); inflightRef.current.delete(flightKey); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [armed, blockReason, account, qty, contract.code, contract.name, contract.exchange]);
+    }, [armed, blockReason, account, qty, contract.code, contract.name, contract.exchange, hold]);
 
     const sendOnce = async (action: Action, price: string) => {
         if (!account) return;
@@ -206,6 +215,8 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
         const orderAccount = account;
         const side = action === 'Buy' ? '買' : '賣';
         try {
+            await ensureServerMode(sameServerMode, { dialog: true });
+            if (armKeyRef.current !== startKey || qtyNowRef.current !== qty) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
             const locked = checkUsOrderAllowed();
             if (locked) throw new Error(locked);
             const draft = { action, quantity: qty, priceType: 'LMT' as const, timeInForce: 'DAY' as const, price };
@@ -238,7 +249,10 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
             observeUsTrade(trade, orderAccount);
             notify({ kind: 'ok', title: `⚡ 美股限價${side}`, body: `${contract.code} ${order.quantity} 股 @ ${order.price} USD（DAY）` });
         } catch (e) {
-            notify({ kind: 'err', title: `⚡ 美股委託失敗 ${contract.code}`, body: usErrorText(e) });
+            const unknown = classifyOrderError(e) === 'unknown';
+            // 委託可能已成立：不說失敗，只更新委託
+            notify({ kind: 'err', title: `⚡ 美股委託${unknown ? '結果不確定' : '失敗'} ${contract.code}`, body: unknown ? orderErrorNotice('', e).body : usErrorText(e) });
+            if (unknown) void lookUpUsSend(e, orderAccount);
         }
     };
 
@@ -249,6 +263,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
             notify({ kind: 'err', title: '⚡ 美股刪單', body: `${contract.code} @ ${fmtUsPrice(price)}：找不到這個價位可刪的委託，沒有送出` });
             return;
         }
+        const release = hold();
         for (const row of targets) {
             try {
                 const r = await cancelUsTrade(row);
@@ -259,10 +274,11 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
                         : { kind: 'info', title: '⚡ 美股刪單', body: `${contract.code} @ ${fmtUsPrice(price)}：已送出刪單，結果待確認，請到委託分頁核對` });
             } catch (e) {
                 const body = e instanceof UsCancelTooEarlyError ? e.message : usErrorText(e);
-                notify({ kind: 'err', title: '⚡ 美股刪單失敗', body: `${contract.code} @ ${fmtUsPrice(price)}：${body}` });
+                notify({ kind: 'err', title: `⚡ 美股刪單${classifyOrderError(e) === 'unknown' ? '結果不確定' : '失敗'}`, body: `${contract.code} @ ${fmtUsPrice(price)}：${body}` });
             }
         }
-    }, [working, contract.code]);
+        release();
+    }, [working, contract.code, hold]);
 
     const maxVol = Math.max(bidVol, askVol, 1);
     const lastIdx = last ? rows.indexOf(usRoundToTick(last) ?? '') : -1;

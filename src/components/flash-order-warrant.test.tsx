@@ -2,6 +2,8 @@
 //（不得零股、不適用信用），外國標的權證（第六碼 F／Q）無漲跌幅、市價鈕停用。
 // SDK 1.7 以前權證可能標成 STK：以代號判斷，行為與 WRT 相同。
 import { createElement } from 'react';
+import '../test/server-mode-confirmed';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));
@@ -333,5 +335,17 @@ describe('平倉：權證先確認能平倉，才取消停損停利', () => {
         expect(mocks.stop).toHaveBeenCalledOnce();
         expect(mocks.stockExit).toHaveBeenCalledWith(expect.objectContaining({ code: wrt.code }), 'Sell', 2000, accounts[0], expect.anything());
         expect(mocks.stop.mock.invocationCallOrder[0]!).toBeLessThan(mocks.stockExit.mock.invocationCallOrder[0]!);
+    });
+    it('模式無法確認：平倉不送，停損停利不動', async () => {
+        const r = await mount(wrt, held(wrt, 2000));
+        await arm(r);
+        vi.mocked(ensureServerMode).mockClear();
+        vi.mocked(ensureServerMode).mockRejectedValueOnce(Object.assign(new Error('還無法確認伺服器是模擬還是正式環境'), { mutationNotStarted: true as const }));
+        await act(async () => { await button(r, '平倉').props.onClick(); });
+        // 數量來自按下時那個模式的持倉：有開確認視窗也要比對
+        expect(vi.mocked(ensureServerMode).mock.calls[0]![1]?.dialog).toBeFalsy();
+        expect(mocks.stop).not.toHaveBeenCalled();
+        expect(mocks.stockExit).not.toHaveBeenCalled();
+        expect(mocks.place).not.toHaveBeenCalled();
     });
 });

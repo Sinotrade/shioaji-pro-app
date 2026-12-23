@@ -1,7 +1,7 @@
 // src/components/chart-drawing-tools.tsx — K 線圖畫圖工具的畫面
 //
 // - ChartDrawingTools：左側分組工具列（組＋小三角展開、★ 收藏、磁吸／
-//   全部鎖定／全部顯示／復原／重做／物件列表／清除）
+//   全部鎖定／隱藏全部／全部顯示／復原／重做／物件列表／清除）
 // - ChartDrawingOverlays：浮動物件工具列、文字註記輸入框（畫在圖表 host 內）
 // - ChartObjectList：右側物件列表（顯示／鎖定／改名／刪除／拖曳排序）
 // - DrawingSettingsDialog：樣式／座標兩個分頁的設定視窗
@@ -79,6 +79,9 @@ import {
     type FibLevel,
     type FibOptions,
 } from '../lib/chart-drawing-fib';
+import { shortcutText } from '../lib/shortcuts/match';
+import { useShortcutState } from '../lib/shortcuts/store';
+import { icon } from './controls.css';
 import * as styles from './chart-drawing-tools.css';
 
 const WIDTHS: readonly number[] = LINE_WIDTHS;
@@ -318,25 +321,25 @@ function useTips() {
     return { tipProps, tipNode: node, hideTip: () => setTip(null) };
 }
 
-function shortcutText(tool: DrawingToolId): string | null {
-    const s = toolDef(tool).shortcut;
-    return s ? `Alt+${s}` : null;
-}
 
 function toolTip(tool: DrawingToolId, armed: boolean): string {
     const d = toolDef(tool);
-    const sc = shortcutText(tool);
+    const sc = shortcutText(`draw.${tool}`);
     return `${d.label} — ${d.hint}（${[sc, armed ? '畫圖中，Esc 取消' : 'Esc 取消'].filter(Boolean).join('，')}）`;
 }
 
 // ── 左側工具列 ───────────────────────────────────────────────────────
 
 export function ChartDrawingTools({ api }: { api: ChartDrawingsApi }) {
+    useShortcutState(); // 改鍵後提示裡的按鍵跟著換
+    const hideKey = shortcutText('chart.hideDrawings');
     const { tipProps, tipNode, hideTip } = useTips();
     const [flyout, setFlyout] = useState<{ group: DrawingGroup; anchor: HTMLElement } | null>(null);
     const full = api.drawings.length >= MAX_DRAWINGS_PER_SYMBOL;
     const fullHint = `此商品已達 ${MAX_DRAWINGS_PER_SYMBOL} 個畫圖物件上限，請先刪除部分物件`;
-    const anyHidden = api.drawings.some((d) => d.hidden);
+    const anyHidden = api.allHidden || api.drawings.some((d) => d.hidden);
+    // 隱藏全部時看不到會刪掉什麼：先顯示才能清除
+    const canClear = !api.allHidden && api.drawings.some((d) => !d.locked);
 
     // 只顯示有工具的組（部位工具第二期才有）
     const groups = DRAWING_GROUPS.filter((g) => DRAWING_TOOL_DEFS.some((d) => d.group === g.group));
@@ -441,6 +444,20 @@ export function ChartDrawingTools({ api }: { api: ChartDrawingsApi }) {
                 {api.allLocked ? <Lock size={13} /> : <LockOpen size={13} />}
             </button>
             <button
+                className={styles.railBtn[api.allHidden ? 'on' : api.drawings.length ? 'normal' : 'disabled']}
+                aria-pressed={api.allHidden}
+                disabled={!api.allHidden && !api.drawings.length}
+                {...tipProps(
+                    api.allHidden
+                        ? `隱藏全部畫圖${hideKey ? `（${hideKey}）` : ''}：已開啟 — 點擊顯示`
+                        : `隱藏全部畫圖${hideKey ? `（${hideKey}）` : ''} — 只影響這張圖，畫圖不會刪除；委託線與觸價線照常顯示`,
+                    '隱藏全部畫圖',
+                )}
+                onClick={() => api.setAllHidden(!api.allHidden)}
+            >
+                <EyeOff className={icon.sm} aria-hidden />
+            </button>
+            <button
                 className={styles.railBtn[anyHidden ? 'normal' : 'disabled']}
                 disabled={!anyHidden}
                 {...tipProps('全部顯示 — 把隱藏的物件顯示回來', '全部顯示')}
@@ -473,9 +490,12 @@ export function ChartDrawingTools({ api }: { api: ChartDrawingsApi }) {
                 <Layers size={13} />
             </button>
             <button
-                className={styles.railBtn[api.drawings.some((d) => !d.locked) ? 'normal' : 'disabled']}
-                disabled={!api.drawings.some((d) => !d.locked)}
-                {...tipProps('清除全部 — 刪除目前商品的畫圖（鎖定的保留，可復原）', '清除全部')}
+                className={styles.railBtn[canClear ? 'normal' : 'disabled']}
+                disabled={!canClear}
+                {...tipProps(
+                    api.allHidden ? '清除全部 — 畫圖隱藏中，請先顯示' : '清除全部 — 刪除目前商品的畫圖（鎖定的保留，可復原）',
+                    '清除全部',
+                )}
                 onClick={api.clearAll}
             >
                 <Trash2 size={13} />
@@ -495,7 +515,7 @@ export function ChartDrawingTools({ api }: { api: ChartDrawingsApi }) {
                     {DRAWING_TOOL_DEFS.filter((d) => d.group === flyout.group).map((d) => {
                         const Icon = TOOL_ICON[d.tool];
                         const fav = api.favorites.includes(d.tool);
-                        const sc = shortcutText(d.tool);
+                        const sc = shortcutText(`draw.${d.tool}`);
                         return (
                             <span
                                 key={d.tool}
@@ -1325,6 +1345,7 @@ export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
                 </button>
             </div>
             <div className={styles.listBody}>
+                {api.allHidden && rows.length > 0 && <div className={styles.empty}>這張圖已隱藏全部畫圖。選取或編輯物件會恢復顯示。</div>}
                 {rows.length === 0 && <div className={styles.empty}>這個商品還沒有畫圖物件。從左側工具列選一個工具開始畫。</div>}
                 {rows.map((d) => {
                     const sel = api.selectedIds.includes(d.id);

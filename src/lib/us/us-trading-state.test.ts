@@ -77,6 +77,37 @@ describe('UpdateQty is idempotent (order_quantity sets the absolute state)', () 
     });
 });
 
+describe('減量結果不明後的鎖', () => {
+    const lock = async () => {
+        const { guardQtyChange } = await import('../qty-change-guard');
+        await guardQtyChange(H, '4cb2f7e1', '0', async () => { throw Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }); }).catch(() => undefined);
+        return () => guardQtyChange(H, '4cb2f7e1', '0', async () => 'sent');
+    };
+    it('重查完成才放開', async () => {
+        const send = await lock();
+        m.trades.mockRejectedValueOnce(new Error('503'));
+        await us.refreshUsAccount(H).catch(() => undefined);
+        await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        m.trades.mockResolvedValueOnce([row()]); // 太早查，還是舊的股數
+        await us.refreshUsAccount(H);
+        await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        m.trades.mockResolvedValueOnce([row({ cancel_quantity: '50' })]);
+        await us.refreshUsAccount(H);
+        await expect(send()).resolves.toBe('sent');
+    });
+    it('收到這筆的減量回報就放開；晚到的新單回報不算', async () => {
+        us.startUsTradingState();
+        m.trades.mockResolvedValueOnce([row()]);
+        await us.refreshUsAccount(H);
+        const send = await lock();
+        const late = normalizeOrderEvent(fx.orderUpdateQty)!;
+        m.onEvent!({ ...late, opType: 'New' });
+        await expect(send()).rejects.toMatchObject({ mutationNotStarted: true });
+        m.onEvent!(late);
+        await expect(send()).resolves.toBe('sent');
+    });
+});
+
 describe('refresh boundaries', () => {
     it('re-applies reports received while the snapshot query was in flight', async () => {
         us.startUsTradingState();
@@ -532,6 +563,18 @@ describe('partial H failure and the rows other code derives from the last full r
         expect(rows()).toEqual(['0000001:AAPL:1']);
     });
 
+    it('drops them the moment the other mode is known, before the re-read is even sent', async () => {
+        vi.useFakeTimers();
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        us.startUsTradingState();
+        await us.refreshUsPositions();
+        expect(rows().length).toBeGreaterThan(0);
+        observeServerInfo(beginServerInfoRequest(), undefined);
+        expect(rows().length).toBeGreaterThan(0);
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
+        expect(us.getUsTradingState()).toMatchObject({ positions: [], positionsStatus: 'loading', positionsUpdatedAt: null });
+    });
+
     it('drops rows read before the mode was known once another environment may be behind them', async () => {
         observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
         m.positions.mockRejectedValue(new Error('offline'));
@@ -695,5 +738,39 @@ describe('partial H failure and the rows other code derives from the last full r
         observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
         void us.refreshUsPositions();
         expect(rows()).toEqual([]);
+    });
+});
+
+describe('order rows when the server comes back in the other mode', () => {
+    const observe = (simulation?: boolean) => observeServerInfo(beginServerInfoRequest(), simulation === undefined ? undefined : { simulation } as ServerInfo);
+    const ids = () => us.getUsTradingState().trades.map(t => t.order.id);
+    beforeEach(async () => {
+        m.accounts = [H];
+        m.health.mockResolvedValue({ state: 'Healthy', reasons: [] });
+        m.positions.mockResolvedValue([]);
+        m.apiGet.mockResolvedValue({ paths: {} });
+        observe(true);
+        us.startUsTradingState();
+        m.trades.mockResolvedValue([row({}, { id: 'old' })]);
+        await us.refreshUsAccount(H);
+        expect(ids()).toEqual(['old']);
+    });
+    afterEach(() => { observe(undefined); });
+    it('clears them the moment the other mode is known, never on a same-mode reconnect', () => {
+        observe(undefined);
+        observe(true);
+        expect(ids()).toEqual(['old']);
+        observe(undefined);
+        observe(false);
+        expect(us.getUsTradingState()).toMatchObject({ trades: [], updatedAt: null });
+    });
+    it('an answer of the old mode that comes late is not used', async () => {
+        let answer!: (rows: unknown[]) => void;
+        m.trades.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+        const late = us.refreshUsAccount(H);
+        observe(false);
+        answer([row({}, { id: 'old' })]);
+        await late;
+        expect(ids()).toEqual([]);
     });
 });

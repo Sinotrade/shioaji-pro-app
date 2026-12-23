@@ -8,16 +8,20 @@
 
 import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
 import { AlertTriangle, Info } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { pickUsReference, useUsSnapshot } from '../hooks/use-us-snapshot';
 import { selectAccount, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
+import { useOrderPanelBusy } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { classifyOrderError, orderErrorNotice } from '../lib/order-outcome';
+import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
+import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Action } from '../lib/types/order';
@@ -39,6 +43,7 @@ import {
     usPriceTypeBlockReason,
 } from '../lib/us/us-order-rules';
 import { observeUsTrade } from '../lib/us/us-trading-state';
+import { lookUpUsSend } from '../lib/us/us-unknown-send';
 import * as panel from './panel.css';
 import * as ticket from './order-ticket.css';
 import * as styles from './us-ticket.css';
@@ -89,6 +94,7 @@ export function UsTicketBody({
     const [qty, setQty] = useState('1');
     const [armed, setArmed] = useState(false);
     const [busy, setBusy] = useState(false);
+    useOrderPanelBusy(busy);
     const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
     useEffect(() => {
@@ -96,8 +102,9 @@ export function UsTicketBody({
         if (usPriceTypeBlockReason(action, tif, priceType)) setPriceType('LMT');
     }, [action, tif, priceType]);
 
-    // 方向、時效、價別、價量、帳戶任一變動都要重新確認
-    useEffect(() => { setArmed(false); }, [action, tif, priceType, price, qty, account ? acctKey(account) : '']);
+    // 方向、時效、價別、價量、帳戶、模擬／正式任一變動都要重新確認
+    const simulation = useServerInfo()?.simulation;
+    useEffect(() => { setArmed(false); }, [action, tif, priceType, price, qty, account ? acctKey(account) : '', simulation]);
 
     // 即時報價（美股只有最佳一檔）；第一筆 tick 前顯示前一日參考價
     const lastRaw = quote?.tick?.close;
@@ -119,6 +126,10 @@ export function UsTicketBody({
     const problem = usOrderProblem(draft);
     const estimate = priceType === 'LMT' && !problem ? decMul(price.trim(), qty.trim()) : null;
 
+    // 等 /info 期間改了帳戶、商品或內容：不送
+    const inputKey = [linkKey, account ? acctKey(account) : '', action, tif, priceType, price, qty].join('|');
+    const inputKeyRef = useRef(inputKey);
+    inputKeyRef.current = inputKey;
     const execute = async () => {
         if (!account) return;
         if (!armed) { setArmed(true); setFeedback(null); return; }
@@ -127,6 +138,8 @@ export function UsTicketBody({
         const sameServerMode = captureServerMode();
         const orderAccount = account;
         try {
+            await ensureServerMode(sameServerMode, { dialog: true });
+            if (inputKeyRef.current !== inputKey) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
             const blocked = checkUsOrderAllowed();
             if (blocked) throw new Error(blocked);
             if (problem) throw new Error(problem);
@@ -160,6 +173,14 @@ export function UsTicketBody({
             setFeedback({ kind: 'ok', text: `委託已送出：${action === 'Buy' ? '買進' : '賣出'} ${code} ${order.quantity} 股 ${priceType === 'MKT' ? '市價' : `@ ${order.price}`}（${tif}）` });
             onPlaced?.();
         } catch (e) {
+            if (classifyOrderError(e) === 'unknown') {
+                // 委託可能已成立：不說失敗，只更新委託
+                const notice = orderErrorNotice(`美股委託 ${code} `, e);
+                setFeedback({ kind: 'err', text: notice.body ?? notice.title });
+                notify(notice);
+                void lookUpUsSend(e, orderAccount);
+                return;
+            }
             const text = usErrorText(e);
             setFeedback({ kind: 'err', text });
             if (text !== '已取消下單') notify({ kind: 'err', title: `美股委託失敗 ${code}`, body: text });
