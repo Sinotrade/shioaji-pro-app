@@ -2912,9 +2912,12 @@ it('an account that left the list and came back is unconfirmed until it is read 
     vi.advanceTimersByTime(1500);
     await act(async () => { await store.refreshTradingState('positions'); });
     expect(store.getTradingState().positionStatusByAccount).toHaveProperty('F:fixture:a', 'ready');
+    expect(store.positionReadsOf(future).length).toBeGreaterThan(0);
     change([]);
     change([future]);
     expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready' });
+    expect(store.positionReadsOf(future)).toEqual([]);
+    expect(store.positionReadsOf({ ...future, account_type: 'S' }).length).toBeGreaterThan(0);
 });
 
 it('rows left from another mode are not this environment’s until the account is read again', async () => {
