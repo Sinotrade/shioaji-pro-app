@@ -285,6 +285,13 @@ async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerMo
         // the read-back is the authority on a cancel, whatever else was answered
         if (!gone && row.status.status === 'Cancelled') return 'cancelled';
         if (row.status.status === 'Cancelled') ended = true;
+        // Filled only says nothing is left: a delete after a partial fill is listed so too (stocks)
+        if (!gone && row.status.status === 'Filled' && row.order.id === order.id && !otherBookNo(order, row.order.ordno)
+            && row.order.quantity === order.quantity && row.status.cancel_quantity > 0
+            && row.status.deal_quantity + row.status.cancel_quantity === order.quantity) {
+            watch.partial = true; // its fill may not be in the position yet
+            return 'cancelled';
+        }
     } catch (e) {
         if (!gone || (e as { mutationNotStarted?: boolean })?.mutationNotStarted) throw e;
     } finally {

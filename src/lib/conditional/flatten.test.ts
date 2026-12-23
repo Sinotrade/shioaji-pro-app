@@ -630,3 +630,73 @@ describe('flatten hardening', () => {
         expect(r.notSent.join()).toContain('2330：未送出（已過收盤）');
     });
 });
+
+describe('a stock order deleted after a partial fill is listed as Filled', () => {
+    const scope = { type: 'code' as const, codes: ['2330'], account: null };
+    type Counts = { dealt: number; cancelled: number };
+    /** listed before the delete, then its read-back */
+    const setup = (quantity: number, before: Counts, after: Counts, over: Record<string, unknown> = {}, lot = 'Common') => {
+        const row = (status: string, c: Counts, order = {}) => ({ contract: { code: '2330', security_type: 'STK' },
+            order: { id: 's', ordno: 'X0001', account: S, quantity, action: 'Buy', order_lot: lot, ...order },
+            status: { status, deal_quantity: c.dealt, cancel_quantity: c.cancelled, deals: [] } });
+        m.trades.mockImplementation(async (a: Account) => a.account_id === 's1' ? [row(before.dealt ? 'PartFilled' : 'Submitted', before)] : []);
+        m.cancel.mockResolvedValue([{ status: 'fulfilled', value: row('Filled', after, over) }]);
+    };
+    const hold = (shares: () => number) => m.positions.mockImplementation(async (a: Account) =>
+        a.account_id === 's1' ? [{ id: 1, code: '2330', direction: 'Buy', quantity: shares(), cond: 'Cash' }] : []);
+    const run = (over = {}) => executeFlatten(scope, { sleep: noWait, stopConditional: async () => ({ stopped: 0, failed: [] }), ...over });
+    const placed = () => m.place.mock.calls.map(([, action, , quantity, o]) => [action, quantity, o.orderLot ?? 'Common']);
+
+    it('3 lots, 1 dealt, the rest deleted: the lot held is closed', async () => {
+        setup(3, { dealt: 1, cancelled: 0 }, { dealt: 1, cancelled: 2 });
+        hold(() => 1000);
+        expect(await run()).toMatchObject({ cancelled: 1, cancelFailed: [], notSent: [] });
+        expect(placed()).toEqual([['Sell', 1, 'Common']]);
+    });
+
+    it('a fill between the listing and the delete is in what is closed', async () => {
+        setup(3, { dealt: 0, cancelled: 0 }, { dealt: 1, cancelled: 2 });
+        let shares = 2000; // the position shows the new lot a moment later
+        hold(() => shares);
+        const sleep = vi.fn(async () => { shares = 3000; });
+        await run({ sleep });
+        expect(sleep.mock.invocationCallOrder[0]).toBeLessThan(m.positions.mock.invocationCallOrder[0]!);
+        expect(placed()).toEqual([['Sell', 3, 'Common']]);
+    });
+
+    it('reduced before, then the rest deleted; an odd lot counts in shares', async () => {
+        setup(4, { dealt: 1, cancelled: 1 }, { dealt: 1, cancelled: 3 });
+        hold(() => 1000);
+        await run();
+        expect(placed()).toEqual([['Sell', 1, 'Common']]);
+        m.place.mockClear();
+        setup(500, { dealt: 200, cancelled: 0 }, { dealt: 200, cancelled: 300 }, {}, 'IntradayOdd');
+        hold(() => 1200);
+        expect(await run()).toMatchObject({ cancelled: 1, cancelFailed: [] });
+        expect(placed()).toEqual([['Sell', 1, 'Common'], ['Sell', 200, 'IntradayOdd']]);
+    });
+
+    it.each([
+        ['counts that leave a lot open', { dealt: 1, cancelled: 1 }, {}],
+        ['another order id', { dealt: 1, cancelled: 2 }, { id: 'other' }],
+        ['another book number', { dealt: 1, cancelled: 2 }, { ordno: 'X0002' }],
+        ['another quantity', { dealt: 1, cancelled: 2 }, { quantity: 5 }],
+    ])('%s: not confirmed, nothing is closed', async (_name, after, over) => {
+        setup(3, { dealt: 1, cancelled: 0 }, after, over);
+        hold(() => 1000);
+        expect((await run()).cancelFailed).toEqual(['2330 刪單未確認']);
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it('收盤前平倉: closed before the market does, nothing sent once it has', async () => {
+        setup(3, { dealt: 1, cancelled: 0 }, { dealt: 1, cancelled: 2 });
+        hold(() => 1000);
+        await run({ closed: () => false });
+        expect(placed()).toEqual([['Sell', 1, 'Common']]);
+        m.place.mockClear();
+        let closed = false;
+        const r = await run({ closed: () => closed, sleep: async () => { closed = true; } });
+        expect(m.place).not.toHaveBeenCalled();
+        expect(r.notSent.join()).toContain('已過收盤');
+    });
+});
