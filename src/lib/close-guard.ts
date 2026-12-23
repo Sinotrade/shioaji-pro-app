@@ -2,19 +2,23 @@
 // every 平倉／反手 button (持倉 平／反, 批次平倉, 閃電 平倉), across windows:
 // - from the press until its orders are answered, a second press of the same
 //   account + product does nothing (`lockClose`);
-// - after that, closes sent, working or of unknown result keep their quantity
+// - after that, closes the App sent, working or of unknown result keep their quantity
 //   (`closesOut`): 反手 waits for them, 平倉 sends only what they leave.
-// Other orders (ladder, ticket, chart) are never held back here, and working
-// orders can be cancelled at any time.
+// Other working orders (ladder, ticket, a take-profit limit) never stop a
+// close: they are only named in its notice.
 
 import type { Account } from './types/portfolio';
-import type { Action, StockOrderLot } from './types/order';
+import type { AccountedTrade, Action, StockOrderLot } from './types/order';
 import type { CloseGuard } from './trade';
 import type { ClosesOut, SentExit } from './conditional/exit-intent';
 import type { OrderProgram } from './execution/model';
-import { withFlattenLock } from './flash-flatten-restore';
+import { betweenCloses, withFlattenLock } from './flash-flatten-restore';
 import { isOddLot, SHARES_PER_LOT } from './odd-lot';
 import { isOrderRefused } from './order-refusal';
+import { orderNumber } from './order-status-label';
+import { secretMoney } from './privacy';
+import { fmtPrice, fmtStockLots } from './utils/format';
+import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import type { ExitRecord } from './trigger-engine';
 
 type AccountRef = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
@@ -71,18 +75,35 @@ function sentExits(exits: readonly ExitRecord[], programs: readonly OrderProgram
     return out;
 }
 
+const lotUnit = (t: AccountedTrade) => (t.account?.account_type === 'F' ? '口' : isOddLot(t.order.order_lot as StockOrderLot | undefined) ? '股' : '張');
+
 /** Why a close or reverse is not sent, and what to do about it. */
 function blockText(out: ClosesOut, reverse: boolean): string {
     const tail = reverse ? '，現在反手可能多送' : '，已經包含這次要平的數量';
     if (out.unknown) return `前面有平倉單的結果還沒確認${tail}，這次沒有送出。請到委託或條件單面板核對，確認沒有成立就按「我已核對」；沒有列出的，核對後約 2 分鐘可以再按`;
     if (out.protection) return `停損停利的出場單已經送出${tail}，這次沒有送出。等它有結果後再按`;
-    if (out.sending) return `前一筆平倉單還沒反映到持倉${tail}，這次沒有送出。等成交或刪單後再按`;
-    return `場上已有同方向的委託${tail}，這次沒有送出。要改用市價，請先刪掉那筆委託再按`;
+    if (out.order) {
+        const t = out.order;
+        const no = orderNumber(t);
+        return `前一次的平倉委託還掛著：${t.contract.code} ${t.order.action === 'Buy' ? '買進' : '賣出'} ${secretMoney(`${remainingWorkingOrderQuantity(t)} ${lotUnit(t)}`)} @ ${fmtPrice(t.order.price)}${
+            no ? `，委託 #${no}` : ''}。這次沒有送出；先刪除這張平倉委託再${reverse ? '反手' : '平倉'}`;
+    }
+    return `前一筆平倉單還沒反映到持倉${tail}，這次沒有送出。等成交或刪單後再按`;
+}
+
+/** Said with a close that was sent while other orders of its side still rest. */
+export function restingText(units: number, account_type: string, reverse: boolean): string {
+    if (units <= 0) return '';
+    const qty = secretMoney(account_type === 'S' ? fmtStockLots(units) : `${units} 口`);
+    return `；場上還有 ${qty}同方向的委託沒成交，${reverse ? '之後成交會再加大反手後的部位'
+        : account_type === 'S' ? '之後可能因庫存不足被拒' : '之後成交可能反向開新倉'}，不需要請刪單`;
 }
 
 export interface CloseUnits extends CloseGuard {
     /** How much of `units` may go out now; 0 with the reason. */
     room: (units: number) => { units: number; reason: string | null };
+    /** What to say about other working orders of this side ('' when none). */
+    resting: () => string;
 }
 
 /** How long a sent close is watched for a refusal that arrives after the answer. */
@@ -135,6 +156,7 @@ export async function closeGuard(account: AccountRef, code: string, action: Acti
     };
     return {
         room,
+        resting: () => restingText(closesOut(account, code, action, exits()).resting, account.account_type, reverse),
         check: units => {
             const r = room(units);
             return r.reason ?? (r.units < units ? '持倉或在途的平倉單剛剛變了，這次沒有送出；請再按一次' : null);
@@ -146,5 +168,16 @@ export async function closeGuard(account: AccountRef, code: string, action: Acti
                 if (orderId) watchRefusal(orderId, code, reverse ? '反手' : '平倉', { getTradingState, subscribeTradingState, notify });
             };
         },
+    };
+}
+
+/** For a stop restore after an unfilled 平倉 (`closeId`): what tells it that a
+ * newer close is out, and keeps it from running together with one. */
+export async function restoreGuard(account: AccountRef, code: string, closeId: () => string | null) {
+    const { closesOut, closesSent } = await import('./conditional/exit-intent');
+    return {
+        newerCloses: () => ({ sent: closesSent(account, code),
+            out: (['Buy', 'Sell'] as const).some(side => closesOut(account, code, side, [], closeId()).units > 0) }),
+        exclusive: <T>(fn: () => Promise<T>) => betweenCloses(closeLockKey(account, code), fn),
     };
 }

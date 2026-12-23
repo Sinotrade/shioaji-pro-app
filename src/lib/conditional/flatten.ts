@@ -23,7 +23,8 @@ import { ensureContract, getCachedContract } from '../contracts-cache';
 import { secretAccount } from '../privacy';
 import { cancelVerifiedOrder, fetchPositions, fetchTrades } from '../shioaji';
 import { captureServerMode, type ServerModeGuard } from '../server-info-store';
-import { placeQuickOrder } from '../trade';
+import { placeQuickOrder, type CloseGuard } from '../trade';
+import { holdManualExit } from './exit-intent';
 import type { AccountedPosition, Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
@@ -525,6 +526,9 @@ async function readBack(sentFor: { account: Account; order: FlattenOrder }[], qu
     return { left, unread };
 }
 
+/** Tells the 平／反 buttons that this close is out (lib/close-guard); it is never refused here. */
+const HELD: CloseGuard = { check: () => null, hold: o => holdManualExit(o) };
+
 async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: () => void) {
     const contract = await bounded(ensureContract(o.code)).catch(e => {
         throw Object.assign(new Error(`商品資料查詢失敗：${e instanceof Error ? e.message : String(e)}`), { mutationNotStarted: true });
@@ -535,7 +539,7 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
             throw Object.assign(new Error('平倉商品不符'), { mutationNotStarted: true });
         // 範圍市價 + 平倉: the broker refuses closing more than is open
         await placeQuickOrder(contract, o.action, null, o.quantity, {
-            source: 'auto', bypassRisk: true, account, ocType: 'Cover', serverMode, beforeSend,
+            source: 'auto', bypassRisk: true, close: HELD, account, ocType: 'Cover', serverMode, beforeSend,
             futuresPriceType: 'MKP',
         });
         return;
@@ -544,14 +548,14 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     // IntradayOdd limit at the price limit (零股沒有市價)
     const lots = Math.floor(o.quantity / 1000);
     const odd = o.quantity % 1000;
-    if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'auto', bypassRisk: true, account, serverMode, beforeSend });
+    if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'auto', bypassRisk: true, close: HELD, account, serverMode, beforeSend });
     if (odd > 0) {
         // the whole lots already went out: say so (they are read back)
         const partial = lots > 0 ? { partialSent: lots * 1000 } : {};
         const limit = o.action === 'Sell' ? contract.limit_down : contract.limit_up;
         if (!limit || !(limit > 0)) throw Object.assign(new Error(`零股 ${odd} 股需要漲跌停價，未送出`), { mutationNotStarted: true, ...partial });
         try {
-            await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode, beforeSend });
+            await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, close: HELD, account, orderLot: 'IntradayOdd', serverMode, beforeSend });
         } catch (e) {
             throw Object.assign(e instanceof Error ? e : new Error(String(e)), partial);
         }

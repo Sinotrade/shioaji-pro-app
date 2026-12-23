@@ -763,7 +763,7 @@ const pressing = (r: ReactTestRenderer) => { void button(r, '平倉')!.props.onC
 it.each([
     ['the close went out', () => m.place.mockResolvedValue({ order: { id: 'c' }, status: { status: 'Submitted' } })],
     ['the close was not sent', () => m.place.mockRejectedValue(Object.assign(new Error('refused'), { mutationNotStarted: true }))],
-])('期貨平倉: no switching and no second 平倉 until the 停損停利 is back (%s)', async (_name, setup) => {
+])('期貨平倉: no switching until the 停損停利 is back, but 平倉 can be pressed again (%s)', async (_name, setup) => {
     setup();
     m.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }], env: 'e' });
     const back = deferred<string>();
@@ -773,7 +773,7 @@ it.each([
     await act(async () => { pressing(r); });
     expect(m.watch).toHaveBeenCalledTimes(1);
     expect(holds.count).toBe(1);
-    expect(button(r, '平倉')!.props.disabled).toBe(true);
+    expect(button(r, '平倉')!.props.disabled).toBe(false);
     await act(async () => { back.resolve('restored'); });
     expect(holds.count).toBe(0);
     expect(button(r, '平倉')!.props.disabled).toBe(false);

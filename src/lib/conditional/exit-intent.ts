@@ -123,21 +123,31 @@ function workingSide(state: TradingState, a: AccountKey, code: string, action: A
 interface ExitHold { id: string; key: string; units: number; per: number
     /** the held quantity last seen, and how much of this close it already shows */
     held: number; shown: number
-    orderId: string | null; sent: boolean; until: number }
+    orderId: string | null; sent: boolean; until: number
+    /** its order was still open when last looked at (the odd-lot limit may rest all day) */
+    open?: boolean }
 let holds: ExitHold[] = [];
 const HOLD_PENDING_MS = 120_000;
 const HOLD_SENT_MS = 60_000;
 const holdKey = (a: AccountKey, code: string, action: Action) => `${a.account_type}|${a.broker_id}|${a.account_id}|${code}|${action}`;
 
 const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('sj-close-holds') : null;
-channel?.addEventListener('message', ({ data }: MessageEvent<{ id?: unknown; hold?: ExitHold | null }>) => {
+channel?.addEventListener('message', ({ data }: MessageEvent<{ id?: unknown; hold?: ExitHold | null; ask?: boolean }>) => {
+    // a window just opened: tell it what is out
+    if (data?.ask) { for (const h of holds) channel.postMessage({ id: h.id, hold: h }); return; }
     if (typeof data?.id !== 'string') return;
     const known = holds.find(h => h.id === data.id);
     // this window's own count of what the positions already show stays
     putHold(data.id, data.hold && known ? { ...data.hold, held: known.held, shown: known.shown } : data.hold ?? null);
 });
+channel?.postMessage({ ask: true });
 import.meta.hot?.dispose(() => channel?.close());
+/** Closes ever sent per account + product, seen in this window. */
+const sentCount = new Map<string, number>();
+const productOf = (key: string) => key.slice(0, key.lastIndexOf('|'));
+export const closesSent = (a: AccountKey, code: string): number => sentCount.get(productOf(holdKey(a, code, 'Buy'))) ?? 0;
 function putHold(id: string, hold: ExitHold | null, tell = false) {
+    if (hold && !holds.some(h => h.id === id)) sentCount.set(productOf(hold.key), (sentCount.get(productOf(hold.key)) ?? 0) + 1);
     holds = [...holds.filter(h => h.id !== id), ...(hold ? [hold] : [])];
     if (hold) watchPositions();
     if (tell) try { channel?.postMessage({ id, hold }); } catch { /* a closed channel cannot fail an order */ }
@@ -164,7 +174,12 @@ function signedHeld(state: TradingState, key: string): number {
 /** Books what the positions moved since last seen on the closes sent (the
  * ones with fills first), and drops those expired or fully shown. */
 function settleShown(state: TradingState, nowMs: number) {
-    const next = holds.filter(h => h.until > nowMs).map(h => ({ ...h }));
+    const next = holds.map(h => {
+        const t = h.orderId ? state.trades.find(x => x.order.id === h.orderId) : undefined;
+        const open = !!t && closeRemaining(t, nowMs) > 0;
+        // open, or just ended: its fills still have to reach the positions
+        return { ...h, open, until: open || h.open ? Math.max(h.until, nowMs + HOLD_SENT_MS) : h.until };
+    }).filter(h => h.until > nowMs);
     for (const key of new Set(next.map(h => h.key))) {
         const held = signedHeld(state, key);
         const mine = next.filter(h => h.key === key);
@@ -184,7 +199,7 @@ function settleShown(state: TradingState, nowMs: number) {
             }
         }
     }
-    holds = next.filter(h => h.shown < h.units);
+    holds = next.filter(h => h.open || h.shown < h.units);
 }
 
 function liveHolds(state: TradingState, a: AccountKey, code: string, action: Action, nowMs: number): ExitHold[] {
@@ -239,42 +254,49 @@ export function holdManualExit(o: ManualOrderShape, state: TradingState = getTra
 export interface SentExit { account: AccountKey; orderCode: string; action: Action; units: number; orderId?: string; unknown?: boolean }
 
 export interface ClosesOut {
-    /** shares (stocks) or contracts of this side already on their way */
+    /** shares (stocks) or contracts of this side the App itself already sent to close */
     units: number;
-    /** of those: sent, not settled yet */
-    sending: number;
     /** of those: a protection's exit */
     protection: number;
     /** any of them has an unknown result */
     unknown: boolean;
+    /** an own close that rests as a limit order (the odd-lot part): it can be cancelled */
+    order?: AccountedTrade;
+    /** other working orders of this side (ladder, ticket…): never held against a close */
+    resting: number;
 }
 
-/** Closes of this account + product + side already out: sent and not in the
- * positions yet, working (whoever placed them), or of unknown result. A
- * missing order row proves nothing: without one the held close counts. */
-export function closesOut(a: AccountKey, code: string, action: Action, exits: readonly SentExit[] = [],
+/** Closes of this account + product + side the App sent (平／反／批次／閃電／
+ * 全平 buttons, stop／take exits) and that are not in the positions yet,
+ * working or of unknown result. Other working orders are only counted
+ * apart. A missing order row proves nothing: the held close counts.
+ * `except`: an order id to leave out. */
+export function closesOut(a: AccountKey, code: string, action: Action, exits: readonly SentExit[] = [], except: string | null = null,
     state: TradingState = getTradingState(), nowMs = Date.now()): ClosesOut {
-    const mine = liveHolds(state, a, code, action, nowMs);
-    const own = new Set(mine.flatMap(h => h.orderId ? [h.orderId] : []));
-    const listed = new Set(state.trades.map(t => t.order.id));
-    const sending = mine.reduce((s, h) => s + heldUnits(h, state, nowMs), 0);
+    const mine = liveHolds(state, a, code, action, nowMs).filter(h => !except || h.orderId !== except);
+    const own = new Set([...mine.flatMap(h => h.orderId ? [h.orderId] : []), ...(except ? [except] : [])]);
     const rows = state.trades.filter(t => (t.account ? sameAccount(t.account, a) : sameAccount(t.order.account, a))
-        && (t.contract.target_code || t.contract.code) === code && t.order.action === action && !own.has(t.order.id)
-        // not a close: 新倉／當沖 (futures), 融資券 and 當沖先賣 (stocks)
-        && (a.account_type === 'S' ? (!t.order.order_cond || t.order.order_cond === 'Cash') && !t.order.daytrade_short
-            : t.order.octype !== 'New' && t.order.octype !== 'DayTrade'));
-    const working = rows.reduce((s, t) => s + closeRemaining(t, nowMs)
-        * (a.account_type === 'S' && !isOddLot(t.order.order_lot as StockOrderLot | undefined) ? SHARES_PER_LOT : 1), 0);
-    const fired = exits.filter(e => sameAccount(e.account, a) && e.orderCode === code && e.action === action
-        && !(e.orderId && (listed.has(e.orderId) || own.has(e.orderId))));
-    const protection = fired.reduce((s, e) => s + e.units, 0);
-    return { units: sending + working + protection, sending, protection,
-        unknown: mine.some(h => h.sent && !h.orderId) || fired.some(e => e.unknown)
-            || rows.some(t => closeRemaining(t, nowMs) > 0 && (t.status.status === 'Inactive' || unbookedKind(t) === 'unconfirmed')) };
+        && (t.contract.target_code || t.contract.code) === code && t.order.action === action);
+    const unitsOf = (t: AccountedTrade) => closeRemaining(t, nowMs)
+        * (a.account_type === 'S' && !isOddLot(t.order.order_lot as StockOrderLot | undefined) ? SHARES_PER_LOT : 1);
+    const unsettled = (t: AccountedTrade) => t.status.status === 'Inactive' || unbookedKind(t) === 'unconfirmed';
+    // a protection's exit: by its order once that is listed
+    const fired = exits.filter(e => sameAccount(e.account, a) && e.orderCode === code && e.action === action && !(e.orderId && own.has(e.orderId)))
+        .map(e => { const row = e.orderId ? rows.find(t => t.order.id === e.orderId) : undefined; return { ...e, units: row ? unitsOf(row) : e.units }; });
+    const ownRows = rows.filter(t => own.has(t.order.id) && t.order.id !== except && closeRemaining(t, nowMs) > 0);
+    const counted = new Set([...own, ...fired.flatMap(e => e.orderId ? [e.orderId] : [])]);
+    // could still open the other way (or be refused for lack of shares) when filled after the close
+    const resting = rows.filter(t => !counted.has(t.order.id)
+        && (a.account_type !== 'S' || ((!t.order.order_cond || t.order.order_cond === 'Cash') && !t.order.daytrade_short)))
+        .reduce((n, t) => n + unitsOf(t), 0);
+    const protection = fired.reduce((n, e) => n + e.units, 0);
+    return { units: mine.reduce((n, h) => n + heldUnits(h, state, nowMs), 0) + protection, protection, resting,
+        unknown: mine.some(h => h.sent && !h.orderId) || fired.some(e => e.unknown && e.units > 0) || ownRows.some(unsettled),
+        order: ownRows.find(t => t.order.order_type !== 'IOC' && t.order.order_type !== 'FOK' && !unsettled(t)) };
 }
 
 /** Test hook: forget every hold. */
-export function resetManualExitHolds() { holds = []; }
+export function resetManualExitHolds() { holds = []; sentCount.clear(); }
 
 /**
  * #478 Whether a manual order (下單面板, 閃電下單, 平倉／反手, Agent…) only

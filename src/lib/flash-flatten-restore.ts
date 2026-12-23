@@ -91,7 +91,15 @@ export interface WatchDeps {
     notify: (n: { kind: 'ok' | 'err' | 'info'; title: string; body: string }) => void;
     sleep?: (ms: number) => Promise<void>;
     delays?: readonly number[];
+    /** closes sent after this one: how many so far, and whether one is still out */
+    newerCloses?: () => { sent: number; out: boolean };
+    /** runs the restore while no other close is being sent */
+    exclusive?: <T>(fn: () => Promise<T>) => Promise<T>;
 }
+
+/** A newer close went out: its result decides what is left to protect. */
+const NEWER_CLOSE_RETRY_MS = 1_000;
+const NEWER_CLOSE_WAIT_MS = 180_000;
 
 export type WatchOutcome = 'closed' | 'restored' | 'partly' | 'failed' | 'unknown' | 'none';
 
@@ -101,6 +109,7 @@ function bounded<T>(p: Promise<T>, ms = READ_TIMEOUT_MS): Promise<T | null> {
     return Promise.race([p, new Promise<null>(r => setTimeout(() => r(null), ms))]).catch(() => null);
 }
 
+const UNSETTLED_TITLE = '⚡ 平倉結果尚未確定，停損停利未恢復';
 const UNPROTECTED_TAIL = '請到委託與持倉確認，必要時自行設定停損停利';
 
 /** After a 平倉: wait until the close order is final, re-read the position,
@@ -121,10 +130,30 @@ export async function restoreAfterUnfilledClose(before: number, snapshots: reado
         await sleep(d);
     }
     if (!close?.final) {
-        say('⚡ 平倉結果尚未確定，停損停利未恢復', `${code}：平倉單還沒有最終結果，平倉前取消的停損停利沒有恢復（未受保護）。${UNPROTECTED_TAIL}`);
+        say(UNSETTLED_TITLE, `${code}：平倉單還沒有最終結果，平倉前取消的停損停利沒有恢復（未受保護）。${UNPROTECTED_TAIL}`);
         return 'unknown';
     }
     if (close.filled >= Math.abs(before)) return 'closed';
+    // a newer close (平, 反, 閃電) may go out meanwhile, also in another window:
+    // never put stops back on top of it, look again when it has ended
+    const { filled } = close;
+    for (let waited = 0; ; waited += NEWER_CLOSE_RETRY_MS) {
+        const seen = deps.newerCloses?.();
+        const done = seen?.out ? null : await restoreRemaining(before, filled, snapshots, code, unit, deps, sleep, seen?.sent);
+        if (done) return done;
+        if (waited >= NEWER_CLOSE_WAIT_MS) {
+            say(UNSETTLED_TITLE, `${code}：後來的平倉單還沒有最終結果，先前取消的停損停利沒有恢復（未受保護）。${UNPROTECTED_TAIL}`);
+            return 'unknown';
+        }
+        await sleep(NEWER_CLOSE_RETRY_MS);
+    }
+}
+
+/** Reads what is still held and protects it; null: a newer close went out
+ * meanwhile and nothing was put back. */
+async function restoreRemaining(before: number, filled: number, snapshots: readonly ProtectionSnapshot[], code: string, unit: string,
+    deps: WatchDeps, sleep: (ms: number) => Promise<void>, sent: number | undefined): Promise<WatchOutcome | null> {
+    const say = (title: string, body: string) => deps.notify({ kind: 'err', title, body });
     // 2. the position after the final close (a short wait for it to catch up)
     let held: number | null = null;
     for (const d of [0, ...(deps.delays ?? READBACK_DELAYS_MS).slice(0, 2)]) {
@@ -138,7 +167,7 @@ export async function restoreAfterUnfilledClose(before: number, snapshots: reado
     }
     // flat, or the other way round: never protect a position we did not hold
     if (held === 0 || Math.sign(held) !== Math.sign(before)) return 'closed';
-    const remaining = Math.min(Math.abs(held), Math.abs(before) - close.filled);
+    const remaining = Math.min(Math.abs(held), Math.abs(before) - filled);
     if (remaining <= 0) return 'closed';
     if (!(await deps.envOk())) {
         say('⚡ 平倉未成交，停損停利未恢復（未受保護）', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}；伺服器或模擬／正式模式已切換，沒有恢復。${UNPROTECTED_TAIL}`);
@@ -154,16 +183,22 @@ export async function restoreAfterUnfilledClose(before: number, snapshots: reado
     const plan = restorePlan(snapshots.filter(s => s.exitAction === exit), remaining, last);
     let restored = 0;
     const failed: string[] = [];
-    for (const leg of plan.legs) {
-        // each leg binds the environment current when it is created: checked per leg
-        if (!(await deps.envOk())) { failed.push(`${secretMoney(`${leg.quantity} ${unit}`)}（伺服器或模擬／正式模式已切換）`); continue; }
-        try {
-            if (await deps.restore(leg)) restored += leg.quantity;
-            else failed.push(secretMoney(`${leg.quantity} ${unit}`));
-        } catch (e) {
-            failed.push(`${secretMoney(`${leg.quantity} ${unit}`)}（${e instanceof Error ? e.message : String(e)}）`);
+    const putBack = async (): Promise<boolean> => {
+        const now = deps.newerCloses?.();
+        if (now && (now.out || now.sent !== sent)) return false;
+        for (const leg of plan.legs) {
+            // each leg binds the environment current when it is created: checked per leg
+            if (!(await deps.envOk())) { failed.push(`${secretMoney(`${leg.quantity} ${unit}`)}（伺服器或模擬／正式模式已切換）`); continue; }
+            try {
+                if (await deps.restore(leg)) restored += leg.quantity;
+                else failed.push(secretMoney(`${leg.quantity} ${unit}`));
+            } catch (e) {
+                failed.push(`${secretMoney(`${leg.quantity} ${unit}`)}（${e instanceof Error ? e.message : String(e)}）`);
+            }
         }
-    }
+        return true;
+    };
+    if (!(deps.exclusive ? await deps.exclusive(putBack) : await putBack())) return null;
     const what = plan.legs.map(l => `${l.stop !== null ? `停損 ${l.stop}` : ''}${l.stop !== null && l.take !== null ? '・' : ''}${l.take !== null ? `停利 ${l.take}` : ''}`).join('；');
     const timed = snapshots.some(s => s.exitAction === exit && s.timed);
     const notes = [...plan.skipped, ...(failed.length ? [`恢復未確認：${failed.join('、')}`] : [])];
@@ -200,23 +235,49 @@ export async function warnIfStillHeld(beforeShares: number, code: string, deps: 
 
 // ---- one 平倉 at a time per account + product, across windows ----
 
+const webLocks = () => (typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined);
 const localHeld = new Set<string>();
+/** without Web Locks: the stop restore running in this window */
+const localRestore = new Map<string, Promise<unknown>>();
+/** Putting stops back takes a moment; a press waits for it at most this long. */
+const RESTORE_WAIT_MS = 5_000;
+
 /** Runs `fn` holding the account + product's 平倉 lock (also across windows
- * with Web Locks); false when another 平倉 of it is still running or watching. */
+ * with Web Locks); false when another 平倉 of it is still being sent. A stop
+ * restore of it (`betweenCloses`) is finished first, never run together. */
 export async function withFlattenLock(key: string, fn: () => Promise<void>): Promise<boolean> {
     if (localHeld.has(key)) return false;
     localHeld.add(key);
     try {
-        const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
-        if (!locks?.request) { await fn(); return true; }
+        const locks = webLocks();
+        if (!locks?.request) { await localRestore.get(key)?.catch(() => undefined); await fn(); return true; }
         let ran = false;
         await locks.request(`sj-flash-flatten:${key}`, { ifAvailable: true }, async lock => {
             if (!lock) return;
-            ran = true;
-            await fn();
+            const wait = new AbortController();
+            const timer = setTimeout(() => wait.abort(), RESTORE_WAIT_MS);
+            try {
+                await locks.request(`sj-flash-restore:${key}`, { signal: wait.signal }, async () => {
+                    clearTimeout(timer);
+                    ran = true;
+                    await fn();
+                });
+            } catch (e) {
+                if (ran) throw e; // else: the restore did not end in time, nothing was done
+            } finally { clearTimeout(timer); }
         });
         return ran;
     } finally {
         localHeld.delete(key);
     }
+}
+
+/** Runs `fn` while no 平倉 of the product is being sent, in any window. */
+export async function betweenCloses<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const locks = webLocks();
+    if (locks?.request) return await locks.request(`sj-flash-restore:${key}`, fn) as T;
+    while (localHeld.has(key)) await new Promise<void>(r => setTimeout(r, 100));
+    const run = fn();
+    localRestore.set(key, run);
+    try { return await run; } finally { localRestore.delete(key); }
 }

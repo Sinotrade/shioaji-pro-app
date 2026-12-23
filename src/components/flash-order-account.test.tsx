@@ -1,5 +1,6 @@
 import '../test/mock-order-reconciliation';
 import '../test/server-mode-confirmed';
+import '../test/close-guard-open';
 import { operationNotice } from '../test/operation-notice';
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';

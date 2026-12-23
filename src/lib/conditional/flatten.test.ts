@@ -8,7 +8,7 @@ import type { AccountedPosition, Account } from '../types/portfolio';
 const F: Account = { account_type: 'F', broker_id: 'bf', account_id: 'f1', person_id: '', signed: true, username: '' };
 const S: Account = { account_type: 'S', broker_id: 'bs', account_id: 's1', person_id: '', signed: true, username: '' };
 
-const m = vi.hoisted(() => ({
+const m = vi.hoisted(() => ({ hold: vi.fn(),
     trades: vi.fn(),
     positions: vi.fn(),
     cancel: vi.fn(),
@@ -35,6 +35,7 @@ vi.mock('../shioaji', () => ({
     cancelVerifiedOrder: (row: { order: { id: string } }, _a: Account, opts: { beforeSend(): void }) => { m.cancelOpts = opts; m.before(); opts.beforeSend(); m.order.push(`cancel:${row.order.id}`); return m.cancel([row.order.id]).then((r: { status: string; value?: unknown; reason?: unknown }[]) => r[0]!.status === 'fulfilled' ? r[0]!.value : Promise.reject(r[0]!.reason)); },
 }));
 vi.mock('../trade', () => ({ placeQuickOrder: (...a: unknown[]) => { m.order.push(`place:${(a[0] as { code: string }).code}`); return m.place(...a); } }));
+vi.mock('./exit-intent', () => ({ holdManualExit: m.hold }));
 
 const { planFlatten, executeFlatten, loadFlattenPreview, quantityText, closeHowText } = await import('./flatten');
 const noWait = async () => undefined;
@@ -124,6 +125,11 @@ describe('executeFlatten', () => {
         const r = await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional,
             unsettled: (a, code) => first.unsettled!.some(u => u.code === code && u.account.account_id === a.account_id) });
         expect(m.order.filter(o => o.startsWith('cancel') || o.startsWith('place'))).toEqual(['cancel:w2', 'place:MXFJ6']);
+        // the 平／反 buttons know that this close is out; it is never refused itself
+        const { close } = m.place.mock.calls[0]![4] as { close: { check(n: number): string | null; hold(o: unknown): void } };
+        expect(close.check(1)).toBeNull();
+        close.hold({ orderCode: 'MXFJ6' });
+        expect(m.hold).toHaveBeenCalledWith({ orderCode: 'MXFJ6' });
         expect(r.notSent.join()).toContain('前一張平倉的委託結果不明');
     });
 

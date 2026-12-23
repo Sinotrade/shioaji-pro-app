@@ -7,5 +7,6 @@ vi.mock('../lib/close-guard', () => ({
     CLOSE_BUSY: 'busy',
     closeLockKey: () => `test-${Math.random()}`,
     lockClose: async () => () => undefined,
-    closeGuard: async () => ({ room: (units: number) => ({ units, reason: null }), check: () => null, hold: () => () => undefined }),
+    restoreGuard: async () => ({}),
+    closeGuard: async () => ({ room: (units: number) => ({ units, reason: null }), resting: () => '', check: () => null, hold: () => () => undefined }),
 }));

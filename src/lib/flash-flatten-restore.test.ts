@@ -2,7 +2,7 @@
 // 與原保護量為上限、只做一次、不送單；已穿價的那一邊不恢復；查不到持倉或恢復
 // 失敗就明確標示未受保護。
 import { describe, expect, it, vi } from 'vitest';
-import { restoreAfterUnfilledClose, restorePlan, restoreTriggers, warnIfStillHeld, withFlattenLock } from './flash-flatten-restore';
+import { betweenCloses, restoreAfterUnfilledClose, restorePlan, restoreTriggers, warnIfStillHeld, withFlattenLock } from './flash-flatten-restore';
 
 const snap = { exitAction: 'Sell' as const, stop: 95, take: 110, quantity: 2 };
 const noSleep = async () => undefined;
@@ -147,6 +147,24 @@ describe('warnIfStillHeld (stocks: nothing put back)', () => {
 });
 
 describe('withFlattenLock', () => {
+    it('a stop restore and a press never run together: the restore waits for the press, the press for the restore', async () => {
+        const log: string[] = [];
+        let end!: () => void;
+        const first = withFlattenLock('r', async () => { log.push('close'); await new Promise<void>(r => { end = r; }); log.push('answered'); });
+        await vi.waitFor(() => expect(log).toEqual(['close']));
+        let back!: () => void;
+        const restore = betweenCloses('r', async () => { log.push('restore'); await new Promise<void>(r => { back = r; }); log.push('restored'); });
+        end();
+        await first;
+        await vi.waitFor(() => expect(log).toEqual(['close', 'answered', 'restore']));
+        const second = withFlattenLock('r', async () => { log.push('again'); });
+        await new Promise(r => setTimeout(r, 20));
+        expect(log).not.toContain('again');
+        back();
+        await restore;
+        expect(await second).toBe(true);
+        expect(log).toEqual(['close', 'answered', 'restore', 'restored', 'again']);
+    });
     it('one 平倉 per account + product at a time; released afterwards', async () => {
         let release!: () => void;
         const first = withFlattenLock('k', () => new Promise<void>(r => { release = r; }));

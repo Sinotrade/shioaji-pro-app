@@ -4,7 +4,7 @@
 import '../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, AccountedPosition } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
 
@@ -12,7 +12,7 @@ const m = vi.hoisted(() => {
     vi.stubGlobal('window', new EventTarget());
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined });
     return {
-    stock: vi.fn(), future: vi.fn(), notices: [] as { title: string; body: string }[], stops: vi.fn(),
+    stock: vi.fn(), future: vi.fn(), notices: [] as { title: string; body: string }[], stops: vi.fn(), readClose: vi.fn(), readHeld: vi.fn(), restore: vi.fn(),
     exits: [] as unknown[], listeners: new Set<() => void>(),
     state: { positions: [] as unknown[], trades: [] as unknown[], positionIssues: [], queries: {} } as { positions: unknown[]; trades: unknown[]; positionIssues: unknown[]; queries: unknown },
     accounts: [
@@ -33,7 +33,8 @@ vi.mock('../lib/stream', async orig => ({ ...await orig<object>(), getStreamStat
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true, useStreamStatus: () => 'live', useQuote: () => undefined }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: { close: 100 }, book: undefined }) }));
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));
-vi.mock('../lib/flash-conditional', () => ({ flashStopProtections: m.stops }));
+vi.mock('../lib/flash-conditional', () => ({ flashStopProtections: m.stops, flashReadClose: m.readClose, flashReadHeld: m.readHeld, flashRestoreProtection: m.restore,
+    flashLastPrice: async () => 100, flashEnvIs: async () => true }));
 vi.mock('../lib/contracts-cache', async orig => ({ ...await orig<object>(), ensureContract: async (code: string) => contractOf(code) }));
 vi.mock('./bottom-dock-shared', async orig => ({ ...await orig<object>(), useMeasuredWidth: () => ({ ref: { current: null }, width: 1400 }) }));
 
@@ -44,6 +45,7 @@ import { FlashOrder } from './flash-order';
 import { onNotice } from '../lib/trade';
 import { normalizeOrderEvent } from '../lib/order-report';
 import { projectOrderReport } from '../lib/order-projection';
+import { plainText } from '../lib/privacy';
 import { resetManualExitHolds } from '../lib/conditional/exit-intent';
 
 const [S, F] = m.accounts as unknown as [Account, Account];
@@ -142,34 +144,129 @@ it('反 pressed in two windows at once sends one reverse', async () => {
 
 it('反 waits for a stop exit that is already out, listed or not', async () => {
     const r = await pane([lots(1)]);
-    m.exits = [{ account: F, orderCode: 'TMFA7', action: 'Sell', status: 'sending', quantity: 1, filled: 0 }];
+    const exit = { account: F, orderCode: 'TMFA7', action: 'Sell', status: 'sending', quantity: 1, filled: 0 };
+    m.exits = [exit];
     await press(r, '反');
     expect(lastNotice().body).toContain('停損停利的出場單已經送出');
-    m.exits = [];
+    m.exits = [{ ...exit, status: 'working', orderId: 'stop' }];
     show([lots(1)], [row(F, { code: 'TMFA7', action: 'Sell', quantity: 1, order_type: 'ROD' }, 'stop', 'Submitted')]);
     await press(r, '反');
-    expect(lastNotice().body).toContain('先刪掉那筆委託');
+    expect(lastNotice().body).toContain('停損停利的出場單已經送出');
     expect(sent).toEqual([]);
+    patchRow('stop', { status: 'Cancelled', cancel_quantity: 1 });
+    await press(r, '反');
+    expect(sent).toHaveLength(1);
 });
 
-it('平 again while the odd-lot limit order still works sells nothing twice', async () => {
+it('平 again while the odd-lot limit order still works names it; cancelling it frees the rest', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     answer = o => o.order_lot === 'IntradayOdd' ? 'Submitted' : 'Filled';
     const r = await pane([shares(1500)]);
     await press(r, '平');
     show([shares(500)]);
     await press(r, '平');
     expect(sent.map(o => [o.quantity, o.order_lot])).toEqual([[1, 'Common'], [500, 'IntradayOdd']]);
-    expect(lastNotice()).toMatchObject({ title: '平倉未成立（未送出或被券商拒絕）' });
+    expect(lastNotice().title).toBe('平倉未成立（未送出或被券商拒絕）');
+    expect(plainText(lastNotice().body)).toContain(`2330 賣出 500 股 @ 90.00，委託 #${oid(2)}`);
+    expect(lastNotice().body).toContain('先刪除這張平倉委託再平倉');
+    // it may rest for hours: still the App's own close
+    vi.setSystemTime(Date.now() + 2 * 3600_000);
+    await press(r, '平');
+    expect(sent).toHaveLength(2);
+    patchRow(oid(2), { status: 'Cancelled', cancel_quantity: 500 });
+    await press(r, '平');
+    expect(sent[2]).toMatchObject({ quantity: 500, order_lot: 'IntradayOdd' });
 });
 
-it('平 sends only what working closes leave, and orders that open a position do not count', async () => {
+it('平 sends only what its own close leaves', async () => {
     const r = await pane([lots(3)]);
-    show([lots(3)], [row(F, { code: 'TMFA7', action: 'Sell', quantity: 1, order_type: 'ROD', octype: 'Cover' }, 'w', 'Submitted'),
-        row(F, { code: 'TMFA7', action: 'Sell', quantity: 5, order_type: 'ROD', octype: 'New' }, 'n', 'Submitted'),
-        row({ ...F, account_id: 'OTHER' }, { code: 'TMFA7', action: 'Sell', quantity: 3, order_type: 'ROD' }, 'x', 'Submitted')]);
+    show([lots(1)]);
     await press(r, '平');
-    expect(sent.map(o => o.quantity)).toEqual([2]);
+    show([lots(3)]);
+    await press(r, '平');
+    expect(sent.map(o => o.quantity)).toEqual([1, 2]);
     expect(lastNotice().body).toContain('沒有重複送出');
+});
+
+// a far take-profit, ladder or ticket order must not make closing harder
+const ordinary = () => [row(F, { code: 'TMFA7', action: 'Sell', quantity: 3, order_type: 'ROD', octype: 'Auto' }, 'tp', 'Submitted'),
+    row(F, { code: 'TMFA7', action: 'Buy', quantity: 2, order_type: 'ROD' }, 'buy', 'Submitted'),
+    row({ ...F, account_id: 'OTHER' }, { code: 'TMFA7', action: 'Sell', quantity: 3, order_type: 'ROD' }, 'x', 'Submitted')];
+it.each([['平', 3, '可能反向開新倉'], ['反', 6, '加大反手後的部位']] as const)('%s goes out in full over ordinary resting orders, and names them', async (label, quantity, text2) => {
+    const r = await pane([lots(3)]);
+    show([lots(3)], ordinary());
+    await press(r, label);
+    expect(sent.map(o => o.quantity)).toEqual([quantity]);
+    expect(plainText(lastNotice().body)).toContain('場上還有 3 口同方向的委託沒成交');
+    expect(lastNotice().body).toContain(text2);
+});
+
+it('批次 and 閃電 go out in full over ordinary resting orders, and name them', async () => {
+    const r = await pane([lots(3)]);
+    show([lots(3)], ordinary());
+    await act(async () => { r.root.findAllByType('input').find(i => i.props.title === '全選（批次平倉）')!.props.onChange(); });
+    await act(async () => { await r.root.findAllByType(ConfirmButton)[0]!.props.onConfirm(); });
+    await settle();
+    expect(plainText(lastNotice().body)).toContain('TMFA7：場上還有 3 口同方向的委託沒成交');
+    resetManualExitHolds();
+    m.state = { ...m.state, trades: ordinary() };
+    await (await flash([lots(3)], 'TMFA7')).flatten();
+    expect(sent.map(o => o.quantity)).toEqual([3, 3]);
+    expect(plainText(lastNotice().body)).toContain('場上還有 3 口同方向的委託沒成交');
+});
+
+it('a stock take-profit for all shares: 平 still goes out and says the order may be refused', async () => {
+    const r = await pane([shares(1000)]);
+    show([shares(1000)], [row(S, { code: '2330', action: 'Sell', quantity: 1, order_type: 'ROD', order_lot: 'Common' }, 'tp', 'Submitted'),
+        { ...row(S, { code: '2330', action: 'Sell', quantity: 1, order_type: 'ROD', order_lot: 'Common' }, 'short', 'Submitted'),
+            order: { id: 'short', action: 'Sell', quantity: 1, price: 0, order_cond: 'ShortSelling', order_lot: 'Common' } } as never]);
+    await press(r, '平');
+    expect(sent.map(o => o.quantity)).toEqual([1]);
+    expect(plainText(lastNotice().body)).toMatch(/場上還有 1 ?張同方向的委託沒成交，之後可能因庫存不足被拒/);
+});
+
+describe('閃電 平倉 with stops', () => {
+    const stop = { exitAction: 'Sell', stop: 90, take: null, quantity: 2 };
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        m.stops.mockResolvedValueOnce({ stopped: 1, blocked: [], failed: [], restore: [stop], env: 'e' });
+        m.readClose.mockReset().mockResolvedValue({ final: false, filled: 0 });
+        m.readHeld.mockReset().mockResolvedValue(2);
+        m.restore.mockReset().mockResolvedValue(true);
+    });
+    const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); for (let i = 0; i < 20; i++) await new Promise(res => setImmediate(res)); });
+
+    it('can be pressed again as soon as the close has ended, before the stops are back', async () => {
+        const f = await flash([lots(2)], 'TMFA7');
+        await f.flatten();
+        await f.flatten();
+        expect(sent).toHaveLength(1);
+        patchRow(oid(1), { status: 'Cancelled', cancel_quantity: 2 });
+        answer = () => 'Filled';
+        await f.flatten();
+        expect(sent).toHaveLength(2);
+        // the second close took the position: no stop for something not held any more
+        m.readClose.mockResolvedValue({ final: true, filled: 0 });
+        await later(3_000);
+        expect(m.restore).not.toHaveBeenCalled();
+        show([]);
+        m.readHeld.mockResolvedValue(0);
+        await later(10_000);
+        expect(m.restore).not.toHaveBeenCalled();
+    });
+
+    it('puts the stops back when the newer close did not fill either', async () => {
+        const f = await flash([lots(2)], 'TMFA7');
+        await f.flatten();
+        patchRow(oid(1), { status: 'Cancelled', cancel_quantity: 2 });
+        await f.flatten();
+        m.readClose.mockResolvedValue({ final: true, filled: 0 });
+        await later(3_000);
+        expect(m.restore).not.toHaveBeenCalled();
+        patchRow(oid(2), { status: 'Cancelled', cancel_quantity: 2 });
+        await later(3_000);
+        expect(m.restore).toHaveBeenCalledTimes(1);
+    });
 });
 
 it('批次平倉 looks at each row again when its turn comes', async () => {
@@ -242,27 +339,34 @@ it('an unknown result holds the position, then lets go after two minutes', async
     expect(sent).toHaveLength(1);
 });
 
-it('a result to be checked by the user holds until 我已核對', async () => {
+it('an own close with a result to be checked holds until 我已核對', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const r = await pane([shares(1000)]);
-    const t = row(S, { code: '2330', action: 'Sell', quantity: 1, order_type: 'IOC', order_lot: 'Common' }, 'u', 'PendingSubmit');
-    Object.assign(t.status, { status_code: '0', msg: '其他文字', order_ts: Date.now() / 1000 - 600 });
-    t.order.ordno = '00000';
-    show([shares(1000)], [t]);
+    answer = () => 'PendingSubmit';
     await press(r, '平');
-    expect(sent).toHaveLength(0);
-    expect(lastNotice().body).toContain('我已核對');
-    show([shares(1000)], [{ ...t, released: true }]);
+    patchRow(oid(1), { status_code: '0', msg: '其他文字' });
+    (m.state.trades as ReturnType<typeof row>[])[0]!.order.ordno = '00000';
+    show([shares(1000)]);
+    vi.setSystemTime(Date.now() + 600_000);
     await press(r, '平');
     expect(sent).toHaveLength(1);
+    expect(lastNotice().body).toContain('我已核對');
+    show([shares(1000)], m.state.trades.map(t => ({ ...t as object, released: true })));
+    await press(r, '平');
+    expect(sent).toHaveLength(2);
 });
 
 it('a partly filled market order the exchange ended does not block the rest', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const r = await pane([shares(3000)]);
-    const t = row(S, { code: '2330', action: 'Sell', quantity: 3, order_type: 'IOC', order_lot: 'Common' }, 'p', 'PartFilled', 1);
-    t.status.deals[0]!.ts -= 30;
-    show([shares(2000)], [t]);
     await press(r, '平');
-    expect(sent.map(o => o.quantity)).toEqual([2]);
+    patchRow(oid(1), { status: 'PartFilled', deal_quantity: 1, deals: [{ seq: '1', price: 100, quantity: 1, ts: Date.now() / 1000 }] });
+    show([shares(2000)]);
+    await press(r, '平');
+    expect(sent).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 30_000);
+    await press(r, '平');
+    expect(sent.map(o => o.quantity)).toEqual([3, 2]);
 });
 
 it('a close sent in another window counts here', async () => {

@@ -31,7 +31,7 @@ import { clickCondition, DEFAULT_PROTECT, DEFAULT_TRIGGER_SEND, dragProblem, fla
 import { protectWarnings, resolveProtectTicks } from '../lib/flash-protect-ticks';
 import type { TriggerValidity } from '../lib/trigger-engine';
 import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadClose, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
-import { closeGuard, closeLockKey } from '../lib/close-guard';
+import { closeGuard, closeLockKey, restoreGuard } from '../lib/close-guard';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock } from '../lib/flash-flatten-restore';
 import { FlashProtectStrip } from './flash-protect';
 import {
@@ -1795,19 +1795,24 @@ function FlashOrderTw({
         const unit = stock ? '張' : '口';
         const codes = [contract.code, contract.target_code].filter((x): x is string => !!x);
         const net = pos.net;
-        // one 平倉 of this account + product at a time (also across windows),
-        // held until its unfilled-close check has finished
+        // one 平倉 of this account + product at a time (also across windows), held
+        // until it is answered; after that the close itself counts (close-guard) and
+        // the check for an unfilled one runs beside it (`after`)
         // keyed by the tradable contract (TXFR1 → TXFJ6): an alias panel and a direct one share it
         // 從點下去就不能切換（等鎖的期間也算）：鎖拿到後才卸載會先取消停損停利、平倉卻被擋下
         const release = hold();
+        let after: (() => Promise<unknown>) | null = null;
+        let closeId: string | null = null;
         const ran = await withFlattenLock(closeLockKey(account, contract.target_code || contract.code), async () => {
             let stop: Awaited<ReturnType<typeof flashStopProtections>> | null = null;
             // what an unfilled close puts back (futures only: a stock sell trigger without the shares could open a short)
             const restoreFor = () => (stop && !stock ? stop.restore : []);
-            const watch = (readClose: () => Promise<{ final: boolean; filled: number } | null>) => {
+            const watch = async (readClose: () => Promise<{ final: boolean; filled: number } | null>) => {
                 const group = `restore-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
                 let n = 0;
+                const newer = await restoreGuard(account, contract.target_code || contract.code, () => closeId);
                 return restoreAfterUnfilledClose(net, restoreFor(), contract.code, unit, {
+                    ...newer,
                     readClose,
                     readHeld: () => flashReadHeld(account, codes, false),
                     last: () => flashLastPrice(contract.code),
@@ -1842,7 +1847,7 @@ function FlashOrderTw({
                     }
                     return;
                 }
-                let closeId: string | null = null;
+                const resting = guard.resting();
                 if (stock) {
                     await placeStockExitByShares(contract, action, qty, account, { close, isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
                 } else {
@@ -1856,15 +1861,15 @@ function FlashOrderTw({
                     ? `已先取消停損停利（${lots} 張、${shares} 股）；`
                     : lots > 0 ? `已先取消停損停利（${lots} ${unit}）；` : stop.stopped ? '已先取消停損停利；' : '';
                 notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${qty < Math.abs(net) ? '只送還沒有平倉單的數量，其餘已在途；' : ''}${protectedText}請以委託與成交回報確認結果${
-                    restoreFor().length ? '；若沒有成交，會對剩餘部位恢復停損停利' : stock && stop.restore.length ? '；股票的停損停利不會自動恢復' : ''}` });
+                    restoreFor().length ? '；若沒有成交，會對剩餘部位恢復停損停利' : stock && stop.restore.length ? '；股票的停損停利不會自動恢復' : ''}${resting}` });
                 onOrdersChangedRef.current?.();
                 // 股票不會恢復停損停利，送出後只剩核對，可以切換；期貨等停損停利恢復（或確定不用恢復）才放開
                 if (stock) {
                     release();
-                    await stockWatch();
+                    after = stockWatch;
                 } else if (restoreFor().length) {
                     // the close may not fill (IOC): once it is final, put the protection back for what is still held
-                    await watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)));
+                    after = () => watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)));
                 }
             } catch (error) {
                 if (stock) release();
@@ -1881,23 +1886,23 @@ function FlashOrderTw({
                 }
                 // protections were ended but the close did not go out (or was refused): put them back
                 if (stop && (notStarted || accountChangedBeforeSend(error)) && stop.restore.length) {
-                    if (stock) await stockWatch();
-                    else await watch(() => Promise.resolve({ final: true, filled: 0 }));
+                    after = stock ? stockWatch : () => watch(() => Promise.resolve({ final: true, filled: 0 }));
                 } else if (stop && stop.restore.length) {
                     notify({ kind: 'err', title: '⚡ 停損停利已取消（未受保護）', body: `${contract.code}：平倉結果不明，平倉前取消的停損停利沒有恢復。請到委託與持倉確認，必要時自行設定停損停利` });
                 }
             }
-        }).finally(release);
+        }).finally(() => { inflightRef.current.delete(key); force(); });
         try {
-            if (!ran) notify({ kind: 'err', title: '⚡ 平倉未送出', body: '這個商品前一次平倉的結果還在確認中（可能在其他視窗），請稍候再試' });
-        } finally { inflightRef.current.delete(key); force(); }
+            if (!ran) notify({ kind: 'err', title: '⚡ 平倉未送出', body: '這個商品前一次平倉還在送出（可能在其他視窗），請稍候再試' });
+            await (after as (() => Promise<unknown>) | null)?.();
+        } finally { release(); }
     }, [pos, stillPanelAccount, captureContext, hold]);
 
     // ---- render ----
 
     // 畫面也用同一次 render 算出的啟用狀態：換商品／單位／連動的那一刻就顯示鎖定
     const armedView = armedRef.current;
-    // 平倉處理中（含等停損停利恢復）：平倉鈕停用，不是按了沒反應
+    // 平倉送出中：平倉鈕停用，不是按了沒反應
     const flattening = !!activeAccount && inflightRef.current.has(flattenKey(activeAccount));
 
     const lastKey = last !== null ? keyOf(roundToTick(contract, last)) : '';
