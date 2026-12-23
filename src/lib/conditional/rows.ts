@@ -27,7 +27,7 @@ import { isOddLot } from '../odd-lot';
 import { EXIT_UNKNOWN_STATUS } from '../order-outcome';
 import { secretMoney } from '../privacy';
 import type { FlattenLeftover } from './flatten-leftovers';
-import { quantityText } from './flatten-text';
+import { doubtText, quantityText } from './flatten-text';
 
 import type { EndedTrigger, ExitRecord, HistoryEntry, TriggerOrder } from '../trigger-engine';
 import type { RestoreReason } from '../trigger-engine';
@@ -524,7 +524,7 @@ function leftoverRow(l: FlattenLeftover): CondRow {
             ? { text: '前一張平倉結果不明，請先核對委託', tone: 'err' }
             : o.unconfirmed
             ? { text: '平倉結果未能確認，請到持倉核對', tone: 'err' }
-            : o.doubt ? { text: `持倉顯示 ${qty}，但可能還沒扣掉剛才的成交。請先核對庫存；確認再平倉會送出 ${qty}，最多可能多平 ${secretMoney(quantityText(o.market, o.doubt.over))}`, tone: 'err' }
+            : o.doubt ? { text: doubtText(o), tone: 'err' }
             : { text: `仍有 ${qty} 未平倉（可能無對手單或漲跌停）`, tone: 'err' },
         validity: '—',
         account: o.account,

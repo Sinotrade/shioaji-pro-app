@@ -38,6 +38,7 @@ vi.mock('../shioaji', () => ({
 vi.mock('../trade', () => ({ placeQuickOrder: (...a: unknown[]) => { m.order.push(`place:${(a[0] as { code: string }).code}`); return m.place(...a); } }));
 
 const { planFlatten, executeFlatten, loadFlattenPreview, quantityText, closeHowText } = await import('./flatten');
+const { doubtText } = await import('./flatten-text');
 const { heldByFills } = await import('./position-reads');
 const { noteStockRead, resetStockHoldings } = await import('../stock-holdings');
 const { plainText } = await import('../privacy');
@@ -1089,5 +1090,15 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         expect(placed()).toEqual([['Sell', 5, 'Common']]);
         expect(m.order.indexOf('place:2330')).toBeGreaterThan(-1);
         expect(sleep).not.toHaveBeenCalledWith(2000);
+    });
+});
+
+describe('再平倉 of a quantity in doubt says what would happen', () => {
+    it.each([
+        ['Sell', 3000, 3000, '再平倉會送出 3 張；如果還沒更新，這張委託可能整張被退回，不會平倉'],
+        ['Buy', 3000, 3000, '再平倉會送出 3 張；如果還沒更新，可能多買最多 3 張'],
+        ['Sell', 5000, 3000, '再平倉會先送確定的 2 張，其餘再確認一次'],
+    ] as const)('%s %s, %s in doubt', (action, quantity, over, says) => {
+        expect(plainText(doubtText({ market: 'stock', action, quantity, doubt: { over } }))).toContain(says);
     });
 });

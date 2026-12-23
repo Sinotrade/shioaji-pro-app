@@ -271,7 +271,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         {/* 未平倉的部位只在下面那行寫一次 */}
                         {reveal(flattenSummary({ ...result, remaining: [] }))}
                         {result.remaining.length > 0 && <><br /><b className={styles.tone.err}>{reveal(remainingText(result).join('；'))}</b>（已列入需要你處理）</>}
-                        {armed && <><br />請先核對券商庫存。再按一次會依上列持倉數量送出，並可能多平上列的數量</>}
+                        {armed && <><br />請先核對券商庫存，再按一次才會送出</>}
                         {unchecked.length > 0 && <><br /><b className={styles.tone.warn}>{codes(unchecked)} 前一張平倉結果不明，請先核對委託</b>（在條件單面板按「我已核對」後才能再平倉）</>}
                     </span>
                 </div>

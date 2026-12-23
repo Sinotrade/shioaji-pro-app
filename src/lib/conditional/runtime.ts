@@ -17,6 +17,7 @@ import { notify } from '../trade';
 import { getDisplayTriggers, getExits, onTimedFlatten, removeTriggerStrict, setTriggerGroup, setTriggerPaused, type TriggerOrder } from '../trigger-engine';
 import type { AccountRef } from '../bracket-core';
 import { executeFlatten, inScope, quantityText, type FlattenResult, type FlattenScope } from './flatten';
+import { doubtText } from './flatten-text';
 import { recordFlattenLeftovers } from './flatten-leftovers';
 export { remainingScopes } from './flatten-text';
 import { getConditionalSettings } from './settings';
@@ -82,7 +83,7 @@ export function flattenSummary(r: FlattenResult): string {
 export function remainingText(r: Pick<FlattenResult, 'remaining'>): string[] {
     return (r.remaining ?? []).map(o => o.unconfirmed
         ? `${o.code} 平倉結果未能確認，請到持倉核對`
-        : o.doubt ? `${o.code} 持倉顯示 ${o.action === 'Sell' ? '多單' : '空單'} ${secretMoney(quantityText(o.market, o.quantity))}，但可能還沒扣掉剛才的成交，最多可能多平 ${secretMoney(quantityText(o.market, o.doubt.over))}`
+        : o.doubt ? `${o.code} ${doubtText(o)}`
         : `${o.code} 仍有 ${o.action === 'Sell' ? '多單' : '空單'} ${secretMoney(quantityText(o.market, o.quantity))} 未平倉`);
 }
 
