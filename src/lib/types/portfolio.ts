@@ -44,7 +44,8 @@ export type Position = StockPosition | FuturePosition;
 
 // position_unit 回應不含帳戶欄位 — 多帳戶合併查詢時由呼叫端標上來源帳戶，
 // dock 分帳戶檢視／帳戶範圍篩選都靠這個 tag
-export type AccountedPosition = Position & { account?: Account; reconcileReason?: string };
+// `doubtful`（只由 App 計算）：這列股數中最多可能已經賣掉、但持倉查詢還沒扣掉的部分
+export type AccountedPosition = Position & { account?: Account; reconcileReason?: string; doubtful?: number };
 
 export interface AccountBalance {
     acc_balance: number;
