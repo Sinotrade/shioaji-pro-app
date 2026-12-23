@@ -430,6 +430,35 @@ it.each([false, true])('reconciles opposing same-timestamp stock fills rather th
     expect(mocks.positions).toHaveBeenCalledTimes(2);
 });
 
+it('a quantity the reported fills do not explain: the order list is read once, its fill settles the row', async () => {
+    const held = (quantity: number) => mocks.positions.mockResolvedValue([{ ...baseline(), quantity, cond: 'Cash' }]);
+    const read = () => act(async () => { vi.advanceTimersByTime(1500); await store.refreshTradingState('positions'); });
+    held(5000);
+    await read();
+    vi.advanceTimersByTime(6000);
+    await read(); // the fixture's 1000 are gone for good
+    await stockOrder({ action: 'Sell' });
+    const { noteStockOrderConditions } = await import('./stock-order-conditions');
+    noteStockOrderConditions(mocks.account, { seqno: 'new', ordno: 'new' }, { order_cond: 'Cash', daytrade_short: false });
+    vi.advanceTimersByTime(6000);
+    await emit(stockFill({ action: 'Sell', ts: epoch + 15 }));
+    // 2 more lots were sold elsewhere, no report came: 4 are expected
+    const sold = { contract: { code: '2330', security_type: 'STK' }, order: { id: 'other', seqno: 'o', ordno: 'o', action: 'Sell', quantity: 2, order_lot: 'Common', order_cond: 'Cash' },
+        status: { status: 'Filled', deal_quantity: 2, cancel_quantity: 0, deals: [{ seq: 'o1', quantity: 2, price: 100, ts: epoch + 15 }] } };
+    mocks.trades.mockClear().mockResolvedValue([sold]);
+    held(4000 + 500); // neither 5 nor 4 lots: 500 shares too many
+    await read();
+    expect(store.getTradingState().positions[0]).toMatchObject({ quantity: 4500, doubtful: 500 });
+    await recovery();
+    expect(mocks.trades).toHaveBeenCalledTimes(1);
+    held(2000);
+    await read();
+    expect(store.getTradingState().positions[0]).toMatchObject({ quantity: 2000 });
+    expect(store.getTradingState().positions[0]!.doubtful).toBeUndefined();
+    await recovery();
+    expect(mocks.trades).toHaveBeenCalledTimes(1);
+});
+
 it('resolving one futures metadata report retains another pending report in the same book', async () => {
     mocks.account.account_type = 'F';
     mocks.positions.mockResolvedValue([]);
