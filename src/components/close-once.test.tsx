@@ -238,8 +238,12 @@ describe('閃電 平倉 with stops', () => {
 
     it('can be pressed again as soon as the close has ended, before the stops are back', async () => {
         const f = await flash([lots(2)], 'TMFA7');
+        const before = m.stops.mock.calls.length;
         await f.flatten();
+        expect(m.stops.mock.calls.length - before).toBe(1);
         await f.flatten();
+        // the refused press leaves the stops alone
+        expect(m.stops.mock.calls.length - before).toBe(1);
         expect(sent).toHaveLength(1);
         patchRow(oid(1), { status: 'Cancelled', cancel_quantity: 2 });
         answer = () => 'Filled';

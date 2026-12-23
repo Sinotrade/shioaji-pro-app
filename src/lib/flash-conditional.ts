@@ -81,10 +81,16 @@ export async function flashStopProtections(scope: Omit<ProtectionScope, 'env'>):
 
 /** #216 put a protection back after an unfilled 平倉: an OCO of protective
  * stop / take (futures close only), or one leg. Sends nothing by itself. */
-export async function flashRestoreProtection(legs: NewTrigger[], contract: ContractBase, account: Account): Promise<boolean> {
-    const { addTrigger, addTriggerGroup } = await import('./trigger-engine');
-    if (legs.length === 1) return !!(await addTrigger(legs[0]!, contract, { account }));
-    return !!(await addTriggerGroup(legs, contract, { account }));
+export async function flashRestoreProtection(legs: NewTrigger[], contract: ContractBase, account: Account): Promise<false | { present: () => boolean; remove: () => Promise<void> }> {
+    const { addTrigger, addTriggerGroup, getDisplayTriggers, removeTriggerStrict, setTriggerGroup } = await import('./trigger-engine');
+    const one = legs.length === 1 ? await addTrigger(legs[0]!, contract, { account }) : null;
+    const made = legs.length === 1 ? (one ? [one] : null) : await addTriggerGroup(legs, contract, { account });
+    if (!made?.length) return false;
+    const ids = made.map(t => t.id);
+    return {
+        present: () => getDisplayTriggers().some(t => ids.includes(t.id)),
+        remove: () => (ids.length === 1 ? removeTriggerStrict(ids[0]!) : setTriggerGroup(ids, 'remove')),
+    };
 }
 
 /** #216 the account's signed position in `codes` read from the broker now

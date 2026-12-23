@@ -178,6 +178,6 @@ export async function restoreGuard(account: AccountRef, code: string, closeId: (
     return {
         newerCloses: () => ({ sent: closesSent(account, code),
             out: (['Buy', 'Sell'] as const).some(side => closesOut(account, code, side, [], closeId()).units > 0) }),
-        exclusive: <T>(fn: () => Promise<T>) => betweenCloses(closeLockKey(account, code), fn),
+        exclusive: <T>(fn: (taken: () => boolean) => Promise<T>) => betweenCloses(closeLockKey(account, code), fn),
     };
 }

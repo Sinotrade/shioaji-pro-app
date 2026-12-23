@@ -1,7 +1,7 @@
 // 閃電平倉沒有成交時，對仍持有的部位恢復原本的停損停利：重查持倉、以可平倉量
 // 與原保護量為上限、只做一次、不送單；已穿價的那一邊不恢復；查不到持倉或恢復
 // 失敗就明確標示未受保護。
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { betweenCloses, restoreAfterUnfilledClose, restorePlan, restoreTriggers, warnIfStillHeld, withFlattenLock } from './flash-flatten-restore';
 
 const snap = { exitAction: 'Sell' as const, stop: 95, take: 110, quantity: 2 };
@@ -143,6 +143,72 @@ describe('warnIfStillHeld (stocks: nothing put back)', () => {
         const quiet = vi.fn();
         expect(await warnIfStillHeld(1500, '2330', { readHeld: async () => 0, notify: quiet, sleep: noSleep })).toBe(false);
         expect(quiet).not.toHaveBeenCalled();
+    });
+});
+
+describe.each([['Web Locks', true], ['no Web Locks', false]])('a press during a hanging stop restore (%s)', (_n, web) => {
+    const legs = [snap, { ...snap, stop: 94 }];
+    /** one restore whose leg number `hang` (0-based) does not answer until told */
+    const setup = async (key: string, hang: number, present: () => boolean) => {
+        if (!web) vi.stubGlobal('navigator', {});
+        const held = { now: 4 as number };
+        const closes = { sent: 1, out: false };
+        const remove = vi.fn(async () => undefined);
+        const notes: string[] = [];
+        let land!: (v: unknown) => void;
+        let n = 0;
+        const restore = vi.fn((_leg: { stop: number | null }): Promise<never> => (n++ === hang ? new Promise(r => { land = r as never; }) : Promise.resolve({ present: () => true, remove })) as Promise<never>);
+        const done = restoreAfterUnfilledClose(4, legs, 'TMFA7', '口', {
+            readClose: async () => ({ final: true, filled: 0 }), readHeld: async () => held.now, last: () => 100, envOk: () => true,
+            restore, notify: x => { notes.push(x.title); }, delays: [0], sleep: ms => new Promise(r => setTimeout(r, Math.min(ms, 20))),
+            newerCloses: () => closes, exclusive: fn => betweenCloses(key, fn),
+        });
+        await vi.waitFor(() => expect(restore).toHaveBeenCalledTimes(hang + 1));
+        return { held, closes, remove, notes, restore, done, land: () => land({ present, remove }), lost: () => land(false) };
+    };
+    const send = (key: string, t: { closes: { sent: number; out: boolean } }) => withFlattenLock(key, async () => { t.closes.sent += 1; t.closes.out = true; });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('sends the close; a stop that lands late is removed and nothing is left when the position is gone', async () => {
+        const t = await setup(`late${web}`, 0, () => true);
+        expect(await send(`late${web}`, t)).toBe(true);
+        t.land();
+        await vi.waitFor(() => expect(t.remove).toHaveBeenCalledTimes(1));
+        t.held.now = 0;
+        t.closes.out = false;
+        expect(await t.done).toBe('closed');
+        expect(t.restore).toHaveBeenCalledTimes(1);
+    });
+
+    it('puts back only what is missing when the newer close did not fill', async () => {
+        const t = await setup(`miss${web}`, 1, () => true);
+        expect(await send(`miss${web}`, t)).toBe(true);
+        t.land();
+        await vi.waitFor(() => expect(t.remove).toHaveBeenCalledTimes(1));
+        t.closes.out = false;
+        expect(await t.done).toBe('restored');
+        expect(t.restore.mock.calls.map(c => c[0].stop)).toEqual([95, 94, 94]);
+    });
+
+    it('leaves a stop to the newer close when that has ended it already', async () => {
+        const t = await setup(`own${web}`, 1, () => false);
+        expect(await send(`own${web}`, t)).toBe(true);
+        t.land();
+        await new Promise(r => setTimeout(r, 50));
+        t.closes.out = false;
+        expect(await t.done).toBe('closed');
+        expect(t.remove).not.toHaveBeenCalled();
+        expect(t.restore).toHaveBeenCalledTimes(2);
+    });
+
+    it('says so when it is not known whether the late stop was made', async () => {
+        const t = await setup(`lost${web}`, 1, () => true);
+        expect(await send(`lost${web}`, t)).toBe(true);
+        t.lost();
+        t.held.now = 0;
+        t.closes.out = false;
+        expect(await t.done).toBe('closed');
+        expect(t.notes).toContain('停損停利請核對');
     });
 });
 
