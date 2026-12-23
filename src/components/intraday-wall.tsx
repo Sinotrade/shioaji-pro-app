@@ -1,6 +1,7 @@
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
+import { quotaMessage } from '../lib/quote-quota';
 // src/components/intraday-wall.tsx — 當日走勢牆: a grid of compact
 // intraday (分時) charts driven by a chosen watchlist, with a
 // configurable layout (cols×rows) and paging when the list doesn't fit.
@@ -26,9 +27,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuote } from '../hooks/use-stream';
 import { ensureContract } from '../lib/contracts-cache';
 import { colorWithOpacity } from '../lib/indicator-defs';
-import { limitStateOf } from '../lib/limit-state';
+import { limitStateOf, windowValues } from '../lib/limit-state';
 import {
     CLOSE_GRACE,
+    pastSessionReference,
     sessionMinutes,
     sessionWindowFor,
     tickBucket,
@@ -235,6 +237,7 @@ function MiniIntraday({
     } | null>(null);
     const [reloadSeq, setReloadSeq] = useState(0);
     const [empty, setEmpty] = useState(false);
+    const [historyQuota, setHistoryQuota] = useState<string | null>(null); // 流量用完的說明（#650）
     const [loading, setLoading] = useState(true);
 
     const quote = useQuote(contract.code);
@@ -423,6 +426,22 @@ function MiniIntraday({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [themeKey, dispKey, isIndex]);
 
+    const paintRef = (ref: number, win: SessionWindow) => {
+        refPriceRef.current = ref;
+        priceRef.current?.applyOptions({
+            baseValue: { type: 'price', price: ref },
+        });
+        const minutes = sessionMinutes(win);
+        fillerRef.current?.setData(
+            minutes.map((m, i) =>
+                i === 0 || i === minutes.length - 1
+                    ? { time: m as UTCTimestamp, value: ref }
+                    : { time: m as UTCTimestamp },
+            ),
+        );
+        refLineRef.current?.applyOptions({ price: ref });
+    };
+
     useEffect(() => {
         const loadKey = `${contract.code}|${reloadSeq}|${themeKey}|${dispKey}`;
         loadedRef.current = '';
@@ -441,6 +460,7 @@ function MiniIntraday({
             disp.scale === 'mem' ? resolveScaleMode(contract) : disp.scale;
         setLoading(true);
         setEmpty(false);
+        setHistoryQuota(null);
         let cancelled = false;
         let stopWaiting = () => {};
         // 價格/美國線/均價/量能資料清空（filler 時段軸另外處理）
@@ -459,8 +479,6 @@ function MiniIntraday({
             // 圖上殘留的前一次資料（換時段自動重載時是上一段走勢）；
             // live 累計狀態已歸零，從現在開始重畫
             clearSeries();
-            const ref = Number(contract.reference);
-            if (!Number.isFinite(ref) || ref <= 0) return;
             const pend =
                 pendingWinRef.current?.code === contract.code
                     ? pendingWinRef.current.start
@@ -469,21 +487,14 @@ function MiniIntraday({
                 contract.security_type,
                 pend > 0 ? pend + 60 : nowWallClockUtc(),
             );
-            refPriceRef.current = ref;
-            priceRef.current.applyOptions({
-                baseValue: { type: 'price', price: ref },
-            });
-            const minutes = sessionMinutes(win);
-            fillerRef.current.setData(
-                minutes.map((m, i) =>
-                    i === 0 || i === minutes.length - 1
-                        ? { time: m as UTCTimestamp, value: ref }
-                        : { time: m as UTCTimestamp },
-                ),
-            );
-            refLineRef.current?.applyOptions({ price: ref });
-            const lu = Number(contract.limit_up);
-            const ld = Number(contract.limit_down);
+            const values = windowValues(contract, win);
+            const ref = Number(values.reference);
+            // 選擇權夜盤沒有參考價：先開空框架，第一筆成交再畫平盤線（#659）
+            if (ref > 0) paintRef(ref, win);
+            else if (!(Number(contract.reference) > 0)) return;
+            else fillerRef.current.setData([]);
+            const lu = values.up;
+            const ld = values.down;
             if (Number.isFinite(lu) && Number.isFinite(ld) && lu > ld && ld > 0) {
                 limitsRef.current = { up: lu, down: ld };
             }
@@ -524,8 +535,10 @@ function MiniIntraday({
                 for (const b of bars) {
                     if (b.time > win.end) b.time = win.end;
                 }
+                const values = windowValues(contract, win);
                 const ref =
-                    Number(contract.reference) ||
+                    Number(values.reference) ||
+                    (Number(contract.reference) > 0 ? pastSessionReference(contract.security_type, all, win) : null) ||
                     bars[0]?.open ||
                     last?.close ||
                     0;
@@ -534,8 +547,8 @@ function MiniIntraday({
                     return;
                 }
                 refPriceRef.current = ref;
-                const lu = Number(contract.limit_up);
-                const ld = Number(contract.limit_down);
+                const lu = values.up;
+                const ld = values.down;
                 if (
                     Number.isFinite(lu) &&
                     Number.isFinite(ld) &&
@@ -667,6 +680,7 @@ function MiniIntraday({
                     { contract, start: dateStrOffset(4), end: dateStrOffset(-1), revision: reloadSeq }, setReloadSeq);
                 scaffoldEmptyFrame();
                 setEmpty(true);
+                setHistoryQuota(quotaMessage(error));
             })
             .finally(() => {
                 if (!cancelled) setLoading(false);
@@ -716,6 +730,8 @@ function MiniIntraday({
         if (label < lastLabelRef.current) return;
         const chg = Number(quote?.tick?.price_chg);
         if (quote?.tick && Number.isFinite(chg) && p - chg > 0) {
+            // 選擇權夜盤的平盤線是用日盤收盤或還沒畫：換成交易所的參考價
+            if (contract.security_type === 'OPT' && Math.abs(p - chg - refPriceRef.current) > 1e-9) paintRef(p - chg, win);
             refPriceRef.current = p - chg;
         } else if (quote?.index) {
             const r = Number(quote.index.reference);
@@ -796,7 +812,7 @@ function MiniIntraday({
             )}
             {empty && !loading && (
                 <div className={styles.centerMsg} style={{ position: 'absolute', inset: 0 }}>
-                    <AsyncStatus phase='empty' text='無資料' className={panel.mono} />
+                    <AsyncStatus phase={historyQuota ? 'error' : 'empty'} text={historyQuota ?? '無資料'} className={panel.mono} />
                 </div>
             )}
         </div>

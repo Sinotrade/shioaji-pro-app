@@ -10,7 +10,7 @@
 // read, never more; a product whose cancel is not confirmed is not closed.
 // 改這裡之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
-import { isSharedOrder, SharedOrderError, SHARED_ORDER_REASON } from '../shared-order';
+import { isSharedOrder, otherBookNo, SharedOrderError, SHARED_ORDER_REASON } from '../shared-order';
 import { createAccountQuery } from '../account-query';
 import { cancelledByQuantity, readWithin } from '../cancel-verification';
 import { canTrade } from '../account-tradable';
@@ -29,7 +29,8 @@ import type { AccountedPosition, Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 
-import { accountKey, cashShares, closable, dealtLots, FILL_SHOWN_MS, fillKey, heldByFills, lotsInDoubt, notePositions, productOf } from './position-reads';
+import { accountKey, cashShares, closable, dealtLots, fillKey, heldByFills, lotsInDoubt, productOf } from './position-reads';
+import { DEAL_SHOWN_MS, noteStockRead } from '../stock-holdings';
 
 export { closeHowText, quantityText } from './flatten-text';
 
@@ -180,7 +181,7 @@ export async function loadFlattenPreview(scope: FlattenScope): Promise<FlattenPr
         const asked = Date.now();
         try {
             const [rows, trades] = await Promise.all([
-                query.read(type, account, current => fetchPositions(type, current)).then(rows => { notePositions(account, rows, asked); return rows; }),
+                query.read(type, account, current => fetchPositions(type, current)).then(rows => { noteStockRead(account, rows, asked); return rows; }),
                 query.read(type, account, current => fetchTrades(type, current, { refresh: true })),
             ]);
             out.positions.push(...rows.map(r => ({ ...r, account })));
@@ -286,7 +287,7 @@ async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerMo
                 if (r.market !== 'futures' || !reportAccountMatches(r, account as AccountRef)
                     || (r.kind === 'order' ? r.id : r.tradeId) !== order.id || r.seqno === '000000'
                     || (r.seqno && order.seqno && r.seqno !== order.seqno)
-                    || (r.ordno && order.ordno && r.ordno !== order.ordno && orderLookupOrdno(r) !== order.ordno)
+                    || (otherBookNo(order, r.ordno) && otherBookNo(order, orderLookupOrdno(r)))
                     || detail?.combo || detail?.subaccount) return;
                 if (r.kind === 'order') {
                     if (r.opType !== 'Cancel') return;
@@ -373,7 +374,8 @@ function freshFills(trades: Trade[], first: Trade[]): Set<string> {
 }
 
 /** The fills per product that the last read may not show; so are a fill counted
- * without its detail and one not in the `first` listing yet. */
+ * without its detail and one not in the `first` listing yet. None (0) for one
+ * that was shown: an old answer may still come again. */
 function recentFills(trades: Trade[], first: Trade[], scope: FlattenScope, account: Account): Map<string, Recent> {
     const recent = new Map<string, Recent>();
     const known = new Map(first.map(t => [t.order.id, dealtLots(t)]));
@@ -383,11 +385,11 @@ function recentFills(trades: Trade[], first: Trade[], scope: FlattenScope, accou
         if (!inScope(scope, account as AccountRef, code) || !cashShares(t, 1)) continue;
         const { lots, seqs } = lotsInDoubt(account, t, fresh);
         const shares = cashShares(t, Math.max(lots, dealtLots(t) - (known.get(t.order.id) ?? 0)));
-        if (!shares) continue;
+        if (!dealtLots(t)) continue;
         const r = recent.get(code) ?? { buys: 0, sells: 0, ids: [], last: 0 };
         const last = (t.status.deals ?? []).reduce((a, d) => Math.max(a, d.ts * 1000), lots > 0 && !seqs.length ? Date.now() : 0);
         recent.set(code, { buys: r.buys + Math.max(0, shares), sells: r.sells + Math.min(0, shares),
-            ids: [...r.ids, `${t.order.id}:${shares}:${seqs.join(',')}`].sort(), last: Math.max(r.last, last) });
+            ids: shares ? [...r.ids, `${t.order.id}:${shares}:${seqs.join(',')}`].sort() : r.ids, last: Math.max(r.last, last) });
     }
     return recent;
 }
@@ -507,7 +509,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
             for (let i = 0; i < 3; i++) {
                 asked = Date.now();
                 const shares = await readWithin(query.read(type, account, a => fetchPositions(type, a, BASELINE_TIMEOUT_MS)), BASELINE_TIMEOUT_MS)
-                    .then(rows => { notePositions(account, rows, asked); return heldShares(planFlatten(rows.map(r => ({ ...r, account })), scope)); }, () => null);
+                    .then(rows => { noteStockRead(account, rows, asked); return heldShares(planFlatten(rows.map(r => ({ ...r, account })), scope)); }, () => null);
                 const again = shares && await list(account).catch(() => null);
                 if (!again) break;
                 const same = sameFills(owned, again);
@@ -579,7 +581,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 const rows = doubt && base ? await list(account, BASELINE_TIMEOUT_MS).catch(() => null) : null;
                 const asked = Date.now();
                 const raw = await bounded(query.read(type, account, current => fetchPositions(type, current)));
-                notePositions(account, raw, asked);
+                noteStockRead(account, raw, asked);
                 plan = planFlatten(raw.map(r => ({ ...r, account })), scope);
                 const now = heldShares(plan);
                 const added = filledSince(doubt?.rows ?? [], rows ?? [], watch.stock, prefix);
@@ -607,7 +609,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                         open ||= Math.abs(n) < Math.abs(since.held + since.buys + since.sells) && i < 2;
                     } else if (left !== n) {
                         unsure.add(code);
-                        open ||= Date.now() - recent.last > FILL_SHOWN_MS && Date.now() - started < SECOND_READ_MS;
+                        open ||= Date.now() - recent.last > DEAL_SHOWN_MS && Date.now() - started < SECOND_READ_MS;
                     }
                 }
                 if (!open) break;
@@ -749,7 +751,7 @@ async function readBack(sentFor: { account: Account; order: FlattenOrder }[], qu
             try {
                 const asked = Date.now();
                 const raw = await bounded(query.read(type, account, current => fetchPositions(type, current)));
-                notePositions(account, raw, asked);
+                noteStockRead(account, raw, asked);
                 const codes = orders.map(o => o.code);
                 const plan = planFlatten(raw.map(r => ({ ...r, account })), { type: 'code', codes, account: account as AccountRef });
                 left.push(...plan.orders);

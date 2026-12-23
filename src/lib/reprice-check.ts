@@ -6,8 +6,9 @@
 
 import { isWarrantContract } from './contract-market';
 import { ensureContract } from './contracts-cache';
-import { beyondWidenedLimits, hasPriceLimits, limitsCurrent } from './limit-state';
+import { beyondWidenedLimits, hasPriceLimits, limitsCurrent, optionTypoAgainst, sessionValuesKnown } from './limit-state';
 import { resolveContract } from './shioaji';
+import { getQuote } from './stream';
 import { bandTickFor, ensureTickBands } from './tick-bands';
 import type { ContractInfo } from './types/contract';
 import type { Trade } from './types/order';
@@ -19,6 +20,8 @@ export const REPRICE_CHECK_MS = 1_000;
 
 function limitProblem(c: ContractInfo, price: number, now: number): string | null {
     if (c.security_type === 'FUT' || c.security_type === 'OPT') {
+        const live = optionTypoAgainst(c, price, getQuote(c.code), now);
+        if (live !== null) return `委託價 ${fmtNum(price)} 離現價 ${fmtNum(live)} 太遠，請確認有沒有打錯，未送出改價`;
         return beyondWidenedLimits(c, price, now) ? `委託價 ${fmtNum(price)} 離參考價 ${fmtNum(c.reference)} 太遠，請確認有沒有打錯，未送出改價` : null;
     }
     if (!hasPriceLimits(c) || !limitsCurrent(c, now)) return null;
@@ -50,6 +53,8 @@ async function contractProblem(trade: Pick<Trade, 'contract'>, price: number): P
     }
     // App 記著的可能是換檔前的參考價與漲跌停：不是當天的，或超出範圍時，以重新查到的為準
     const now = Date.now();
+    // 選擇權夜盤沒有自己的漲跌停，重查也一樣：直接和即時價比
+    if (!sessionValuesKnown({ security_type: contract.security_type }, now)) return limitProblem(contract, price, now);
     if (limitsCurrent(contract, now) && !limitProblem(contract, price, now)) return null;
     return limitProblem(await resolveContract(code, type), price, now);
 }

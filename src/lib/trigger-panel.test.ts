@@ -43,7 +43,7 @@ vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContrac
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: [],
     queries: { positions: { updatedAt: null, needsReconcile: false, error: null } } }) }));
-vi.mock('./shioaji', () => ({ fetchTrades: async () => (m as unknown as { trades?: unknown[] }).trades ?? [] }));
+vi.mock('./shioaji', () => ({ fetchTrades: vi.fn(async () => (m as unknown as { trades?: unknown[] }).trades ?? []) }));
 vi.mock('./protection-env', () => {
     const envBase = (env: string) => env.slice(0, env.lastIndexOf('|'));
     return {
@@ -459,6 +459,194 @@ describe('二擇一 (#226)', () => {
     });
 });
 
+describe('the server gave no answer in time: the order may stand', () => {
+    const unknown = (orderId?: string) => m.place.mockRejectedValueOnce(Object.assign(new Error('處理中, 請再確認委託狀態'), { mutationOutcomeUnknown: true, orderId }));
+    const list = (...rows: unknown[]) => { (m as unknown as { trades: unknown[] }).trades = rows; };
+    const row = (status: string, dealt = 0, cancelled = 0) => ({ order: { id: 'late', account: null }, status: { status, deal_quantity: dealt, cancel_quantity: cancelled,
+        ...(status === 'Failed' ? { status_code: '88', msg: '額度不足' } : {}), deals: dealt ? [{ seq: 's1', quantity: dealt, price: 48400, ts: 1 }] : [] } });
+    const pair = async (orderId?: string) => {
+        list();
+        await boot();
+        await engine.addTriggerGroup([
+            { code: 'TXFR1', condition: 'above', price: 48400, action: 'Buy', quantity: 2, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+            { code: 'TXFR1', condition: 'below', price: 47900, action: 'Sell', quantity: 2, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+        ], TXF as never);
+        await tick(48200);
+        unknown(orderId);
+        await tick(48400);
+    };
+    const sent = { at: 0, code: 'TXFJ6', action: 'Buy', price: 0, quantity: 2, price_type: 'MKP' };
+    const late = (id: string, over: Record<string, unknown> = {}, ts = Date.now() / 1000) => ({ contract: { code: 'TXFJ6' },
+        order: { id, account: null, action: 'Buy', price: 0, quantity: 2, price_type: 'MKP', ...over },
+        status: { status: 'Filled', order_ts: ts, deal_quantity: 2, cancel_quantity: 0, deals: [{ seq: 's1', quantity: 2, price: 48400, ts: 1 }] } });
+    /** As placeQuickOrder fails when the answer has no order id. */
+    const pairWithoutId = async () => {
+        list();
+        await boot();
+        const refusal = await import('./order-refusal');
+        m.place.mockImplementationOnce(() => refusal.rememberSent({ ...sent, at: Date.now() }, Promise.reject(
+            refusal.resultUnknownError({ status: { status: 'Failed', status_code: '74010', msg: '處理中, 請再確認委託狀態' }, order: { id: '' } }))));
+        await engine.addTriggerGroup([
+            { code: 'TXFR1', condition: 'above', price: 48400, action: 'Buy', quantity: 2, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+            { code: 'TXFR1', condition: 'below', price: 47900, action: 'Sell', quantity: 2, kind: 'stop', role: 'entry', group: 'g', ocoMode: 'fill' },
+        ], TXF as never);
+        await tick(48200);
+        await tick(48400);
+        return refusal;
+    };
+    const looked = () => vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS.reduce((a, b) => a + b, 0) + 100);
+    afterEach(() => list());
+
+    it('the other side stays paused, nothing is sent again', async () => {
+        await pair();
+        await looked();
+        await tick(47800);
+        await tick(48500);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(only().ocoLock).toBeTruthy();
+        expect(engine.getExits()[0]!.status).toBe('unknown');
+        await engine.acknowledgeExit(engine.getExits()[0]!.id); // 我已核對
+        await flush();
+        expect(engine.getExits()[0]!.acknowledged).toBe(true);
+    });
+
+    it('settled by its id from the order list: filled, the other side ends', async () => {
+        await pair('late');
+        list(row('Inactive'));
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[0]! + 10);
+        expect(engine.getExits()[0]!.status).toBe('unknown');
+        list(row('Submitted'));
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[1]! + 10);
+        expect(engine.getExits()[0]!.status).toBe('working');
+        list(row('Filled', 2));
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[2]! + 10);
+        expect(engine.getExits()[0]!.status).toBe('filled');
+        expect(engine.getTriggers()).toHaveLength(0);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('the list is read once at each look, never right after the send', async () => {
+        const reads = vi.mocked((await import('./shioaji')).fetchTrades);
+        await pairWithoutId();
+        const before = reads.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[0]! - 10);
+        expect(reads.mock.calls.length).toBe(before);
+        list(late('new-id'));
+        await vi.advanceTimersByTimeAsync(20);
+        expect(reads.mock.calls.length).toBe(before + 1);
+        expect(engine.getExits()[0]).toMatchObject({ orderId: 'new-id', status: 'filled' });
+    });
+
+    it('no id in the answer: the one listed order with the same content settles it', async () => {
+        await pairWithoutId();
+        const before = Date.now() / 1000 - 60;
+        list(late('earlier', {}, before), late('other-size', { quantity: 1 }), late('tagged', { custom_field: 'grid' }), late('new-id'));
+        await looked();
+        expect(engine.getExits()[0]).toMatchObject({ orderId: 'new-id', status: 'filled' });
+        expect(engine.getTriggers()).toHaveLength(0);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['two listed orders', 'two unknown sends', 'the same order placed by hand, its answer on the way', 'an order this app got an answer for'])('no id and %s: nothing is guessed', async why => {
+        const refusal = await pairWithoutId();
+        list(late('new-id'), ...(why === 'two listed orders' ? [late('new-id-2')] : []));
+        if (why === 'two unknown sends') await refusal.rememberSent({ ...sent, at: Date.now() }, Promise.reject(new Error('timeout'))).catch(() => undefined);
+        if (why.startsWith('the same')) void refusal.rememberSent({ ...sent, at: Date.now() }, new Promise(() => undefined));
+        if (why.startsWith('an order')) (await import('./trade-observations')).observeTradeResponse(late('new-id') as never);
+        await looked();
+        expect(engine.getExits()[0]).toMatchObject({ status: 'unknown' });
+        expect(engine.getExits()[0]!.orderId).toBeUndefined();
+        expect(only().ocoLock).toBeTruthy();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    const ENDED = {
+        cancelled: { status: 'Cancelled', deal_quantity: 0, cancel_quantity: 2, deals: [] },
+        'refused with a reason': { status: 'Failed', status_code: '88', msg: '額度不足', deal_quantity: 0, deals: [] },
+        'cancelled after a part was filled': { status: 'Cancelled', deal_quantity: 1, cancel_quantity: 1, deals: [{ seq: 's1', quantity: 1, price: 48400, ts: 1 }] },
+    };
+    const ended = (id: string, how: keyof typeof ENDED, ts?: number) => { const o = late(id, {}, ts); return { ...o, status: { ...o.status, ...ENDED[how] } }; };
+    const beforeLast = () => vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS.slice(0, -1).reduce((a, b) => a + b, 0) + 100);
+    const toLast = () => vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS.at(-1)! + 5_000);
+    const stillUnknown = async () => {
+        await tick(47800);
+        await tick(48500);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'unknown' });
+        expect(engine.getExits()[0]!.orderId).toBeUndefined();
+        expect(only().ocoLock).toBeTruthy();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    };
+    const reportNew = async () => {
+        (await import('./bracket-reports')).ingestReport({ kind: 'order', market: 'F', id: 'by-hand', opType: 'New', failed: false, action: 'Buy', quantity: 2, eventId: '' } as never);
+        await vi.advanceTimersByTimeAsync(engine.LATE_ORDER_MS + 10);
+    };
+
+    it.each(Object.keys(ENDED) as (keyof typeof ENDED)[])('no id and the only order like it was %s: taken only at the last lookup', async how => {
+        await pairWithoutId();
+        list(ended('new-id', how));
+        await beforeLast();
+        await stillUnknown();
+        await reportNew(); // a report is no last lookup
+        await stillUnknown();
+        await toLast();
+        expect(engine.getExits()[0]!.orderId).toBe('new-id');
+        expect(only().ocoLock).toBeUndefined();
+        expect(only().quantity).toBe(how.includes('part') ? 1 : 2);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(Object.keys(ENDED) as (keyof typeof ENDED)[])('no id, one order like it %s and this one standing: two matches, never guessed', async how => {
+        await pairWithoutId();
+        list(ended('by-hand', how));
+        await beforeLast();
+        list(ended('by-hand', how), late('new-id'));
+        await toLast();
+        await stillUnknown();
+    });
+
+    it.each([['filled', 'long after the answer', 40], ['filled', 'without a time', null], ['cancelled', 'long after the answer', 40], ['cancelled', 'without a time', null]] as const)(
+        'no id and the only order like it was %s, placed %s: not taken, by a look or by its report', async (how, _when, after) => {
+            await pairWithoutId();
+            const o = how === 'filled' ? late('by-hand') : ended('by-hand', how);
+            list({ ...o, status: { ...o.status, order_ts: after === null ? undefined : Date.now() / 1000 + after } });
+            await looked();
+            await stillUnknown();
+            await reportNew();
+            await stillUnknown();
+        });
+
+    it('no id: a report after the last lookup of an order in time is taken', async () => {
+        await pairWithoutId();
+        const o = late('by-hand', {}, Date.now() / 1000 + 5);
+        await looked();
+        list(o);
+        await reportNew();
+        expect(engine.getExits()[0]).toMatchObject({ orderId: 'by-hand', status: 'filled' });
+    });
+
+    it('listed as Failed without a reason: a refusal only at the last lookup', async () => {
+        await pair('late');
+        const bare = row('Failed');
+        list({ ...bare, status: { ...bare.status, status_code: '99', msg: '' } });
+        const waits = engine.UNKNOWN_LOOKUP_MS;
+        await vi.advanceTimersByTimeAsync(waits.slice(0, -1).reduce((a, b) => a + b, 0) + 100);
+        expect(engine.getExits()[0]!.status).toBe('unknown');
+        expect(only().ocoLock).toBeTruthy();
+        await vi.advanceTimersByTimeAsync(waits.at(-1)! + 5_000);
+        expect(only().ocoLock).toBeUndefined();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('settled as refused by the list: the other side watches again', async () => {
+        await pair('late');
+        list(row('Failed'));
+        await looked();
+        expect(only().ocoLock).toBeUndefined();
+        expect(only().quantity).toBe(2);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('時間條件 (#226)', () => {
     it('指定時間送單: nothing before the time, one send at the time, never again', async () => {
         await boot();
@@ -698,6 +886,13 @@ describe('orderPlanFor (#226)', () => {
         expect(engine.orderPlanFor(lmt(1105, 'Buy'), stk as never)).toBe('限價 1105 超出漲跌停（900～1100），未送出');
         expect(engine.orderPlanFor(lmt(899), stk as never)).toBe('限價 899 超出漲跌停（900～1100），未送出');
         expect(engine.orderPlanFor(lmt(900), stk as never)).toEqual({ price: 900, orderType: 'ROD' });
+    });
+
+    it('options at night: a fired order always goes out, whatever the day limits say (#659)', async () => {
+        vi.setSystemTime(new Date('2026-12-22T21:01:00+08:00'));
+        await boot();
+        const opt = { code: 'TXO1', security_type: 'OPT', exchange: 'TAIFEX', reference: 5, limit_up: 6, limit_down: 4, update_date: '2026-12-22' };
+        expect(engine.orderPlanFor(lmt(300, 'Buy'), opt as never)).toEqual({ price: 300, orderType: 'ROD' });
     });
 
     it('a limit on a banded product waits for the exchange band table (never a guessed tick)', async () => {

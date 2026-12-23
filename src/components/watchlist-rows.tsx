@@ -154,6 +154,7 @@ export function useWatchRows(items: WatchItem[], id: string, prefs: WatchPrefs, 
         logo: mode === 'compact' ? config.compactLogo : config.logo, logoSize: config.logoSize,
         spark: mode === 'compact' ? config.compactSpark : config.spark,
         columns: mode === 'compact' ? config.compactColumns : config.columns,
+        columnsFirst: !!prefs.defaults,
         tableColumns: config.tableGroups[config.tableGroup]!.columns,
     }), [width, panelWidth, metrics, mode, primary, config, edit]);
     return { list, markActive, layout, rows, opened };
@@ -432,10 +433,10 @@ function RowBody({
             </span>}
             {identity}
             {!!layout.line && <span className={css.sparkCell}>
-                {/* 沒有走勢可畫的列一律留空：美股、已到期和查不到資料的看起來一樣 */}
-                {c.region !== 'US' && !expired &&
+                {/* 沒有走勢可畫的列一律留空：已到期和查不到資料的看起來一樣 */}
+                {!expired &&
                     <Sparkline contract={c} inheritColor={!!solid} last={quote?.tick?.simtrade ? undefined : values.price}
-                        reference={ref || undefined} height={mode === 'compact' ? 18 : 24} stretch />}
+                        reference={q.lineRef || undefined} height={mode === 'compact' ? 18 : 24} stretch />}
             </span>}
             {unavailable ? <span className={css.unavailable} style={{ gridColumn: `span ${layout.stack ? 1 : layout.cols.length}` }}>{unavailable}</span>
                 : lit ? <Tooltip label={`${limitLabel} ${cells.price}`}>{numbers}</Tooltip> : numbers}

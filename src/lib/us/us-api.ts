@@ -16,6 +16,7 @@
 import { createAccountQuery } from '../account-query';
 import { apiGet, apiPost } from '../api';
 import { sendOrderMutation } from '../shioaji';
+import { isResultUnknown, rememberSent, resultUnknownError, withUnknownResult } from '../order-refusal';
 import { requestUsAccountRefresh } from './us-account-events';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../trade-permission';
 import type { Account } from '../types/portfolio';
@@ -69,6 +70,7 @@ function requireH(account: Account | undefined): Account {
 
 /** 美股委託被拒時 place_order 可能回 200＋Failed：把 msg 原文丟出 */
 function ensureUsAccepted(t: UsTrade): UsTrade {
+    if (isResultUnknown(t, true)) throw resultUnknownError(t);
     if (t?.status?.status === 'Failed') {
         throw Object.assign(new Error(t.status.msg || '委託被拒絕（券商未說明原因）'), { mutationNotStarted: true as const, usRejected: true as const });
     }
@@ -95,10 +97,11 @@ export function placeUsOrder(
         time_in_force: order.time_in_force,
         account: wireAccount(h),
     };
-    return afterUsMutation(sendOrderMutation<UsTrade>('/api/v1/order/place_order', {
+    const sent = { at: Date.now(), code: contract.code, action: order.action, price: Number(order.price), quantity: order.quantity, price_type: order.price_type };
+    return afterUsMutation(rememberSent(sent, sendOrderMutation<UsTrade>('/api/v1/order/place_order', {
         contract: usContractKey(contract),
         stock_order: stockOrder,
-    }, h, opts).then(ensureUsAccepted));
+    }, h, opts).then(ensureUsAccepted)));
 }
 
 export function cancelUsOrder(tradeId: string, account: Account, opts?: { beforeDispatch?: () => void }): Promise<UsTrade> {
@@ -141,7 +144,8 @@ export function hQuery<T>(path: string, account: Account, extra: Record<string, 
 
 /** refresh:true 跑 update_status（權威對帳）；false 只讀 sidecar 快取 */
 export function fetchUsTrades(account: Account, refresh = true): Promise<UsTrade[]> {
-    return hQuery<UsTrade[]>('/api/v1/order/trades', account, { refresh });
+    return hQuery<UsTrade[]>('/api/v1/order/trades', account, { refresh })
+        .then(rows => Array.isArray(rows) ? rows.map(row => withUnknownResult(row)) : rows);
 }
 
 export function fetchUsTradeCacheHealth(account: Account): Promise<TradeCacheHealth> {

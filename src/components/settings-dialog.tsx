@@ -6,6 +6,7 @@ import { canTrade } from '../lib/account-tradable';
 import {
     Activity,
     Bot,
+    Keyboard,
     KeyRound,
     LayoutGrid,
     Palette,
@@ -90,6 +91,10 @@ import { CUSTOM_BASES } from '../lib/custom-theme';
 import { CustomThemeEditor } from './custom-theme-editor';
 import { BackgroundExecutionSetting } from './background-execution-setting';
 import { ExternalLink } from './external-link';
+import { icon } from './controls.css';
+import { ShortcutSettings } from './shortcuts/shortcut-settings';
+import { useDialogFocus } from '../hooks/use-dialog-focus';
+import { keyboardHeld, onShortcutSettingsRequest } from '../lib/shortcuts/guards';
 import { Orb } from './orb';
 import * as hud from './hud-header.css';
 import * as panel from './panel.css';
@@ -123,6 +128,7 @@ type SettingsTab =
     | 'accounts'
     | 'risk'
     | 'quotes'
+    | 'shortcuts'
     | 'agent'
     | 'layout';
 
@@ -142,6 +148,7 @@ const TABS: { key: SettingsTab; label: string; icon: React.ReactNode }[] = [
     { key: 'accounts', label: '帳號', icon: <UserRound size={13} /> },
     { key: 'risk', label: '風控', icon: <ShieldAlert size={13} /> },
     { key: 'quotes', label: '行情', icon: <Activity size={13} /> },
+    { key: 'shortcuts', label: '快捷鍵', icon: <Keyboard className={icon.sm} /> },
     { key: 'agent', label: 'Agent', icon: <Bot size={13} /> },
     { key: 'layout', label: '版面', icon: <LayoutGrid size={13} /> },
 ];
@@ -892,11 +899,15 @@ export function SettingsDialog({
     const closeRef = useRef(onClose);
     closeRef.current = onClose;
     useEffect(() => onApplyGuideRequest(() => closeRef.current()), []);
+    useEffect(() => onShortcutSettingsRequest(() => setTab('shortcuts')), []);
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, open);
 
     useEffect(() => {
         if (!open) return;
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
+            // 正在錄製新按鍵：這一下 Esc 是取消錄製，不關設定
+            if (e.key === 'Escape' && !keyboardHeld()) {
                 // capture + preventDefault so the global Esc-Esc cancel-all
                 // hotkey ignores the press that closes this dialog
                 e.preventDefault();
@@ -912,7 +923,7 @@ export function SettingsDialog({
     return (
         <>
             <div className={styles.backdrop} onClick={onClose} />
-            <div className={styles.dialog}>
+            <div ref={dialogRef} className={styles.dialog} role='dialog' aria-modal='true' aria-label='設定' tabIndex={-1} data-blocks-shortcuts>
                 <div className={hud.srvDialogTitle}>
                     設定
                     <button
@@ -944,6 +955,7 @@ export function SettingsDialog({
                         {tab === 'accounts' && <AccountsSection />}
                         {tab === 'risk' && <RiskSection />}
                         {tab === 'quotes' && <QuotesSection />}
+                        {tab === 'shortcuts' && <ShortcutSettings />}
                         {tab === 'agent' && <AgentSection />}
                         {tab === 'layout' && (
                             <LayoutSection {...layoutProps} onClose={onClose} />

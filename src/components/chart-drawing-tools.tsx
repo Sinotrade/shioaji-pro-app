@@ -79,6 +79,8 @@ import {
     type FibLevel,
     type FibOptions,
 } from '../lib/chart-drawing-fib';
+import { shortcutText } from '../lib/shortcuts/match';
+import { useShortcutState } from '../lib/shortcuts/store';
 import { icon } from './controls.css';
 import * as styles from './chart-drawing-tools.css';
 
@@ -319,20 +321,18 @@ function useTips() {
     return { tipProps, tipNode: node, hideTip: () => setTip(null) };
 }
 
-function shortcutText(tool: DrawingToolId): string | null {
-    const s = toolDef(tool).shortcut;
-    return s ? `Alt+${s}` : null;
-}
 
 function toolTip(tool: DrawingToolId, armed: boolean): string {
     const d = toolDef(tool);
-    const sc = shortcutText(tool);
+    const sc = shortcutText(`draw.${tool}`);
     return `${d.label} — ${d.hint}（${[sc, armed ? '畫圖中，Esc 取消' : 'Esc 取消'].filter(Boolean).join('，')}）`;
 }
 
 // ── 左側工具列 ───────────────────────────────────────────────────────
 
 export function ChartDrawingTools({ api }: { api: ChartDrawingsApi }) {
+    useShortcutState(); // 改鍵後提示裡的按鍵跟著換
+    const hideKey = shortcutText('chart.hideDrawings');
     const { tipProps, tipNode, hideTip } = useTips();
     const [flyout, setFlyout] = useState<{ group: DrawingGroup; anchor: HTMLElement } | null>(null);
     const full = api.drawings.length >= MAX_DRAWINGS_PER_SYMBOL;
@@ -449,8 +449,8 @@ export function ChartDrawingTools({ api }: { api: ChartDrawingsApi }) {
                 disabled={!api.allHidden && !api.drawings.length}
                 {...tipProps(
                     api.allHidden
-                        ? '隱藏全部畫圖：已開啟 — 點擊顯示'
-                        : '隱藏全部畫圖 — 只影響這張圖，畫圖不會刪除；委託線與觸價線照常顯示',
+                        ? `隱藏全部畫圖${hideKey ? `（${hideKey}）` : ''}：已開啟 — 點擊顯示`
+                        : `隱藏全部畫圖${hideKey ? `（${hideKey}）` : ''} — 只影響這張圖，畫圖不會刪除；委託線與觸價線照常顯示`,
                     '隱藏全部畫圖',
                 )}
                 onClick={() => api.setAllHidden(!api.allHidden)}
@@ -515,7 +515,7 @@ export function ChartDrawingTools({ api }: { api: ChartDrawingsApi }) {
                     {DRAWING_TOOL_DEFS.filter((d) => d.group === flyout.group).map((d) => {
                         const Icon = TOOL_ICON[d.tool];
                         const fav = api.favorites.includes(d.tool);
-                        const sc = shortcutText(d.tool);
+                        const sc = shortcutText(`draw.${d.tool}`);
                         return (
                             <span
                                 key={d.tool}

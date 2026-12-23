@@ -14,6 +14,7 @@ import { createRoot } from 'react-dom/client';
 import { darkTwClass } from '../theme.css';
 import { fmtNum, fmtPrice } from '../lib/utils/format';
 import { contractMarket } from '../lib/contract-market';
+import { hasOrderNo } from '../lib/order-status-label';
 import * as styles from './approval.css';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 
@@ -92,6 +93,8 @@ export interface ModifySummary {
     remaining: number | null;
     unit: string;
     orderNo: string | null;
+    /** 還沒有書號時才有 */
+    seqno: string | null;
     newPrice: number | null;
     reduceBy: number | null;
 }
@@ -151,9 +154,10 @@ function parseModification(operation: string, payload: unknown): ModifySummary {
     const action =
         order?.action === 'Buy' || order?.action === 'Sell' ? order.action : null;
     const market = order?.price_type === 'MKT' || order?.price_type === 'MKP';
-    const orderNo = [order?.ordno, order?.seqno].find(
-        (value): value is string => typeof value === 'string' && value.trim() !== '',
-    );
+    const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+    // 預約單放單前沒有書號（空白、全 0 或填委託 id）：改用序號，全 0 的序號不顯示
+    const orderNo = hasOrderNo(text(order?.ordno), text(order?.id)) ? text(order?.ordno) : null;
+    const seqno = !orderNo && hasOrderNo(text(order?.seqno)) ? text(order?.seqno) : null;
     return {
         kind: 'modify',
         operation: operation as ModifySummary['operation'],
@@ -167,7 +171,8 @@ function parseModification(operation: string, payload: unknown): ModifySummary {
         },
         remaining,
         unit: unitOf(contract, order),
-        orderNo: orderNo ?? null,
+        orderNo,
+        seqno,
         newPrice: operation === 'update_price' ? num(request?.price) : null,
         reduceBy: operation === 'update_qty' ? num(request?.quantity) : null,
     };
@@ -257,6 +262,7 @@ function ModifyDetails({ summary }: { summary: ModifySummary }) {
                 value={`${sideLabel(original.action)} ${originalPrice} × ${qty(original.quantity, unit)}`}
             />
             {summary.orderNo && <Row label="委託書號" value={summary.orderNo} />}
+            {summary.seqno && <Row label="委託序號" value={summary.seqno} />}
             {summary.operation === 'cancel_order' ? (
                 <Row label="刪除剩餘未成交" value={qty(remaining, unit)} />
             ) : (

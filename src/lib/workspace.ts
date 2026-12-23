@@ -20,8 +20,9 @@ export const GRID_LEGACY_SCALE = GRID_COLS / GRID_LEGACY_COLS; // 12
 function upscaleLayout(layout: LayoutItem[]): LayoutItem[] {
     return layout.map((l) => ({
         ...l,
-        x: l.x * GRID_LEGACY_SCALE,
-        w: l.w * GRID_LEGACY_SCALE,
+        // 半欄寫法（66 / 12）相乘有浮點誤差，存檔一律整數格
+        x: Math.round(l.x * GRID_LEGACY_SCALE),
+        w: Math.round(l.w * GRID_LEGACY_SCALE),
         ...(l.minW !== undefined ? { minW: l.minW * GRID_LEGACY_SCALE } : {}),
         ...(l.maxW !== undefined ? { maxW: l.maxW * GRID_LEGACY_SCALE } : {}),
     }));
@@ -158,6 +159,9 @@ export interface Block {
     chainKind?: ChainKind;
     holdingForm?: HoldingForm;
     holdingGrouping?: import('./portfolio-sector').Grouping;
+    // 自選面板的預設呈現（走勢線、加欄）：使用者沒存過該設定時才採用，存過的一律優先；缺省 = 一般預設。
+    // 有這個欄位的面板，標準條列放不下加欄時會先縮間距。不在 workspace spec 裡，保留的面板照舊帶著。
+    watchDefaults?: import('./watchlist-prefs').WatchDefaults;
     // 語音播報面板要播報的商品代碼 — 每個面板各一份，跟版面一起持久化
     broadcastCodes?: string[];
 }
@@ -651,6 +655,15 @@ const STANDARD_ROWS = 25;
 const STANDARD_DEPTH_ROWS = 7;
 const STANDARD_DOCK_ROWS = 9;
 const STANDARD_TAPE_ROWS = 8;
+// 欄寬：自選／走勢五檔明細／K 線持倉／閃電。兩條邊界放在 288 格上，寬窗（1800px 以上，
+// 每半欄一格）是 4.5／5／9.5／5，較窄的視窗（每欄一格）是 5／5／9／5：
+// - 自選：不放走勢線（watchDefaults），成交、漲跌、漲跌幅都在，只有很長的名稱會截短
+// - 中間：再窄一欄（1440 寬時 4 欄）成交明細的量會被截
+// - 閃電：1440 寬（字級 1.0）仍有觸價欄、帳號不截字的最小寬度
+const STANDARD_WATCH_W = 55 / GRID_LEGACY_SCALE;
+const STANDARD_CHART_X = 115 / GRID_LEGACY_SCALE;
+const STANDARD_FLASH_W = 5;
+const STANDARD_CHART_W = GRID_LEGACY_COLS - STANDARD_FLASH_W - STANDARD_CHART_X;
 
 /** 總列數 rows 的標準看盤（24 欄撰寫）；各欄底部對齊，多的列給自選、走勢、K 線與閃電 */
 function rawStandardWorkspace(rows: number): Workspace {
@@ -667,9 +680,10 @@ function rawStandardWorkspace(rows: number): Workspace {
     const tape = Math.max(minH('tape'), Math.min(STANDARD_TAPE_ROWS, Math.floor((total - STANDARD_DEPTH_ROWS) * 0.4),
         total - STANDARD_DEPTH_ROWS - minH('intraday')));
     const intraday = total - STANDARD_DEPTH_ROWS - tape;
+    const midX = STANDARD_WATCH_W, midW = STANDARD_CHART_X - STANDARD_WATCH_W;
     return {
         blocks: [
-            { id: 'watchlist-0', type: 'watchlist', pin: null },
+            { id: 'watchlist-0', type: 'watchlist', pin: null, watchDefaults: { spark: false, columns: ['chg'] } },
             { id: 'intraday-0', type: 'intraday', pin: null },
             { id: 'chart-0', type: 'chart', pin: null },
             { id: 'depth-0', type: 'depth', pin: null },
@@ -678,13 +692,13 @@ function rawStandardWorkspace(rows: number): Workspace {
             { id: 'flash-0', type: 'flash', pin: null },
         ],
         layout: [
-            presetCell('watchlist-0', 'watchlist', 0, 0, 4, total),
-            presetCell('intraday-0', 'intraday', 4, 0, 5, intraday),
-            presetCell('chart-0', 'chart', 9, 0, 9, total - dock),
-            presetCell('depth-0', 'depth', 4, intraday, 5, STANDARD_DEPTH_ROWS),
-            presetCell('tape-0', 'tape', 4, total - tape, 5, tape),
-            presetCell('dock-0', 'dock', 9, total - dock, 9, dock),
-            presetCell('flash-0', 'flash', 18, 0, 6, total),
+            presetCell('watchlist-0', 'watchlist', 0, 0, STANDARD_WATCH_W, total),
+            presetCell('intraday-0', 'intraday', midX, 0, midW, intraday),
+            presetCell('chart-0', 'chart', STANDARD_CHART_X, 0, STANDARD_CHART_W, total - dock),
+            presetCell('depth-0', 'depth', midX, intraday, midW, STANDARD_DEPTH_ROWS),
+            presetCell('tape-0', 'tape', midX, total - tape, midW, tape),
+            presetCell('dock-0', 'dock', STANDARD_CHART_X, total - dock, STANDARD_CHART_W, dock),
+            presetCell('flash-0', 'flash', GRID_LEGACY_COLS - STANDARD_FLASH_W, 0, STANDARD_FLASH_W, total),
         ],
         fillHeight: true,
     };

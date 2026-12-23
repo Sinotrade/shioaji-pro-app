@@ -186,7 +186,8 @@ describe('agent harness native POST proxy', () => {
     it.each(['錯誤：此視窗無權呼叫 Agent 原生命令', '此視窗無權呼叫 Agent 原生命令。'])('does not mark a near-match native error %s as not started', async text => {
         mocks.invoke.mockRejectedValue(text);
         const error = await apiPost('/api/v1/order/cancel_order', { trade_id: 't-1' }).catch((caught: unknown) => caught);
-        expect(error).toBe(text);
+        expect(error).toMatchObject({ message: text, mutationOutcomeUnknown: true });
+        expect(error).not.toMatchObject({ mutationNotStarted: true });
     });
 
     it('does not mark an HTTP response with the same text as not started', async () => {

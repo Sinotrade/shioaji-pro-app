@@ -18,6 +18,7 @@ import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { useOrderPanelBusy } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
+import { classifyOrderError, orderErrorNotice } from '../lib/order-outcome';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
@@ -42,6 +43,7 @@ import {
     usPriceTypeBlockReason,
 } from '../lib/us/us-order-rules';
 import { observeUsTrade } from '../lib/us/us-trading-state';
+import { lookUpUsSend } from '../lib/us/us-unknown-send';
 import * as panel from './panel.css';
 import * as ticket from './order-ticket.css';
 import * as styles from './us-ticket.css';
@@ -171,6 +173,14 @@ export function UsTicketBody({
             setFeedback({ kind: 'ok', text: `委託已送出：${action === 'Buy' ? '買進' : '賣出'} ${code} ${order.quantity} 股 ${priceType === 'MKT' ? '市價' : `@ ${order.price}`}（${tif}）` });
             onPlaced?.();
         } catch (e) {
+            if (classifyOrderError(e) === 'unknown') {
+                // 委託可能已成立：不說失敗，只更新委託
+                const notice = orderErrorNotice(`美股委託 ${code} `, e);
+                setFeedback({ kind: 'err', text: notice.body ?? notice.title });
+                notify(notice);
+                void lookUpUsSend(e, orderAccount);
+                return;
+            }
             const text = usErrorText(e);
             setFeedback({ kind: 'err', text });
             if (text !== '已取消下單') notify({ kind: 'err', title: `美股委託失敗 ${code}`, body: text });

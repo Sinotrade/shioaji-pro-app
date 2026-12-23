@@ -10,10 +10,12 @@ const m = vi.hoisted(() => {
     return {
         handlers,
         notify: vi.fn(),
+        exitNotify: vi.fn(),
         listen: async (name: string, fn: (e: { payload: unknown }) => void) => { handlers[name] = fn; return () => undefined; },
     };
 });
 vi.mock('../trade', () => ({ notify: m.notify }));
+vi.mock('../system-notification', () => ({ sendExitProblemSystemNotification: m.exitNotify }));
 vi.mock('../main-window-commands', () => ({ isMainWindow: () => true }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: m.listen }));
 const bg = await import('./background');
@@ -103,14 +105,54 @@ it('the engine\'s English details are never shown', async () => {
     expect(body('fired', 'entry @38528', 'bkt-1')).toBe('TXFJ6 觸價 @38,528');
     expect(body('fired', 'stop @101.55', 'bkt-1')).toBe('TXFJ6 停損 @101.55');
     expect(body('fired', 'take x2 after the other exit ended', 'bkt-1')).toBe('TXFJ6 停利：另一邊的出場結束後送出');
-    expect(body('needsConfirm', 'entry restart @38528')).toBe('觸價 @38,528');
-    expect(body('needsConfirm', 'stop unknownNotSent @38528')).toBe('停損 @38,528');
+    expect(body('needsConfirm', 'entry restart @38528', 'bkt-1')).toBe('TXFJ6 觸價 @38,528：App 關閉或重新載入期間已穿價');
+    expect(body('needsConfirm', 'stop disconnect @38528')).toBe('停損 @38,528：行情中斷期間已穿價');
+    expect(body('needsConfirm', 'stop unknownNotSent @38528')).toBe('停損 @38,528：前一次送出結果不明，委託清單找不到');
+    expect(body('needsConfirm', 'stop unknownNotSent', 'bkt-1')).toMatch(/^TXFR1 這筆出場單可能沒有送出.*委託清單找不到這筆/);
+    expect(body('needsConfirm', 'stop someFutureReason @38528')).toBe('停損 @38,528');
     expect(body('expired', 'timeMissed')).toBe('');
-    expect(body('notSent', 'notSent')).toBe('');
-    expect(body('unknown', 'unknown')).toBe('');
     expect(body('protectionLapsed', '2 held, not protected in the new session')).toBe('');
     expect(body('protectedAgain', '2 → rearm:bkt-1')).toBe('');
+    const maybe = '若是停損停利，部位可能沒有保護，請立刻核對委託與持倉';
+    expect(body('notSent', 'notSent', '')).toBe(maybe);
+    expect(body('unknown', 'unknown', '')).toBe(maybe);
     // the App's, the broker's and the server's own reason stays
-    expect(body('notSent', '保證金不足')).toBe('保證金不足');
-    expect(body('notSent', 'connection refused')).toBe('connection refused');
+    expect(body('notSent', '保證金不足', '')).toBe(`保證金不足；${maybe}`);
+    expect(body('notSent', 'connection refused', '')).toBe(`connection refused；${maybe}`);
+});
+
+it('a bracket exit with an unknown result says the position may have no protection, also when the order is not found', async () => {
+    await started();
+    const fire = (code: string, detail: string) => {
+        m.handlers['execution://notice']!({ payload: [{ code, programId: 'bkt-1', levelId: 't0', detail }] });
+        return m.notify.mock.lastCall![0];
+    };
+    m.exitNotify.mockClear();
+    const n = fire('unknown', '背景執行：送出結果不明，請到委託查詢確認（HTTP 500）');
+    expect(n).toMatchObject({ kind: 'err', title: '背景括號單出場送出結果不明（不會自動重送）' });
+    expect(n.body).toContain('TXFR1 這筆出場單可能沒有送出，部位可能沒有保護，請立刻核對委託');
+    expect(m.exitNotify).toHaveBeenLastCalledWith('TXFR1', '出場單', 'unknown');
+    // it went out: never 「未自動送單」
+    const later = fire('needsConfirm', 'stop unknownNotSent');
+    expect(later).toMatchObject({ kind: 'err', title: '背景括號單出場送出結果不明（不會自動重送）' });
+    expect(later.body).toContain('請到「委託待確認」處理');
+    expect(m.exitNotify).toHaveBeenCalledTimes(1); // the system says it once
+    expect(fire('notSent', '背景執行：券商拒單（x）').body).toBe('TXFR1 部位可能沒有保護，請立刻處理（券商拒單（x））');
+    expect(m.exitNotify).toHaveBeenLastCalledWith('TXFR1', '出場單', 'not-sent');
+});
+
+it('a notice of a program not in the list yet: the list is read again, else a neutral warning', async () => {
+    await started();
+    let list = [bracket('bkt-1')];
+    bg.__setBackgroundInvokeForTest((async (cmd: string) => cmd === 'execution_programs' ? { revision: list.length, programs: list } : null) as never, { desktop: true });
+    const fire = (programId: string) => m.handlers['execution://notice']!({ payload: [{ code: 'unknown', programId, levelId: 't0', detail: '背景執行：送出結果不明' }] });
+    const shown = () => m.notify.mock.calls.map(c => c[0]).filter(n => n.title.includes('送出結果不明'));
+    list = [...list, bracket('bkt-new')];
+    m.notify.mockClear();
+    fire('bkt-new');
+    await vi.waitFor(() => expect(shown()).toHaveLength(1));
+    expect(shown()[0].body).toContain('這筆出場單可能沒有送出');
+    fire('gone');
+    await vi.waitFor(() => expect(shown()).toHaveLength(2));
+    expect(shown()[1].body).toBe('背景執行：送出結果不明；若是停損停利，部位可能沒有保護，請立刻核對委託與持倉');
 });

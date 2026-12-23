@@ -35,6 +35,7 @@ const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
 const suggestionKey = (s: ProductSuggestion) => s.region === 'US' ? suggestionLinkKey(s) : s.code;
 
 export function Watchlist({
+    defaults,
     items,
     holdings,
     selectedCode, selectedType,
@@ -63,6 +64,8 @@ export function Watchlist({
     onTransfer?: (contracts: ContractInfo[], target: string, move: boolean) => Promise<void>;
     onToTop?: (contracts: ContractInfo[]) => void;
     onRemoveMany?: (contracts: ContractInfo[]) => void;
+    /** 版面給這個面板的預設呈現（Block.watchDefaults，未驗證） */
+    defaults?: unknown;
     items: WatchItem[];
     holdings?: WatchlistHoldings;
     /** 目前選取商品的連動 key（contractLinkKey：台股裸代碼、美股 `US:CODE`） */
@@ -288,7 +291,7 @@ export function Watchlist({
     const [dragging, setDragging] = useState<string | null>(null);
     const [drop, setDrop] = useState<string | null>(null);
     const source = useRef<string | null>(null);
-    const stored = useWatchPrefs(activeListId);
+    const stored = useWatchPrefs(activeListId, defaults);
     const prefs = useMemo(() => readOnly ? { ...stored, sort: 'custom' as const } : stored, [readOnly, stored]);
     const table = prefs.mode === 'table';
     const cards = prefs.mode === 'chart' || prefs.mode === 'grid';
@@ -529,7 +532,7 @@ export function Watchlist({
         </Fragment>;
     });
     return <TooltipProvider>
-        <div ref={frameRef} className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
+        <div ref={frameRef} data-panel-focus className={styles.frame} onFocus={e => { if (tabbed.current) enter(e); }} onPointerDownCapture={enter} onKeyDownCapture={enter} onWheelCapture={enter} onKeyDown={e => {
             escape(e);
             if (readOnly || watchlistKey(e) !== '/' || locked || edit || creating || renaming || !e.currentTarget.contains(e.target as Node)) return;
             e.preventDefault();

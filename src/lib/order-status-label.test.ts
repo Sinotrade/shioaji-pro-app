@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { orderStatusLabel, orderStatusWithNumber } from './order-status-label';
+import { orderStatusLabel, orderStatusWithNumber, tradeStatusLabel } from './order-status-label';
 
 it('every broker status has a Chinese label', () => {
     const labels = (['Cancelled', 'Filled', 'PartFilled', 'Inactive', 'Failed', 'PendingSubmit', 'PreSubmitted', 'Submitted'] as const).map(s => orderStatusLabel(s));
@@ -10,6 +10,9 @@ it('every broker status has a Chinese label', () => {
 it('a reservation with a real order number is placed, without one still reserved', () => {
     expect(orderStatusLabel('PreSubmitted', 'v000F')).toBe('已委託');
     for (const ordno of [undefined, null, '', '     ', '00000']) expect(orderStatusLabel('PreSubmitted', ordno)).toBe('預約中');
+    // the order's own id in the ordno field is not a number yet
+    expect(orderStatusLabel('PreSubmitted', 'FF0001', 'FF0001')).toBe('預約中');
+    expect(tradeStatusLabel({ status: { status: 'PreSubmitted' }, order: { id: 'FF0001', ordno: 'FF0001' } })).toBe('預約中');
     expect(orderStatusLabel('PendingSubmit', 'v000F')).toBe('送出中');
     expect(orderStatusWithNumber({ status: { status: 'PreSubmitted' }, order: { seqno: '003627', ordno: 'v000F' } })).toBe('已委託 #003627');
 });

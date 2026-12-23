@@ -22,6 +22,7 @@ import { useRevealText } from '../lib/privacy-text';
 import { currentProtectionEnv, protectionEnvLabel } from '../lib/protection-env';
 import { useServerInfo } from '../lib/server-info-store';
 import { fmtPrice } from '../lib/utils/format';
+import { StableLabel, usePressGuard } from './confirm-press';
 import * as styles from './bracket-status.css';
 
 /** The position a rearm protects: the exit closes the bracket's side. */
@@ -113,6 +114,8 @@ export function BracketRearm({ v, onClose }: { v: BracketView; onClose: () => vo
     );
 }
 
+const HANDLED_AGAIN = '再按一次：確認我已自行處理';
+
 function Row({ v, envNow, main }: { v: BracketView; envNow: string | null; main: boolean }) {
     const privMoney = usePrivacyMoney();
     const priv = usePrivacyMode();
@@ -120,6 +123,8 @@ function Row({ v, envNow, main }: { v: BracketView; envNow: string | null; main:
     const [rearming, setRearming] = useState(false);
     const [sending, setSending] = useState(false);
     const { busy, message, run } = useRun();
+    const settled = usePressGuard([v.state, asking, rearming, sending, busy, message].join('|'));
+    const sendAgain = `再按一次：市價平倉 ${v.position} 口`;
     const here = v.env === envNow;
     const tone = v.attention ? 'err' : v.held || v.paused ? 'warn' : 'ok';
     const Icon = v.state === 'lapsed' ? CalendarClock : v.attention ? ShieldAlert : ShieldCheck;
@@ -154,17 +159,11 @@ function Row({ v, envNow, main }: { v: BracketView; envNow: string | null; main:
                 </div>
             )}
             {v.state === 'unknown' && (
-                <div className={styles.note.err}>出場委託送出結果不明，不會自動重送；請在「委託待確認」核對。</div>
+                <div className={styles.note.err}>{v.exit?.status === 'unknown' ? '出場委託送出結果不明，部位可能沒有保護，請立刻核對' : '委託送出結果不明'}，不會自動重送；請在「委託待確認」處理。</div>
             )}
             {v.held && (
                 <div className={styles.note.warn}>
                     {`此括號單屬於${protectionEnvLabel(v.env)}環境，目前${v.held === 'envMismatch' ? '連線的是其他環境' : '未連線'}，暫停執行`}
-                </div>
-            )}
-            {message && <div className={styles.note.muted}>{message}</div>}
-            {asking && (
-                <div className={styles.note.warn}>
-                    背景執行會停止追蹤這張括號單（包含部位與保護），不會送出或刪除任何委託；仍在委託中的單與持有的部位請你自行處理。
                 </div>
             )}
             {rearming && <BracketRearm v={v} onClose={() => setRearming(false)} />}
@@ -181,15 +180,16 @@ function Row({ v, envNow, main }: { v: BracketView; envNow: string | null; main:
                             <button type='button' className={styles.button} disabled={busy || !here}
                                 title='恢復盯價時價格已穿過；立即以市價平倉這張括號單持有的口數'
                                 onClick={() => {
+                                    if (!settled()) return;
                                     if (!sending) { setSending(true); return; }
                                     setSending(false);
                                     void run(() => resolveBackgroundTrigger(v.programId, v.levelId, 'send'));
                                 }}>
-                                <Send size={12} aria-hidden /> {sending ? `再按一次：市價平倉 ${v.position} 口` : '送出平倉單'}
+                                <Send size={12} aria-hidden /> <StableLabel label={sending ? sendAgain : '送出平倉單'} all={['送出平倉單', sendAgain]} />
                             </button>
                             <button type='button' className={styles.button} disabled={busy || !here}
                                 title='不送單；價格回到觸發價另一側後再次穿過才觸發'
-                                onClick={() => void run(() => resolveBackgroundTrigger(v.programId, v.levelId, 'keep'))}>
+                                onClick={() => { if (settled()) void run(() => resolveBackgroundTrigger(v.programId, v.levelId, 'keep')); }}>
                                 <Eye size={12} aria-hidden /> 繼續盯價
                             </button>
                         </>
@@ -197,19 +197,27 @@ function Row({ v, envNow, main }: { v: BracketView; envNow: string | null; main:
                     {v.actions.markHandled && (
                         <button type='button' className={styles.button} disabled={busy}
                             onClick={() => {
+                                if (!settled()) return;
                                 if (!asking) { setAsking(true); return; }
                                 setAsking(false);
                                 void run(() => markBackgroundHandled(v.programId, v.levelId));
                             }}>
-                            <UserCheck size={12} aria-hidden /> {asking ? '再按一次：確認我已自行處理' : '我已自行處理'}
+                            <UserCheck size={12} aria-hidden /> <StableLabel label={asking ? HANDLED_AGAIN : '我已自行處理'} all={['我已自行處理', HANDLED_AGAIN]} />
                         </button>
                     )}
                     {v.actions.remove && (
                         <button type='button' className={styles.button} disabled={busy}
-                            onClick={() => void run(() => removeBackgroundBracket(v.programId))}>
+                            onClick={() => { if (settled()) void run(() => removeBackgroundBracket(v.programId)); }}>
                             <Trash2 size={12} aria-hidden /> 移除
                         </button>
                     )}
+                </div>
+            )}
+            {/* below the buttons: appearing never moves them */}
+            {message && <div className={styles.note.muted}>{message}</div>}
+            {asking && (
+                <div className={styles.note.warn}>
+                    背景執行會停止追蹤這張括號單（包含部位與保護），不會送出或刪除任何委託；仍在委託中的單與持有的部位請你自行處理。
                 </div>
             )}
         </div>

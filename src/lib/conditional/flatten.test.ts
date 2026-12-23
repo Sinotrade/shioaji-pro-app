@@ -38,7 +38,8 @@ vi.mock('../shioaji', () => ({
 vi.mock('../trade', () => ({ placeQuickOrder: (...a: unknown[]) => { m.order.push(`place:${(a[0] as { code: string }).code}`); return m.place(...a); } }));
 
 const { planFlatten, executeFlatten, loadFlattenPreview, quantityText, closeHowText } = await import('./flatten');
-const { __resetPositionReadsForTest, closable, heldByFills, notePositions } = await import('./position-reads');
+const { closable, heldByFills } = await import('./position-reads');
+const { noteStockRead, resetStockHoldings } = await import('../stock-holdings');
 const { plainText } = await import('../privacy');
 const noWait = async () => undefined;
 
@@ -48,7 +49,7 @@ const working = (id: string, code: string, account: Account) => ({ contract: { c
     status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, deals: [] } });
 
 beforeEach(() => {
-    __resetPositionReadsForTest();
+    resetStockHoldings();
     m.same = true;
     m.accounts = m.contract = null;
     m.before.mockReset();
@@ -331,6 +332,12 @@ describe('#569 flatten settlement', () => {
         expect(sleep.mock.invocationCallOrder[0]).toBeLessThan(m.positions.mock.invocationCallOrder[0]!);
         expect(r).toMatchObject({ cancelled: 0, gone: 1, cancelFailed: [], sent: [{ quantity: 2 }] });
         expect(m.listeners.size).toBe(0);
+    });
+
+    it.each(['', '00000', 'g'])('follows the fill of an order listed with the ordno %j', async ordno => {
+        m.trades.mockResolvedValue([{ ...row(), order: { ...row().order, ordno } }]);
+        m.cancel.mockImplementation(async () => { fill(); return unknown; });
+        expect(await executeFlatten(scope, hooks)).toMatchObject({ gone: 1, cancelFailed: [], sent: [{ quantity: 2 }] });
     });
 
     it('a real cancel beside a ghost, then a late fill at dispatch re-sizes only the unsent Cover', async () => {
@@ -710,7 +717,7 @@ describe('#653 stock orders that fill while they are cancelled', () => {
 
     it('fills already listed before the cancel are not subtracted again', async () => {
         m.trades.mockResolvedValue([lots(5, { status: 'PartFilled', deal_quantity: 3, deals: [{ seq: '1', quantity: 3, ts: clock / 1000 + 10 }] })]);
-        notePositions(S, shares(5000), clock); // read before that fill
+        noteStockRead(S, shares(5000), clock); // read before that fill
         clock += 20_000;
         m.cancel.mockImplementation(async () => {
             deal('1', 3); // its report comes late
@@ -926,7 +933,7 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         const readAt = (ago: number, held: number) => {
             const now = clock;
             clock = now - ago;
-            notePositions(S, shares(held), clock);
+            noteStockRead(S, shares(held), clock);
             clock = now;
         };
 
@@ -953,6 +960,17 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             const row = partly(ago as number);
             for (const [t, held] of reads as number[][]) readAt(t!, held!);
             expect(heldByFills(S, '2330', [row], 2000)).toBeNull();
+        });
+
+        it.each([400_000, 3_600_000])('an old answer comes again %s ms after the fill: still only what is left', async ago => {
+            const row = partly(ago);
+            m.trades.mockImplementation(async () => [row]);
+            readAt(ago + 20_000, 5000);
+            readAt(12_000, 2000);
+            readAt(6000, 2000);
+            positions(5000);
+            await run();
+            expect(placed()).toEqual([['Sell', 2, 'Common']]);
         });
 
         it('one starting point: a read that still misses a fill is never a new one', async () => {

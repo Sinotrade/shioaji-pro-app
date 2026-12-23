@@ -64,6 +64,7 @@ import { getApiBase } from '../lib/runtime';
 import { captureServerMode, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { getRiskSettings } from '../lib/risk';
+import { shownOrderNo } from '../lib/shared-order';
 import { notify, placeQuickOrder } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
@@ -72,6 +73,7 @@ import type { Account, AccountedPosition } from '../lib/types/portfolio';
 import { isBondEtfCode, stockTaxRate } from '../lib/utils/contract-cost';
 import { fmtCompactInt, fmtNum, fmtPrice } from '../lib/utils/format';
 import { stepPrice } from '../lib/utils/ticksize';
+import { usePressGuard } from './confirm-press';
 import * as styles from './odd-spread.css';
 
 const DIRECTIONS: SpreadDirection[] = ['buyRoundSellOdd', 'buyOddSellRound'];
@@ -389,7 +391,7 @@ export function OddSpreadView({
             const text = `${contract.code} ${side} @ ${fmtPrice(price)}：${sent.length > 0 ? `已送出 ${sent.join('、')}；` : ''}${failedPart}${notStarted ? '未送出' : '結果未確認（可能已送出）'}${rest}`;
             if (lockId) updateClickLock(lockId, text);
             else addClickLock(contract.code, captured, text);
-            if (!notStarted) reconcileAfterUnknownOutcome();
+            if (!notStarted) reconcileAfterUnknownOutcome(captured);
             notify({
                 kind: 'err',
                 title: sent.length > 0 ? '零股拆單只送出部分' : '點價委託結果未確認',
@@ -631,6 +633,7 @@ function SpreadExecuteButton({ q, blocked, label, privMoney, contextKey, onExecu
     const belowCostOnly = q.block === 'belowCost' && blocked === BLOCK_LABEL.belowCost;
     const on = (q.canExecute && !blocked) || belowCostOnly;
     const confirming = belowCostOnly && confirmation?.key === key && Date.now() < confirmation.expiresAt;
+    const settled = usePressGuard(String(confirming));
     useEffect(() => {
         if (!confirmation) return;
         if (!belowCostOnly || confirmation.key !== key) {
@@ -655,6 +658,7 @@ function SpreadExecuteButton({ q, blocked, label, privMoney, contextKey, onExecu
                     setConfirmation({ key, expiresAt: Date.now() + 5000 });
                     return;
                 }
+                if (belowCostOnly && !settled()) return; // a double-click never passes both steps
                 setConfirmation(null);
                 onExecute(belowCostOnly);
             }}
@@ -783,7 +787,7 @@ function ExecStatus({ rec, paused }: { rec: SpreadExecRecord; paused: boolean })
     const slotText = (x: { leg: string; quantity: number; price: number }) => `${x.leg === 'odd' ? '零股' : '整股'} ${int(x.quantity)}${x.leg === 'odd' ? ' 股' : ' 張'} @ ${fmtPrice(x.price)}`;
     return (
         <div className={styles.execBar} role='status'>
-            <span className={styles.execPhase}>{DIRECTION_LABEL[s.plan.direction]} · {paused ? ENV_PAUSED_TEXT : PHASE_LABEL[s.phase]}</span>
+            <span className={styles.execPhase}>{DIRECTION_LABEL[s.plan.direction]} · {paused ? ENV_PAUSED_TEXT : p?.waiting ? '試撮中，等待補單' : PHASE_LABEL[s.phase]}</span>
             <span className={styles.execNums}>
                 零股 {int(sum.oddFilledShares)}/{int(sum.oddPlannedShares)} 股 · 整股 {sum.roundFilledLots}/{s.plan.lots} 張
             </span>
@@ -808,7 +812,7 @@ function ExecStatus({ rec, paused }: { rec: SpreadExecRecord; paused: boolean })
                                 {candidates.map(t => (
                                     <button key={t.order.id} className={styles.smallBtn} title='指定後以此委託追蹤成交'
                                         onClick={() => claimOrder(rec.id, x.key, t.order.id)}>
-                                        是 {t.order.ordno || t.order.seqno || t.order.id}
+                                        是 {shownOrderNo(t.order) || t.order.id}
                                     </button>
                                 ))}
                             </span>
@@ -851,7 +855,7 @@ function ExecStatus({ rec, paused }: { rec: SpreadExecRecord; paused: boolean })
             <span className={styles.execActions}>
                 {p && (
                     <>
-                        <button className={styles.smallBtnPrimary} disabled={paused} onClick={() => void confirmHedge(rec)}>以最新價補單</button>
+                        <button className={styles.smallBtnPrimary} disabled={paused || !!p.waiting} title={p.waiting ? '試撮結束、收到真正的五檔後自動補單' : undefined} onClick={() => void confirmHedge(rec)}>以最新價補單</button>
                         <button className={styles.smallBtn} disabled={paused} title='不補單，保留未配對部位自行處理' onClick={() => spreadExecAction(rec.id, { type: 'hedgeDecline', version: p.version })}>取消</button>
                     </>
                 )}

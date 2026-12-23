@@ -14,11 +14,13 @@
 import { useSyncExternalStore } from 'react';
 import { getCachedContract, ensureContract } from '../contracts-cache';
 import { orderLookupOrdno, type OrderEventReport } from '../order-report';
+import { bookNo } from '../shared-order';
 import { retainQuote } from '../quote-ownership';
 import { getAliasFor, getQuote, onOrderEvent, subscribeQuoteStore } from '../stream';
 import { onNotice, type AppNotice } from '../trade';
 import { getAccountState } from '../account-store';
 import { getPrivacyMoney } from '../privacy';
+import { sessionLimits } from '../limit-state';
 import { isChildWindow } from '../window-role';
 import { getTtsEngine } from '../tts';
 import type { TtsEngine } from '../tts';
@@ -368,6 +370,7 @@ function onTick(contract: ContractInfo, panelCode: string) {
     if (!settings.enabled || !settings.quoteEnabled) return;
 
     const state = states.get(code) ?? createSymbolState();
+    const limits = sessionLimits(contract);
     const decision = evaluateBroadcast(
         state,
         {
@@ -376,7 +379,7 @@ function onTick(contract: ContractInfo, panelCode: string) {
             low: Number.isFinite(low) ? low : price,
             chgType: tick?.chg_type,
         },
-        { limitUp: contract.limit_up, limitDown: contract.limit_down },
+        { limitUp: limits.up, limitDown: limits.down },
         toSpeakName(contract.name || contract.code),
         {
             cooldownMs: settings.cooldownSec * 1000,
@@ -454,7 +457,8 @@ function reportAccount(ev: OrderEventReport): IntentAccount | null {
  * 撞號是可能的（審查發現），所以用「市場 + 帳戶 + 書號」當 key。
  */
 function ordnoKey(ev: OrderEventReport): string {
-    if (!ev.ordno) return '';
+    // 預約單放單前都是 00000，不能拿來找同一筆
+    if (!bookNo({ id: ev.kind === 'deal' ? ev.tradeId : ev.id, ordno: ev.ordno })) return '';
     const acct = reportAccount(ev);
     return `${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${orderLookupOrdno(ev)}`;
 }

@@ -186,14 +186,25 @@ export const NOTICE_DETAIL_TEXT: Record<string, string> = {
 };
 
 const LEG_WORD: Record<string, string> = { entry: '觸價', stop: '停損', take: '停利', tp: '停利' };
+/** Why a leg already past its price waits for the user (engine code). */
+const HELD_WHY: Record<string, string> = {
+    restart: 'App 關閉或重新載入期間已穿價',
+    disconnect: '行情中斷期間已穿價',
+    env: '不在這個環境期間已穿價',
+    resume: '暫停期間已穿價',
+    unknownNotSent: '前一次送出結果不明，委託清單找不到',
+};
 /** Notices whose detail may be the server's or the broker's own words. */
 const OUTSIDE_TEXT = new Set(['notSent', 'unknown', 'ledger.failed', 'partition.failed']);
 
 /** 「entry @38528」「stop restart @38528」「take x2 after the other exit
  * ended」 are engine notes: the leg and its price in Chinese. */
 function legNote(detail: string): string | undefined {
-    const at = /^(entry|stop|take|tp)(?: [A-Za-z]+)? @(\d+(?:\.\d+)?)$/.exec(detail);
-    if (at) return `${LEG_WORD[at[1]!]} @${fmtNum(Number(at[2]), { max: 4 })}`;
+    const at = /^(entry|stop|take|tp)(?: ([A-Za-z]+))?(?: @(\d+(?:\.\d+)?))?$/.exec(detail);
+    const why = at?.[2] ? HELD_WHY[at[2]] : undefined;
+    if (at && (at[3] || why)) {
+        return `${LEG_WORD[at[1]!]}${at[3] ? ` @${fmtNum(Number(at[3]), { max: 4 })}` : ''}${why ? `：${why}` : ''}`;
+    }
     const after = /^(entry|stop|take|tp) x\d+ after the other exit ended$/.exec(detail);
     return after ? `${LEG_WORD[after[1]!]}：另一邊的出場結束後送出` : undefined;
 }

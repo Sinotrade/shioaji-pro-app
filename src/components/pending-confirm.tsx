@@ -12,13 +12,14 @@ import { useState } from 'react';
 import { requestOpenOrdersTab } from '../lib/dock-events';
 import { refreshPendingConfirm, resolvePendingConfirm, usePendingConfirm } from '../lib/execution/pending-confirm';
 import { useBackgroundSetting } from '../lib/execution/background';
-import { canMarkHandled, canRearm, UNIT_LABEL, type PendingConfirmItem, type PendingResolution } from '../lib/execution/pending-confirm-contract';
+import { canMarkHandled, canRearm, pendingRisk, UNIT_LABEL, type PendingConfirmItem, type PendingResolution } from '../lib/execution/pending-confirm-contract';
 import { checkRearmQuantity, fetchAccountPositions, rearmPlan, type PositionView, type RearmPlan } from '../lib/execution/rearm';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { currentProtectionEnv, protectionEnvLabel } from '../lib/protection-env';
 import { useServerInfo } from '../lib/server-info-store';
 import { fmtPrice } from '../lib/utils/format';
 import { focusMainWindow } from '../lib/window-role';
+import { usePressGuard } from './confirm-press';
 import * as styles from './pending-confirm.css';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -112,6 +113,7 @@ const HANDLED_TEXT = '刪除這張條件單，不送任何委託、不動持倉'
 function HandledButton({ item, envNow }: { item: PendingConfirmItem; envNow: string | null }) {
     const [asking, setAsking] = useState(false);
     const { busy, error, run } = useRun();
+    const settled = usePressGuard(String(asking));
     void envNow;
     if (!asking) {
         return (
@@ -133,7 +135,7 @@ function HandledButton({ item, envNow }: { item: PendingConfirmItem; envNow: str
             <div className={styles.stepRow}>
                 <button type='button' className={styles.button} disabled={busy} onClick={() => setAsking(false)}>返回</button>
                 <button type='button' className={styles.primary} disabled={busy}
-                    onClick={() => void run(() => resolvePendingConfirm(item, 'handledByUser'))}>
+                    onClick={() => { if (settled()) void run(() => resolvePendingConfirm(item, 'handledByUser')); }}>
                     {busy ? '處理中…' : '確認我已自行處理'}
                 </button>
             </div>
@@ -159,6 +161,7 @@ function ConfirmCard({ item, envNow, handled }: { item: PendingConfirmItem; envN
                     <CircleHelp size={13} aria-hidden />
                 </button>
             </div>
+            <div className={styles.note.err}>{pendingRisk(item)}</div>
             {why && (
                 <div className={styles.note.muted}>
                     {`背景執行送出這筆委託後沒有收到券商回應，也沒有委託編號；之後完整查詢委託清單 ${item.listingChecks} 次都沒有找到它（自訂欄位 ${item.tag}）。`}
@@ -226,6 +229,7 @@ function Rearm({ item, envNow }: { item: PendingConfirmItem; envNow: string | nu
     const [pos, setPos] = useState<Positions | null>(null);
     const [qty, setQty] = useState<string | null>(null);
     const { busy, error, run } = useRun();
+    const settled = usePressGuard(pos?.state ?? '');
     const here = item.env === envNow;
     const unit = UNIT_LABEL[item.order.quantityUnit];
     const act = item.order.action === 'Buy' ? '買進' : '賣出';
@@ -279,12 +283,15 @@ function Rearm({ item, envNow }: { item: PendingConfirmItem; envNow: string | nu
             <div className={styles.stepRow}>
                 <button type='button' className={styles.button} disabled={busy} onClick={() => { setPos(null); setQty(null); }}>返回</button>
                 <button type='button' className={styles.primary} disabled={busy || loading || !valid || !!blocked}
-                    onClick={() => void run(async () => {
-                        // the cap comes from the same read the suggestion did
-                        const over = checkRearmQuantity(item, n, pos.state === 'ok' ? pos.view : UNKNOWN);
-                        if (over) throw new Error(over);
-                        await resolvePendingConfirm(item, 'rearmInNewSession', { quantity: n });
-                    })}>
+                    onClick={() => {
+                        if (!settled()) return;
+                        void run(async () => {
+                            // the cap comes from the same read the suggestion did
+                            const over = checkRearmQuantity(item, n, pos.state === 'ok' ? pos.view : UNKNOWN);
+                            if (over) throw new Error(over);
+                            await resolvePendingConfirm(item, 'rearmInNewSession', { quantity: n });
+                        });
+                    }}>
                     {busy ? '處理中…' : `確認重新啟用（${act} ${valid ? n : '?'} ${unit}）`}
                 </button>
             </div>

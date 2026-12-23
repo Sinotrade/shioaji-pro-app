@@ -1,7 +1,8 @@
-// src/lib/system-notification.ts — OS notification for 到價警示 (#458).
+// src/lib/system-notification.ts — OS notification for 到價警示 (#458) and for a
+// stop / take that may not have gone out.
 // Desktop only (macOS Notification Center / Windows toast through
 // tauri-plugin-notification); every entry point is a no-op in the browser.
-// Only price alerts use it: no order, account or amount text ever goes here.
+// No quantity, account or amount text ever goes here.
 
 import { getConditionalSettings } from './conditional/settings';
 import { isTauri } from './runtime';
@@ -63,19 +64,32 @@ export function priceAlertNotification(n: PriceAlertNotice): { title: string; bo
     };
 }
 
-/** Fire-and-forget: setting off, browser, no permission or any IPC error → nothing. */
-export async function sendPriceAlertSystemNotification(n: PriceAlertNotice): Promise<boolean> {
+export function sendPriceAlertSystemNotification(n: PriceAlertNotice): Promise<boolean> {
+    return send(() => priceAlertNotification(n), () => getConditionalSettings().alertSystemNotify);
+}
+
+/** A stop / take (`word`) with an unknown result, or one that was not sent. Always:
+ * the price alert switch does not turn it off. */
+export function sendExitProblemSystemNotification(code: string, word: string, result: 'unknown' | 'not-sent'): Promise<boolean> {
+    return send(() => ({
+        title: `${code} ${word}${result === 'unknown' ? '可能沒有送出' : '未送出'}`,
+        body: '部位可能沒有保護，請立刻開啟 Shioaji Pro 核對委託與持倉',
+    }));
+}
+
+/** Fire-and-forget: `wanted` false, browser, no permission or any IPC error → nothing. */
+async function send(options: () => { title: string; body: string }, wanted = () => true): Promise<boolean> {
     // everything inside the try: this runs from the trigger engine's firing
     // path, and nothing here may ever throw into it
     try {
-        if (!isTauri || !getConditionalSettings().alertSystemNotify) return false;
+        if (!isTauri || !wanted()) return false;
         const { isPermissionGranted } = await plugin();
         if (!(await isPermissionGranted())) return false;
         // the plugin's sendNotification() fires the IPC without awaiting it (an
         // IPC failure would be an unhandled rejection); call the same command
         // and await it so every failure lands in this catch
         const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('plugin:notification|notify', { options: priceAlertNotification(n) });
+        await invoke('plugin:notification|notify', { options: options() });
         return true;
     } catch {
         return false;
