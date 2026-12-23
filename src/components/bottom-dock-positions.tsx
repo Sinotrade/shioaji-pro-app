@@ -19,6 +19,7 @@ import {
     placeStockExitByShares,
 } from '../lib/trade';
 import type { AccountedPosition } from '../lib/types/portfolio';
+import { CLOSE_BUSY, closeGuard, lockClose } from '../lib/close-guard';
 import { positionKey as posKey } from '../lib/position-key';
 import {
     fmtInt,
@@ -55,6 +56,7 @@ import {
 } from './bottom-dock-shared';
 import { usLinkKey } from '../lib/contract-key';
 import { captureServerMode } from '../lib/server-info-store';
+import { closeDoubtKey, RECLOSE_LABEL, useCloseDoubts } from '../lib/close-doubt';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { decAdd, fmtDec, fmtUsAvgPrice, fmtUsPrice } from '../lib/us/decimal';
 import { US_POSITIONS_UNAVAILABLE, type UsPositionsStatus } from '../lib/us/us-trading-state';
@@ -287,10 +289,22 @@ export function PositionsPane({
         }
     };
 
+    // 這個部位現在的數量（同一本帳、同方向，看最新的列）；沒有了就是 0
+    const heldNow = (p: AccountedPosition) => {
+        const book = bookOf(p);
+        return (latestPositions?.() ?? rowsRef.current).filter(r => r.direction === p.direction && bookOf(r) === book)
+            .reduce((n, r) => n + r.quantity, 0);
+    };
+    // 按下就鎖住這個帳戶＋商品（跨視窗），到委託有回應為止；之後由 closeGuard 扣掉在途的平倉單
+    const lockRow = async (p: AccountedPosition): Promise<(() => void) | null> =>
+        p.account ? lockClose(p.account, p.code) : () => undefined;
+    const doubts = useCloseDoubts();
+    const notSentError = (text: string) => Object.assign(new Error(text), { mutationNotStarted: true });
+
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
     // 數量來自按下時那個模式的持倉：模式不同就不送，有開下單確認也一樣。
     // 批次平倉整批用按下時的同一個 serverMode
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode()) => {
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode(), recheck = false) => {
         await ensureServerMode(serverMode);
         blockIfReconciling(p);
         const account = p.account;
@@ -308,6 +322,12 @@ export function PositionsPane({
         if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
         blockIfReconciling(p);
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
+        // 平倉只送還沒被在途平倉單涵蓋的數量；反手要等在途的都有結果
+        const guard = await closeGuard(account, contract.target_code || contract.code, exit, () => heldNow(p), { reverse: mode2 === 'reverse', recheck });
+        const { units: qty, reason } = guard.room(mode2 === 'reverse' ? p.quantity * 2 : p.quantity);
+        if (reason) throw notSentError(reason);
+        const close = { check: guard.check, hold: guard.hold };
+        const resting = guard.resting();
         // 語音播報的語意：反手與「股票平倉」在回報裡看不出來
         //（反手用 ocType=Auto，與一般新倉相同；股票沒有 oc_type 欄位），
         // 由下單處標記，播報層才會念「反手委託 買進 …」「平倉賣出 …」。
@@ -317,7 +337,8 @@ export function PositionsPane({
         if (isStockPosition(p)) {
             // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
             // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
-            await placeStockExitByShares(contract, exit, p.quantity, account, {
+            await placeStockExitByShares(contract, exit, qty, account, {
+                close,
                 beforeSend: () => blockIfReconciling(p),
                 voiceLabel: voiceLabel ?? undefined,
                 serverMode,
@@ -328,30 +349,33 @@ export function PositionsPane({
                 () => blockIfReconciling(p),
             );
             try {
-                await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend, serverMode });
+                await placeQuickOrder(contract, exit, null, qty,
+                    { account, close, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend, serverMode });
             } catch (e) {
                 voice.settle(e);
                 throw e;
             }
         }
-        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };
+        return { exit, qty, covered: mode2 === 'close' && qty < p.quantity, resting };
     };
 
     // 平/反 are one-click market orders on the whole position — locked by
     // default like 閃電下單 (issue #1: 存股族一秒反向很可怕)
-    const act = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
+    const act = async (p: AccountedPosition, mode2: 'close' | 'reverse', recheck = false) => {
         if (busyCode || busy) return;
         setBusyCode(p.code);
+        let unlock: (() => void) | null = null;
         try {
-            const { exit, qty } = await closeOne(p, mode2);
+            unlock = await lockRow(p);
+            if (!unlock) throw notSentError(CLOSE_BUSY);
+            const { exit, qty, covered, resting } = await closeOne(p, mode2, undefined, recheck);
             notify({
                 kind: 'ok',
                 title: mode2 === 'close' ? '⏹ 平倉單已送出' : '🔄 反手單已送出',
                 // 平倉／反手量＝持倉數量：遮金額時不露，之後才開也會重遮（#268）
                 body: `${p.code} 市價${exit === 'Buy' ? '買' : '賣'} ${secretMoney(
                     isStockPosition(p) ? fmtStockLots(qty) : `${qty} 口`,
-                )}`,
+                )}${covered ? '；其餘已有平倉單在途或已平掉，沒有重複送出' : ''}${resting}`,
             });
             onChanged();
         } catch (e) {
@@ -367,6 +391,7 @@ export function PositionsPane({
             });
             if (!notSent) reconcileAfterUnknownOutcome(p.account);
         } finally {
+            unlock?.();
             setBusyCode(null);
         }
     };
@@ -380,11 +405,18 @@ export function PositionsPane({
         let notSent = 0;
         const unknownIn = new Set<AccountedPosition['account']>();
         let firstErr = '';
+        let restingNote = '';
         const serverMode = captureServerMode();
-        for (const p of targets) {
+        // 按下就鎖住每一列（同帳戶同商品的信用列共用一把），輪到時再看一次持倉與在途的平倉單
+        const locks = new Map<string, Promise<(() => void) | null>>();
+        const lockKey = (p: AccountedPosition) => JSON.stringify([p.account?.account_type, p.account?.broker_id, p.account?.account_id, p.code]);
+        for (const p of targets) if (!locks.has(lockKey(p))) locks.set(lockKey(p), lockRow(p));
+        for (const [i, p] of targets.entries()) {
             try {
-                await closeOne(p, 'close', serverMode);
+                if (!await locks.get(lockKey(p))) throw notSentError(CLOSE_BUSY);
+                const { resting } = await closeOne(p, 'close', serverMode);
                 ok++;
+                if (resting) restingNote += `｜${p.code}${resting.replace('；', '：')}`;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;
                 else unknownIn.add(p.account);
@@ -394,6 +426,8 @@ export function PositionsPane({
                         : `${p.code}: ${e instanceof Error ? e.message : String(e)}`;
                 }
             }
+            // 這個商品的最後一列處理完就放開，不等整批
+            if (!targets.slice(i + 1).some(x => lockKey(x) === lockKey(p))) void locks.get(lockKey(p))!.then(release => release?.(), () => undefined);
             setBusy((b) => (b ? { done: b.done + 1, total: b.total } : b));
         }
         setBusy(null);
@@ -403,7 +437,7 @@ export function PositionsPane({
         notify({
             kind: fail > 0 ? 'err' : 'ok',
             title: ok === 0 && unknown === 0 ? '批次平倉未成立（未送出或被券商拒絕）' : '批次平倉請核對委託',
-            body: `已送出 ${ok} 筆 / 未成立 ${notSent} 筆 / 未完整確認 ${unknown} 筆${unknown ? '；可能部分送出，勿直接重送' : ''}${firstErr ? `｜${firstErr}` : ''}`,
+            body: `已送出 ${ok} 筆 / 未成立 ${notSent} 筆 / 未完整確認 ${unknown} 筆${unknown ? '；可能部分送出，勿直接重送' : ''}${firstErr ? `｜${firstErr}` : ''}${restingNote}`,
         });
         for (const account of unknownIn) reconcileAfterUnknownOutcome(account);
         onChanged();
@@ -678,6 +712,20 @@ export function PositionsPane({
                             )}
                             {sz === 'wide' && (
                                 <td className={styles.td}>
+                                    {/* 上一筆平倉結果不明，已重新查詢過：核對後可以再平一次；放在左邊，平／反的位置不變 */}
+                                    {p.account && doubts.has(closeDoubtKey(p.account, p.code, p.direction === 'Buy' ? 'Sell' : 'Buy')) && <>
+                                        <button
+                                            className={styles.cancelBtn}
+                                            disabled={busyCode === p.code || busy !== null || !live || !armed}
+                                            title='上一筆平倉結果不明，可能已經送出。請先核對委託與持倉'
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                void act(p, 'close', true);
+                                            }}
+                                        >
+                                            {RECLOSE_LABEL}
+                                        </button>{' '}
+                                    </>}
                                     <button
                                         className={styles.cancelBtn}
                                         disabled={

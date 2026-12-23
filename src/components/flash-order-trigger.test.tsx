@@ -1,5 +1,6 @@
 import '../test/mock-order-reconciliation';
 import '../test/server-mode-confirmed';
+import '../test/close-guard-open';
 import { operationNotice } from '../test/operation-notice';
 // #216 閃電下單的觸價單與自動停損停利：觸價模式在點的價位掛觸價單（方向由
 // 成交價決定、反向在持倉內＝出場）、鎖定一起關閉；梯形上的觸價單點一下刪除、
@@ -762,7 +763,7 @@ const pressing = (r: ReactTestRenderer) => { void button(r, '平倉')!.props.onC
 it.each([
     ['the close went out', () => m.place.mockResolvedValue({ order: { id: 'c' }, status: { status: 'Submitted' } })],
     ['the close was not sent', () => m.place.mockRejectedValue(Object.assign(new Error('refused'), { mutationNotStarted: true }))],
-])('期貨平倉: no switching and no second 平倉 until the 停損停利 is back (%s)', async (_name, setup) => {
+])('期貨平倉: no switching until the 停損停利 is back, but 平倉 can be pressed again (%s)', async (_name, setup) => {
     setup();
     m.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }], env: 'e' });
     const back = deferred<string>();
@@ -772,10 +773,25 @@ it.each([
     await act(async () => { pressing(r); });
     expect(m.watch).toHaveBeenCalledTimes(1);
     expect(holds.count).toBe(1);
-    expect(button(r, '平倉')!.props.disabled).toBe(true);
+    expect(button(r, '平倉')!.props.disabled).toBe(false);
     await act(async () => { back.resolve('restored'); });
     expect(holds.count).toBe(0);
     expect(button(r, '平倉')!.props.disabled).toBe(false);
+});
+
+it('期貨平倉: the switch is not kept locked while the 停損停利 wait for a newer close', async () => {
+    m.place.mockResolvedValue({ order: { id: 'c' }, status: { status: 'Submitted' } });
+    m.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }], env: 'e' });
+    m.watch.mockReturnValue(new Promise(() => undefined));
+    const r = await mount({ order: PROTECT, net: 2, held: true });
+    await arm(r);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+        await act(async () => { pressing(r); });
+        expect(holds.count).toBe(1);
+        await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+        expect(holds.count).toBe(0);
+    } finally { vi.useRealTimers(); }
 });
 
 it('觸價單 place, move and delete hold the switch until answered, also when they fail', async () => {

@@ -9,7 +9,7 @@ const m = vi.hoisted(() => ({ display: [] as unknown[], removeTrigger: vi.fn(), 
 vi.mock('./bracket', () => ({ getBrackets: () => m.plans, dismissBracket: m.dismiss, bracketSnapshotStale: () => m.stale }));
 vi.mock('./protection-env', () => ({ currentProtectionEnv: () => m.env }));
 vi.mock('./bracket-core', () => ({ isLive: (p: { live?: boolean }) => p.live !== false }));
-vi.mock('./trigger-engine', () => ({ getExits: () => m.exits, getTriggers: () => m.triggers, getDisplayTriggers: () => m.display,
+vi.mock('./trigger-engine', () => ({ holdsLots: () => true, getExits: () => m.exits, getTriggers: () => m.triggers, getDisplayTriggers: () => m.display,
     removeTriggerStrict: m.removeTrigger, setTriggerGroup: m.group }));
 vi.mock('./execution/background', () => ({ getBackgroundPrograms: () => m.programs, markBackgroundHandled: m.handled, backgroundSupported: () => true,
     getBackgroundHealth: () => m.health }));

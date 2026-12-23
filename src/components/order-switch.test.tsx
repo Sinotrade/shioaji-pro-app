@@ -7,6 +7,7 @@ import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Trade } from '../lib/types/order';
 import appSource from '../App.tsx?raw';
+import '../test/close-guard-open';
 
 const m = vi.hoisted(() => ({
     quick: vi.fn(), exit: vi.fn(), future: vi.fn(), stock: vi.fn(), cancel: vi.fn(), update: vi.fn(), notify: vi.fn(), select: vi.fn(),
@@ -165,8 +166,9 @@ it('the ticket does not take a price clicked before it was shown, and takes one 
 
 it('平倉 holds the switch from the click, while it still waits for the cross-window lock', async () => {
     let grant!: () => void;
-    vi.stubGlobal('navigator', { locks: { request: (_n: string, _o: unknown, fn: (lock: object | null) => Promise<void>) =>
-        new Promise<void>((resolve, reject) => { grant = () => { fn({}).then(resolve, reject); }; }) } });
+    vi.stubGlobal('navigator', { locks: { request: (n: string, _o: unknown, fn: (lock: object | null) => Promise<void>) =>
+        // only the press lock is taken elsewhere; no stop restore is running
+        n.startsWith('sj-flash-restore:') ? fn({}) : new Promise<void>((resolve, reject) => { grant = () => { fn({}).then(resolve, reject); }; }) } });
     await mount();
     await click(button('啟用閃電下單'));
     await act(async () => { button('平倉').props.onClick({}); });

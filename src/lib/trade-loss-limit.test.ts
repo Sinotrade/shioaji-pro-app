@@ -18,7 +18,7 @@ vi.mock('./order-confirm', () => ({ requestOrderConfirm: async () => { m.onConfi
     accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('./stream', () => ({ getStreamStatus: () => 'live' }));
 vi.mock('./shioaji', () => ({ placeStockOrder: m.stock, placeFuturesOrder: m.future, fetchTrades: vi.fn(), cancelOrders: vi.fn() }));
-vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => false, getTradingState: () => m.state }));
+vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => false, getTradingState: () => m.state, subscribeTradingState: () => () => undefined }));
 const { placeQuickOrder, placeStockExitByShares } = await import('./trade');
 const { resetManualExitHolds } = await import('./conditional/exit-intent');
 const { reportDailyPnl, setRiskSettings } = await import('./risk');

@@ -3,6 +3,7 @@
 // SDK 1.7 以前權證可能標成 STK：以代號判斷，行為與 WRT 相同。
 import { createElement } from 'react';
 import '../test/server-mode-confirmed';
+import '../test/close-guard-open';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

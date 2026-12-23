@@ -8,7 +8,7 @@ import type { AccountedPosition, Account } from '../types/portfolio';
 const F: Account = { account_type: 'F', broker_id: 'bf', account_id: 'f1', person_id: '', signed: true, username: '' };
 const S: Account = { account_type: 'S', broker_id: 'bs', account_id: 's1', person_id: '', signed: true, username: '' };
 
-const m = vi.hoisted(() => ({
+const m = vi.hoisted(() => ({ hold: vi.fn(), pending: vi.fn(() => 0), out: 0,
     trades: vi.fn(),
     positions: vi.fn(),
     cancel: vi.fn(),
@@ -35,6 +35,7 @@ vi.mock('../shioaji', () => ({
     cancelVerifiedOrder: (row: { order: { id: string } }, _a: Account, opts: { beforeSend(): void }) => { m.cancelOpts = opts; m.before(); opts.beforeSend(); m.order.push(`cancel:${row.order.id}`); return m.cancel([row.order.id]).then((r: { status: string; value?: unknown; reason?: unknown }[]) => r[0]!.status === 'fulfilled' ? r[0]!.value : Promise.reject(r[0]!.reason)); },
 }));
 vi.mock('../trade', () => ({ placeQuickOrder: (...a: unknown[]) => { m.order.push(`place:${(a[0] as { code: string }).code}`); return m.place(...a); } }));
+vi.mock('./exit-intent', () => ({ holdManualExit: m.hold, closesPending: () => m.pending(), closesOut: () => ({ units: m.out }) }));
 
 const { planFlatten, executeFlatten, loadFlattenPreview, quantityText, closeHowText } = await import('./flatten');
 const noWait = async () => undefined;
@@ -124,7 +125,35 @@ describe('executeFlatten', () => {
         const r = await executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional,
             unsettled: (a, code) => first.unsettled!.some(u => u.code === code && u.account.account_id === a.account_id) });
         expect(m.order.filter(o => o.startsWith('cancel') || o.startsWith('place'))).toEqual(['cancel:w2', 'place:MXFJ6']);
+        // the 平／反 buttons know that this close is out; it is never refused itself
+        const { close } = m.place.mock.calls[0]![4] as { close: { check(n: number): string | null; hold(o: unknown): void } };
+        expect(close.check(1)).toBeNull();
+        close.hold({ orderCode: 'MXFJ6' });
+        expect(m.hold).toHaveBeenCalledWith({ orderCode: 'MXFJ6' });
         expect(r.notSent.join()).toContain('前一張平倉的委託結果不明');
+    });
+
+    it('a 平 still on its way: waits for it before the positions are read, and never closes its part again', async () => {
+        m.trades.mockResolvedValue([]);
+        m.positions.mockImplementation(async (a: Account) => a === F ? [{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity: 3 }] : []);
+        const scope = { type: 'code' as const, codes: ['TXFJ6'], account: null };
+        const run = () => executeFlatten(scope, { sleep: noWait, stopConditional });
+        try {
+            m.pending.mockImplementation(() => { m.order.push('wait'); return m.order.filter(o => o === 'wait').length < 3 ? 2 : 0; });
+            await run();
+            expect(m.order.indexOf('positions:f1')).toBeGreaterThan(m.order.lastIndexOf('wait'));
+            expect(m.place.mock.calls[0]![3]).toBe(3);
+            m.place.mockClear();
+            m.pending.mockReturnValue(2);
+            m.out = 2;
+            await run();
+            expect(m.place.mock.calls[0]![3]).toBe(1);
+            m.place.mockClear();
+            m.out = 3;
+            const r = await run();
+            expect(m.place).not.toHaveBeenCalled();
+            expect(r.notSent.join()).toContain('前一筆平倉單還沒有結果');
+        } finally { m.out = 0; m.pending.mockReset().mockReturnValue(0); }
     });
 
     it('the hold shared with the background engine lost: nothing more is cancelled or closed', async () => {

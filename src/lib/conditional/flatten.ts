@@ -23,7 +23,8 @@ import { ensureContract, getCachedContract } from '../contracts-cache';
 import { secretAccount } from '../privacy';
 import { cancelVerifiedOrder, fetchPositions, fetchTrades } from '../shioaji';
 import { captureServerMode, type ServerModeGuard } from '../server-info-store';
-import { placeQuickOrder } from '../trade';
+import { placeQuickOrder, type CloseGuard } from '../trade';
+import { closesOut, closesPending, holdManualExit } from './exit-intent';
 import type { AccountedPosition, Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
@@ -401,6 +402,15 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         await (hooks.sleep ?? sleep)(2000);
         if (!watch.late.size && !watch.fills.size) break;
     }
+    // 平／反／閃電 closes on their way: their fills must be in the positions read
+    // next. What still has no result then is taken off what is closed below.
+    for (let i = 0; i < PENDING_WAITS && accounts.some(a => closesPending(a) > 0); i++) await (hooks.sleep ?? sleep)(500);
+    const uncovered = (o: FlattenOrder, account: Account): FlattenOrder | null => {
+        const quantity = o.quantity - closesOut(account, o.code, o.action).units;
+        if (quantity > 0) return { ...o, quantity };
+        result.notSent.push(`${o.code}：前一筆平倉單還沒有結果，已包含要平的數量，未再平倉；請核對委託與持倉`);
+        return null;
+    };
     if (halted()) return result;
     const sentFor: { account: Account; order: FlattenOrder }[] = [];
     for (const account of accounts) {
@@ -418,7 +428,8 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         }
         const plan = planFlatten(rows, scope);
         result.skipped.push(...plan.skipped.map(s => `${s.code}：${s.reason}`));
-        for (let o of plan.orders) {
+        for (const planned of plan.orders) {
+            let o = planned;
             const key = prefix + o.code;
             if (unsettled(account, o.code)) {
                 result.notSent.push(`${o.code}：前一張平倉的委託結果不明，未再平倉；請核對委託與持倉`);
@@ -429,6 +440,9 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 continue;
             }
             if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
+            const open = uncovered(o, account);
+            if (!open) continue;
+            o = open;
             try {
                 let stale = false;
                 const guard = () => {
@@ -451,7 +465,9 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                     result.skipped.push(...next.skipped.map(s => `${s.code}：${s.reason}`));
                     guard();
                     if (!next.orders[0]) continue;
-                    o = next.orders[0];
+                    const again = uncovered(next.orders[0], account);
+                    if (!again) continue;
+                    o = again;
                     if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
                     await sendClose(o, account, sameServer, guard);
                 }
@@ -525,6 +541,12 @@ async function readBack(sentFor: { account: Account; order: FlattenOrder }[], qu
     return { left, unread };
 }
 
+/** How often (every 500 ms) 全平 waits for closes on their way. */
+const PENDING_WAITS = 10;
+
+/** Tells the 平／反 buttons that this close is out (lib/close-guard); it is never refused here. */
+const HELD: CloseGuard = { check: () => null, hold: o => holdManualExit(o) };
+
 async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: () => void) {
     const contract = await bounded(ensureContract(o.code)).catch(e => {
         throw Object.assign(new Error(`商品資料查詢失敗：${e instanceof Error ? e.message : String(e)}`), { mutationNotStarted: true });
@@ -535,7 +557,7 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
             throw Object.assign(new Error('平倉商品不符'), { mutationNotStarted: true });
         // 範圍市價 + 平倉: the broker refuses closing more than is open
         await placeQuickOrder(contract, o.action, null, o.quantity, {
-            source: 'auto', bypassRisk: true, account, ocType: 'Cover', serverMode, beforeSend,
+            source: 'auto', bypassRisk: true, close: HELD, account, ocType: 'Cover', serverMode, beforeSend,
             futuresPriceType: 'MKP',
         });
         return;
@@ -544,14 +566,14 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     // IntradayOdd limit at the price limit (零股沒有市價)
     const lots = Math.floor(o.quantity / 1000);
     const odd = o.quantity % 1000;
-    if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'auto', bypassRisk: true, account, serverMode, beforeSend });
+    if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'auto', bypassRisk: true, close: HELD, account, serverMode, beforeSend });
     if (odd > 0) {
         // the whole lots already went out: say so (they are read back)
         const partial = lots > 0 ? { partialSent: lots * 1000 } : {};
         const limit = o.action === 'Sell' ? contract.limit_down : contract.limit_up;
         if (!limit || !(limit > 0)) throw Object.assign(new Error(`零股 ${odd} 股需要漲跌停價，未送出`), { mutationNotStarted: true, ...partial });
         try {
-            await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode, beforeSend });
+            await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, close: HELD, account, orderLot: 'IntradayOdd', serverMode, beforeSend });
         } catch (e) {
             throw Object.assign(e instanceof Error ? e : new Error(String(e)), partial);
         }

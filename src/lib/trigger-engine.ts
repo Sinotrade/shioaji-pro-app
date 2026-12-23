@@ -1865,7 +1865,7 @@ function isLongDay(orderCode: string, code = orderCode): boolean {
 /** An unresolved exit reserves its lots only in the session it was sent in:
  * every exit is IOC or a day order, so none is still working after it, also
  * when its end was never reported. (`at` is never before the sending.) */
-const holdsLots = (e: ExitRecord) => !isResolved(e)
+export const holdsLots = (e: ExitRecord) => !isResolved(e)
     && !sessionOver(e.at, Date.now(), e.market, e.market === 'futures' && isLongDay(e.orderCode));
 
 /** A futures exit placed as 平倉 (a flash panel stop / take, or one put back
