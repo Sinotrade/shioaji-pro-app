@@ -28,7 +28,7 @@ let server: List[] = [];
 const data = new Map<string, string>();
 
 const { useWatchlist } = await import('./use-watchlist');
-const { onListRenamed } = await import('../lib/watchlist-sync');
+const { emitWatchlistChanged, onListRenamed } = await import('../lib/watchlist-sync');
 let state!: ReturnType<typeof useWatchlist>;
 let root: ReactTestRenderer | undefined;
 function Probe() { state = useWatchlist(); return null; }
@@ -553,6 +553,33 @@ it('改名：新清單已建立但沒收到回應，用同樣的名稱再改一�
     expect(codes()).toBe('ABC');
 });
 
+it.each([['回空陣列', async () => []], ['失敗', async () => { throw new Error('offline'); }]])(
+    '改名：沒收到回應、再試時讀取%s，恢復後再試還是接著完成', async (_, answer) => {
+        await mount();
+        const make = api.post.getMockImplementation()!;
+        api.post.mockImplementationOnce(async (...args: unknown[]) => { await make(...args); throw new TypeError('Failed to fetch'); });
+        expect(await rename('丙')).toBe(false);
+        api.get.mockImplementation(answer);
+        expect(await rename('丙')).toBe(false);
+        api.get.mockImplementation(async () => copy(server));
+        expect(await rename('丙')).toBe(true);
+        expect(api.post).toHaveBeenCalledTimes(1);
+        expect(onServer()).toEqual({ 乙: 'X', 丙: 'ABC' });
+    });
+
+it('改名：第一次的建立在再試的讀取之後才完成（回名稱重複），第三次接著完成', async () => {
+    await mount();
+    api.post.mockImplementationOnce(async () => { throw new TypeError('Failed to fetch'); });
+    expect(await rename('丙')).toBe(false);
+    const make = api.post.getMockImplementation()!;
+    api.post.mockImplementationOnce(async (...args: unknown[]) => { server.push(list('丙', 'ABC')); return make(...args); });
+    expect(await rename('丙')).toBe(false);
+    expect(onServer()).toEqual({ 甲: 'ABC', 乙: 'X', 丙: 'ABC' });
+    expect(await rename('丙')).toBe(true);
+    expect(onServer()).toEqual({ 乙: 'X', 丙: 'ABC' });
+    expect(api.post).toHaveBeenCalledTimes(2);
+});
+
 it('改名：沒收到回應、再試時新清單的內容不完整，當成名稱重複，不刪原清單', async () => {
     await mount();
     api.post.mockImplementationOnce(async () => { server.push(list('丙', 'AB')); throw new TypeError('Failed to fetch'); });
@@ -628,4 +655,35 @@ it('自動重試（系統匣視窗打開時）不採用空的', async () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(state).toMatchObject({ loadError: true, activeListId: idOf('甲') });
     expect(state.serverLists).toHaveLength(2);
+});
+
+it('採用空的之後清單又讀得到：重新讀取回到原本使用中的清單，不是第一份', async () => {
+    data.set(ACTIVE, idOf('乙'));
+    await mount();
+    api.get.mockResolvedValue([]);
+    vi.useFakeTimers();
+    await act(async () => { state.retryLoad(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(state).toMatchObject({ activeListId: '', serverLists: [] });
+    api.get.mockImplementation(async () => copy(server));
+    await act(async () => { await state.reloadFromServer({ source: 'user' }); });
+    expect(state.activeListId).toBe(idOf('乙'));
+    expect(data.get(ACTIVE)).toBe(idOf('乙'));
+    expect(codes()).toBe('X');
+});
+
+it.each([
+    ['Agent 變更清單', '不採用空的', async () => { emitWatchlistChanged({ source: 'agent' }); }, 2],
+    ['使用者按重新讀取', '採用空的', async () => { await state.reloadFromServer({ source: 'user' }); }, 0],
+])('存順序失敗後，%s 觸發的重新讀取%s', async (_, __, reload, left) => {
+    await mount();
+    api.get.mockResolvedValue([]);
+    await act(async () => { state.reorderSymbol('A', 'C'); });
+    await wait(600);
+    expect(state.loadError).toBe(true);
+    vi.useFakeTimers();
+    await act(reload);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(state.serverLists).toHaveLength(left);
+    expect(data.get(ACTIVE)).toBe(idOf('甲'));
 });
