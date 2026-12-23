@@ -28,6 +28,7 @@ let server: List[] = [];
 const data = new Map<string, string>();
 
 const { useWatchlist } = await import('./use-watchlist');
+const { onListRenamed } = await import('../lib/watchlist-sync');
 let state!: ReturnType<typeof useWatchlist>;
 let root: ReactTestRenderer | undefined;
 function Probe() { state = useWatchlist(); return null; }
@@ -100,6 +101,18 @@ it('改名：新清單讀得到、內容與順序都對，才刪掉舊的', asyn
     expect(onServer()).toEqual({ 乙: 'X', 丙: 'ABC' });
     expect(state.activeListId).toBe(idOf('丙'));
     expect(api.del).toHaveBeenCalledTimes(1);
+});
+
+it('改名成功才通知記著清單 id 的面板；沒完成就不通知', async () => {
+    const seen = vi.fn();
+    const off = onListRenamed(seen);
+    await mount();
+    api.post.mockResolvedValueOnce(BROKEN);
+    await rename('丙');
+    expect(seen).not.toHaveBeenCalled();
+    await rename('丙');
+    off();
+    expect(seen.mock.calls).toEqual([[{ from: idOf('甲'), to: idOf('丙'), name: '丙', oldKept: false }, false]]);
 });
 
 it('改名：建立的回應是空的，不刪原清單', async () => {
