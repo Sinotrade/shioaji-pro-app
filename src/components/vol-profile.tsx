@@ -3,6 +3,7 @@ import { retainQuote } from '../lib/quote-ownership';
 // Aggregates today's history ticks once, then accumulates live ticks.
 
 import { useEffect, useMemo, useState } from 'react';
+import { checkQuoteQuota, EmptyAnswerError, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { fetchHistoryTicks } from '../lib/shioaji';
 import { onAnyTick } from '../lib/stream';
 import type { ContractBase } from '../lib/types/contract';
@@ -37,6 +38,8 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
     const [loading, setLoading] = useState(true);
     const [historyError, setHistoryError] = useState(false);
     const [retrySeq, setRetrySeq] = useState(0);
+    const [historyQuota, setHistoryQuota] = useState<string | null>(null); // 流量用完的說明（#650）
+    useReloadAfterQuotaReset(historyQuota, () => setRetrySeq(n => n + 1));
 
     useEffect(() => {
         let cancelled = false;
@@ -44,6 +47,7 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
         setProfile(prof);
         setLoading(true);
         setHistoryError(false);
+        setHistoryQuota(null);
 
         const isFop =
             contract.security_type === 'FUT' ||
@@ -74,8 +78,10 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
                     // try next date
                 }
             }
+            const quota = !foundTicks && successfulDates > 0 ? await checkQuoteQuota() : 'left';
             if (!cancelled) {
-                setHistoryError(!foundTicks && successfulDates !== dates.length);
+                setHistoryError(!foundTicks && (successfulDates !== dates.length || quota !== 'left'));
+                setHistoryQuota(quota === 'left' ? null : quotaMessage(new EmptyAnswerError(quota)));
                 setVersion((v) => v + 1);
                 setLoading(false);
             }
@@ -133,7 +139,7 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
     }
     if (rows.length === 0) {
         if (historyError) return <div className={dock.emptyState}>
-            <AsyncStatus phase='error' text='分價量歷史無法取得'
+            <AsyncStatus phase='error' text={historyQuota ?? '分價量歷史無法取得'}
                 action={<button type='button' onClick={() => setRetrySeq(n => n + 1)}>重試</button>} />
         </div>;
         return <div className={dock.emptyState}><AsyncStatus phase='empty' text='今日尚無成交資料' /></div>;

@@ -17,6 +17,7 @@ import {
     parseResolvePendingResult,
     resolutionAllowed,
     UNIT_LABEL,
+    pendingRisk,
     type PendingConfirmItem,
     type PendingConfirmSnapshot,
     type PendingResolution,
@@ -75,7 +76,7 @@ function announce(snapshot: PendingConfirmSnapshot) {
         if (seen.has(key)) continue;
         seen.add(key);
         if (item.state === 'needsConfirm') {
-            notify({ kind: 'err', title: '委託待確認', body: `${item.order.code} ${side(item)} 送出結果不明，請到待確認卡核對（不會自動重送）` });
+            notify({ kind: 'err', title: '委託待確認', body: `${item.order.code} ${side(item)} 送出結果不明，${pendingRisk(item)}（到待確認卡處理，不會自動重送）` });
         } else {
             notify({ kind: 'info', title: '委託已失效', body: `${item.order.code} ${side(item)} 盤別已更換，委託已失效；請核對當時是否已成交` });
         }

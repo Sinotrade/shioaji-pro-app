@@ -4,6 +4,7 @@ import { useOnScreen, queueVisibleLoad } from '../hooks/use-visible-load';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { contractLinkKey } from '../lib/contract-key';
 import { hasNightSession, isUsChartTrade, sessionKindOf, supportsSessionSplit, type SessionKind } from '../lib/intraday-session';
+import { quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Candle, SseIndexQuote, SseTick } from '../lib/types/market';
@@ -66,9 +67,15 @@ export function WatchChart(props: Props) {
 // 第一次看得到才查，之後捲走、捲回或切換視窗都不重查（分 K 每天的查詢次數有上限），畫面外的成交照樣接在後面。
 const CardChart = memo(function CardChart({ contract, trade, visible, server, ...plot }: Props & { visible: boolean; server: number }) {
     const [history, setHistory] = useState<Candle[] | 'error'>();
+    const [quota, setQuota] = useState<string | null>(null); // 流量用完的說明（#650）
     const [live, setLive] = useState<Live>(nothing);
     const [started, setStarted] = useState<string>();
     const [retries, setRetries] = useState(0);
+    useReloadAfterQuotaReset(quota, () => {
+        setQuota(null);
+        setHistory(undefined);
+        setRetries(n => n + 1);
+    });
     const asked = useRef<string | null>(null);
     const previous = useRef<string>(undefined);
     const latest = useRef({ contract, trade });
@@ -95,6 +102,7 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
             asked.current = request;
             setStarted(request);
             let result: Candle[] | 'error';
+            let why: string | null = null;
             try {
                 const current = latest.current.contract;
                 const key = JSON.stringify([getApiBase(), contractLinkKey(current), current.security_type, target]);
@@ -107,12 +115,15 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
                 const opts = revision ? { revision } : undefined;
                 const data = await fetchChartHistory(current, dateStrOffset(4), dateStrOffset(-1), opts);
                 result = kbarsToCandles(data).filter(bar => bar.close > 0);
-            } catch {
+            } catch (error) {
                 result = 'error';
+                why = quotaMessage(error);
             }
-            if (asked.current === request) setHistory(result);
+            if (asked.current !== request) return;
+            setQuota(why);
+            setHistory(result);
         };
-        return queueVisibleLoad(load);
+        return queueVisibleLoad(load, latest.current.contract.region);
     }, [request, retries, target, visible]);
 
     useEffect(() => {
@@ -147,7 +158,7 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
     }, [history, live, visible]);
 
     if (!visible) return null;
-    if (history === 'error') return <AsyncStatus phase="error" text="走勢讀取失敗"
+    if (history === 'error') return <AsyncStatus phase="error" text={quota ?? '走勢讀取失敗'}
         action={<Tool label="重試走勢" glyph={RotateCcw} onClick={event => {
             event.stopPropagation();
             setHistory(undefined);

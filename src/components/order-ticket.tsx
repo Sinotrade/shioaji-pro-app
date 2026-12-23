@@ -910,7 +910,7 @@ function TwOrderTicket({
                     if (classifyOrderError(e) === 'unknown') {
                         // 這一戶結果不確定：其餘帳戶不再送，先對帳（不重送）
                         unknown.push(`${label}: 結果不確定（${e instanceof Error ? e.message : String(e)}）`);
-                        reconcileAfterUnknownOutcome();
+                        reconcileAfterUnknownOutcome(account);
                         break;
                     }
                     if (isNoTradePermissionError(e)) {

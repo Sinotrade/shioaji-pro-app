@@ -464,6 +464,16 @@ it('結果不明且委託列有同價量無標記的委託：列出候選由使�
     expect(mocks.claim).toHaveBeenCalledWith('os-1', 'odd:1', 'X1');
 });
 
+it('候選委託還沒有書號（空白、全 0）：按鈕用序號', async () => {
+    mocks.candidates.mockReturnValue([{ order: { id: 'X1', seqno: '1030CD', ordno: '     ' } }, { order: { id: 'X2', seqno: '1030CE', ordno: '00000' } }]);
+    await render({ execs: [rec({
+        phase: 'unknown',
+        slots: [{ key: 'odd:1', leg: 'odd', action: 'Sell', price: 1090, quantity: 620, status: 'unknown', filled: 0 }],
+    })] });
+    expect(button('是 1030CD')).toBeTruthy();
+    expect(button('是 1030CE')).toBeTruthy();
+});
+
 it('刪單失敗：列出失敗的委託與原因，按鈕改為「再次取消」可重試', async () => {
     const exec = rec({
         phase: 'oddPending',

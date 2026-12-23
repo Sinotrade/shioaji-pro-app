@@ -1867,7 +1867,7 @@ function FlashOrderTw({
                 else if (notStarted) notify({ kind: 'err', title: '⚡ 平倉未成立（未送出或被券商拒絕）', body: error instanceof Error ? error.message : String(error) });
                 else {
                     notify({ kind: 'err', title: '⚡ 平倉未完整確認', body: `可能已有部分委託送出或結果未知，請手動核對委託，勿直接重送。${error instanceof Error ? error.message : String(error)}` });
-                    reconcileAfterUnknownOutcome();
+                    reconcileAfterUnknownOutcome(account);
                 }
                 // protections were ended but the close did not go out (or was refused): put them back
                 if (stop && (notStarted || accountChangedBeforeSend(error)) && stop.restore.length) {

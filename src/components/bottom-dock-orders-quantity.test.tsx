@@ -40,8 +40,10 @@ describe('委託數量顯示', () => {
         expect(render(status, quantity, filled, cancelled)).toContain('未成交 0</span>');
     });
 
-    it('減量後其餘全部成交時，成交進度圈完整填滿', () => {
-        const html = render('Filled', 3, 2, 1);
-        expect(html).toContain(`stroke-dasharray="${2 * Math.PI * 5} ${2 * Math.PI * 5}"`);
+    it('成交進度圈是成交量占原始委託量，全部成交才填滿', () => {
+        const c = 2 * Math.PI * 5;
+        expect(render('Filled', 3, 3, 0)).toContain(`stroke-dasharray="${c} ${c}"`);
+        expect(render('Filled', 3, 1, 2)).toContain(`stroke-dasharray="${c * (1 / 3)} ${c}"`);
+        expect(render('PartFilled', 4, 1, 1)).toContain(`stroke-dasharray="${c / 4} ${c}"`);
     });
 });

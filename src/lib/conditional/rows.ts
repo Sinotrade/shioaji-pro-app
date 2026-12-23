@@ -21,9 +21,10 @@ import {
 } from '../bracket-core';
 import { BRACKET_NOTICE_TEXT, BRACKET_STATE_TEXT, type BracketView } from '../execution/bracket-contract';
 import { backgroundResultOk, BG_ORDER_TEXT, backgroundRowId, isBackgroundId } from '../execution/background-view';
-import type { PendingConfirmItem } from '../execution/pending-confirm-contract';
+import { pendingRisk, type PendingConfirmItem } from '../execution/pending-confirm-contract';
 import type { OrderProgram } from '../execution/model';
 import { isOddLot } from '../odd-lot';
+import { EXIT_UNKNOWN_STATUS } from '../order-outcome';
 import { secretMoney } from '../privacy';
 import type { FlattenLeftover } from './flatten-leftovers';
 import { quantityText } from './flatten-text';
@@ -324,7 +325,7 @@ function bracketStatus(p: BracketPlan, legs: TriggerOrder[], s: Sources): { text
     if (p.rules && p.base === undefined && !p.exit && Math.min(p.filled, p.tier?.entryQuantity ?? p.quantity) > (p.tier?.offset ?? 0)) {
         return { text: `已成交，停損停利尚未建立${p.issues.length ? `（${p.issues[p.issues.length - 1]!.detail}）` : ''}`, tone: 'err', attention: true };
     }
-    if (p.exit?.status === 'unknown' && !p.exit.acknowledged) return { text: EXIT_TEXT.unknown!, tone: 'err', attention: true };
+    if (p.exit?.status === 'unknown' && !p.exit.acknowledged) return { text: EXIT_UNKNOWN_STATUS, tone: 'err', attention: true };
     if (unprotected > 0) return { text: `未受保護 ${secretMoney(`${unprotected} ${unit}`)}，請對帳後處理`, tone: 'err', attention: true };
     if (workingEntryAfterExit(p) > 0) return { text: `已出場，進場單仍有 ${workingEntryAfterExit(p)} ${unit}未成交`, tone: 'err', attention: true };
     if (p.exit && (p.exit.status === 'not-sent' || p.exit.status === 'incomplete')) {
@@ -411,6 +412,7 @@ function bgBracketRow(v: BracketView, s: Sources): CondRow {
     const ended = v.state === 'done' || v.state === 'handled' || v.state === 'rearmed';
     let status: { text: string; tone: Tone } = { text: BRACKET_STATE_TEXT[v.state], tone: v.attention ? 'err' : ended ? 'muted' : 'ok' };
     if (v.state === 'protected' || v.state === 'exiting') status = { text: `${BRACKET_STATE_TEXT[v.state]} · 成交 ${Math.min(v.entryFilled, v.quantity)}/${v.quantity}`, tone: 'ok' };
+    if (v.state === 'unknown' && v.exit?.status === 'unknown') status = { text: EXIT_UNKNOWN_STATUS, tone: 'err' };
     if (v.state === 'unprotected' && v.unprotected > 0) status = { text: `未受保護 ${secretMoney(`${v.unprotected} 口`)}`, tone: 'err' };
     // lots filled after the order was reported closed: data anomaly, never protected by itself
     const anomaly = v.anomalous > 0 && !ended;
@@ -492,7 +494,8 @@ function exitAttentionRow(e: ExitRecord, trigger: TriggerOrder | null): CondRow 
         side: { text: sideText(e.action, e.quantity, unit), dir: e.action },
         condition: trigger ? conditionText(trigger) : '觸價送出',
         level: null,
-        status: { text: `送出結果不明，請到委託與持倉核對（不會自動重送）`, tone: 'err' },
+        status: { text: !trigger ? '送出結果不明，請立刻核對委託與持倉；若是停損停利，部位可能沒有保護（不會自動重送）'
+            : trigger.role === 'entry' || (trigger.time && !trigger.bracketId) ? '送出結果不明，請到委託與持倉核對（不會自動重送）' : EXIT_UNKNOWN_STATUS, tone: 'err' },
         validity: '—',
         account: e.account,
         env: e.env,
@@ -552,7 +555,7 @@ function pendingConfirmRow(item: PendingConfirmItem): CondRow {
         condition: cond,
         level: null,
         status: item.state === 'needsConfirm'
-            ? { text: '送出結果不明，請確認是否成交', tone: 'err' }
+            ? { text: `送出結果不明，${pendingRisk(item)}`, tone: 'err' }
             : { text: '盤別已更換，委託已失效，請核對', tone: 'err' },
         validity: item.state === 'expired' && item.expiredAt ? `已於 ${fmtUntil(item.expiredAt)} 失效` : '—',
         account: item.account.brokerId && (item.account.accountType === 'F' || item.account.accountType === 'S')

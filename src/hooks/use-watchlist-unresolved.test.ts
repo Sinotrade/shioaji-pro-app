@@ -225,7 +225,7 @@ it('存檔失敗後復原順序與改名，不因為查不到的成員卡住', a
         return write(method, ...rest);
     });
     await act(async () => { state.reorderSymbol('B', 'A'); });
-    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '自選清單同步失敗' }));
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '自選清單同步結果未確認' }));
     expect(stored()).toEqual([A, GONE, B]);
     expect(codes()).toEqual(['A', 'TXFL6', 'B']);
     mocks.write.mockImplementation(write);
