@@ -107,13 +107,13 @@ Get-FileHash "$Out/Shioaji.Pro_${Version}_x64-setup.exe" | Format-List | Out-Hos
 Copy-Item "$t/target/release/nsis/x64/installer.nsi" $Out -Force
 "published=$Version" | Add-Content $env:GITHUB_OUTPUT
 
-# ---- same installer without the undocumented dark button theme (fallback look) ----
+# ---- same installer that also writes down its steps ----
 $nsis = "$env:LOCALAPPDATA/tauri/NSIS/makensis.exe"
 Push-Location "$t/target/release/nsis/x64"
 try {
-  & $nsis -INPUTCHARSET UTF8 -OUTPUTCHARSET UTF8 -V2 -DSJPRO_TEST_NO_DARK_THEME -DSJPRO_TEST_TRACE installer.nsi
+  & $nsis -INPUTCHARSET UTF8 -OUTPUTCHARSET UTF8 -V2 -DSJPRO_TEST_TRACE installer.nsi
   if ($LASTEXITCODE) { throw "makensis failed: $LASTEXITCODE" }
-  Move-Item nsis-output.exe "$Out/no-dark-theme-setup.exe" -Force
+  Move-Item nsis-output.exe "$Out/trace-setup.exe" -Force
 } finally { Pop-Location }
 if (-not $old) { $old = $published }
 "old=$old" | Add-Content $env:GITHUB_OUTPUT

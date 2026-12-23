@@ -16,8 +16,10 @@ vi.mock('../lib/runtime', async original => ({ ...await original<object>(), isTa
 vi.mock('@tauri-apps/api/event', () => ({ emit: m.emit }));
 vi.mock('@tauri-apps/api/webviewWindow', () => ({ WebviewWindow: { getByLabel: async () => null } }));
 vi.mock('./sparkline', () => ({ Sparkline: () => 'SPARK' }));
+vi.mock('./symbol-logo', () => ({ SymbolLogo: () => null }));
 import { expiredMembers, failedLookups } from '../lib/watchlist-expired';
 import { Sparkline } from './sparkline';
+import { SymbolLogo } from './symbol-logo';
 import { TrayPanel } from './tray-panel';
 
 const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
@@ -169,4 +171,15 @@ it('an option at night: the change follows the quote, never the day reference (#
         await render();
         expect(text(row('TXO1'))).toBe('TXO1OSPARK330.00—');
     } finally { vi.useRealTimers(); }
+});
+
+it('puts the product logo in front of each watchlist row, following the logo switch of the list', async () => {
+    m.items = [tw, { contract: { code: 'TXFR1', name: '臺股期貨 近月', region: 'TW', exchange: 'TAIFEX', security_type: 'FUT', root: 'TXF', reference: 1 } }];
+    await render();
+    expect(row('TXFR1').findByType(SymbolLogo).props).toMatchObject({ code: 'TXFR1', type: 'FUT', root: 'TXF', exchange: 'TAIFEX', size: 'small' });
+    await act(async () => view!.unmount());
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'sj-pro-symbol-logo' ? 'off' : null, setItem: () => undefined });
+    await render();
+    expect(view!.root.findAllByType(SymbolLogo)).toHaveLength(0);
+    expect(text(row('2330'))).toBe('2330台積電SPARK1,010+1.00%');
 });

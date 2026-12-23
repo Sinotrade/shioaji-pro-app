@@ -6,7 +6,7 @@
 import type { Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { unitsToShares } from '../odd-lot';
-import { heldBy, stockReads, type Held, type HeldDeal } from '../stock-holdings';
+import { dealDoneBy, heldBy, stockReads, type Held, type HeldDeal } from '../stock-holdings';
 
 type AccountKey = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
 
@@ -23,23 +23,29 @@ export const dealtLots = (t: Trade) => Math.max(t.status.deal_quantity || 0, det
 
 export const productOf = (t: Trade) => t.contract.target_code || t.contract.code;
 
-export const fillKey = (t: Trade, seq: string) => `${t.order.id}:${seq}`;
+/** When each fill was first listed here (performance.now()). */
+const listed = new Map<string, number>();
 
 /** Cash shares of a product by the positions read today and the fills listed
- * (`trades`), plus `more` since; `fresh`: fills not in an earlier listing, so
- * their own time does not prove anything. null: held in a way that is unclear. */
-export function heldByFills(account: AccountKey, code: string, trades: readonly Trade[], more = 0, fresh: ReadonlySet<string> = new Set()): Held | null {
+ * (`trades`), plus `more` since. A fill counts as old by the exchange's time
+ * heard of here, else from when it was first listed: never by the computer's
+ * clock. null: held in a way that is unclear. */
+export function heldByFills(account: AccountKey, code: string, trades: readonly Trade[], more = 0): Held | null {
+    const now = performance.now();
     const fills: HeldDeal[] = [];
     for (const t of trades) {
         if (productOf(t) !== code || !cashShares(t, 1)) continue;
         for (const d of t.status.deals ?? []) {
-            const known = d.ts > 0;
-            fills.push({ ts: known ? d.ts * 1000 : 0, at: known ? Infinity : 0, shares: cashShares(t, d.quantity), fresh: !known || fresh.has(fillKey(t, d.seq)) });
+            const key = `${accountKey(account)}:${t.order.id}:${d.seq}`;
+            const first = listed.get(key) ?? now;
+            listed.set(key, first);
+            const ts = d.ts > 0 ? d.ts * 1000 : 0;
+            fills.push({ ts, at: ts, got: ts ? Math.min(first, dealDoneBy(ts)) : first, shares: cashShares(t, d.quantity) });
         }
         // filled, but not said when: any read may miss it
         const rest = dealtLots(t) - detailedLots(t);
-        if (rest > 0) fills.push({ ts: 0, at: 0, shares: cashShares(t, rest), fresh: true });
+        if (rest > 0) fills.push({ ts: 0, at: 0, got: now, shares: cashShares(t, rest) });
     }
-    if (more) fills.push({ ts: Infinity, at: Infinity, shares: more, fresh: true });
+    if (more) fills.push({ ts: Number.MAX_SAFE_INTEGER, at: Number.MAX_SAFE_INTEGER, got: now, shares: more });
     return heldBy(stockReads(account), code, 'Cash', fills);
 }

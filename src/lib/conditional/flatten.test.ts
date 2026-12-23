@@ -40,7 +40,7 @@ vi.mock('../trade', () => ({ placeQuickOrder: (...a: unknown[]) => { m.order.pus
 const { planFlatten, executeFlatten, loadFlattenPreview, quantityText, closeHowText } = await import('./flatten');
 const { doubtText } = await import('./flatten-text');
 const { heldByFills } = await import('./position-reads');
-const { noteStockRead, resetStockHoldings } = await import('../stock-holdings');
+const { noteExchangeTime, noteStockRead, resetStockHoldings } = await import('../stock-holdings');
 const { plainText } = await import('../privacy');
 const noWait = async () => undefined;
 
@@ -666,6 +666,8 @@ describe('#653 stock orders that fill while they are cancelled', () => {
     beforeEach(() => {
         clock = 1_790_000_000_000;
         vi.spyOn(Date, 'now').mockImplementation(() => clock);
+        vi.spyOn(performance, 'now').mockImplementation(() => clock);
+        noteExchangeTime(clock); // a tick
         sleep.mockClear();
         m.trades.mockResolvedValue([lots(5)]);
     });
@@ -805,10 +807,16 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             m.trades.mockImplementation(async () => [partly(500)]);
         };
 
-        it.each([[5000, 5000, 2000], [5000, 2000]])('the position shows it late (%s, %s, %s): only the 2 left are sold', async (...reads) => {
-            positions(...reads.filter(n => n));
+        it('no earlier read, the position shows it late: 2 are sold on the read that may lack it, none on the one that may still', async () => {
+            positions(5000, 5000, 2000);
             await run();
             expect(placed()).toEqual([['Sell', 2, 'Common']]);
+            m.place.mockClear();
+            resetStockHoldings();
+            positions(5000, 2000); // sold elsewhere too, for all that is known
+            const r = await run();
+            expect(m.place).not.toHaveBeenCalled();
+            expect(r.remaining).toMatchObject([{ code: '2330', quantity: 2000, doubt: { over: 2000 } }]);
         });
 
         it.each([[8000, 5], [5000, 2], [4000, 1]])('an earlier read saw %s and the position has the fill: all of it is closed at once, in one order', async (held, sold) => {
@@ -848,11 +856,11 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             expect(r.remaining).toMatchObject([{ code: '2330', quantity: 5000 }]); // still shown: said
         });
 
-        it('a change nobody reported since the earlier read: sold elsewhere, so the known sell may be missing too', async () => {
-            await previewed(9000); // 6 to 9 expected
+        it('a change nobody reported since the earlier read (sold elsewhere): the smaller of the two numbers', async () => {
+            await previewed(9000); // 6 expected
             positions(5000);
             await run();
-            expect(placed()).toEqual([['Sell', 2, 'Common']]);
+            expect(placed()).toEqual([['Sell', 5, 'Common']]);
         });
 
         it('an earlier read is not used: another day', async () => {
@@ -863,13 +871,13 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         });
 
         // 8 with the fill or without it: 5 or more are left either way
-        it.each([[8000, 5], [6000, 3], [5000, 2]])('the fill may be in the earlier read of %s already: the least that leaves is certain', async (early, sold) => {
+        it.each([8000, 6000, 5000])('the fill may be in the earlier read of %s already: closed is what is certain', async early => {
             await previewed(early);
             const row = partly(21_000);
             m.trades.mockImplementation(async () => [row]);
             positions(5000);
             await run();
-            expect(placed()).toEqual([['Sell', sold, 'Common']]);
+            expect(placed()).toEqual([['Sell', 2, 'Common']]);
         });
 
         it('a fill without its detail: the same', async () => {
@@ -877,7 +885,7 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             m.trades.mockImplementation(async () => [lots(5, { status: 'PartFilled', deal_quantity: 3 })]);
             positions(5000);
             await run();
-            expect(placed()).toEqual([['Sell', 3, 'Common']]);
+            expect(placed()).toEqual([['Sell', 2, 'Common']]);
         });
 
         it('no earlier read: the 2 left for certain go at once, the rest is asked with how many could be too many', async () => {
@@ -950,6 +958,19 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             expect(clock - at).toBeLessThan(20_000);
         });
 
+        it('no exchange time heard of: a fill counts as new from when it is first listed, whatever the clocks say', async () => {
+            resetStockHoldings();
+            const row = lots(5, { status: 'PartFilled', deal_quantity: 3, deals: [{ seq: 'unheard', quantity: 3, ts: clock / 1000 - 3600 }] });
+            m.trades.mockImplementation(async () => [row]);
+            positions(5000);
+            await run();
+            expect(placed()).toEqual([['Sell', 2, 'Common']]);
+            m.place.mockClear();
+            clock += 62_000;
+            await run();
+            expect(placed()).toEqual([['Sell', 5, 'Common']]);
+        });
+
         it.each([['under a minute old', 50_000, [[6000, 2000], [0, 2000]]], ['the reads differ', 400_000, [[60_000, 2000], [6000, 3000]]]])('no read from before it, %s: still in doubt', async (_why, ago, reads) => {
             const row = partly(ago as number);
             for (const [t, held] of reads as number[][]) readAt(t!, held!);
@@ -991,7 +1012,7 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             const deals = [{ seq: '1', quantity: 300, ts: clock / 1000 - 1 }];
             const odd = lots(300, { status: 'Filled', deal_quantity: 300, deals }, { order_lot: 'IntradayOdd' });
             const margin = lots(1, { status: 'Filled', deal_quantity: 1, deals: [{ seq: 'm', quantity: 1, ts: clock / 1000 - 1 }] }, { id: 'm', order_cond: 'MarginTrading' });
-            expect(heldByFills(S, '2330', [odd, margin])).toEqual({ shown: 1500, total: 1200, sure: 1200, certain: true });
+            expect(heldByFills(S, '2330', [odd, margin])).toMatchObject({ shown: 1500, total: 1200, sure: 1200, certain: true });
         });
 
         it('the listing cannot be read again: only the sure part', async () => {

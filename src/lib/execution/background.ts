@@ -25,7 +25,7 @@ import { currentProtectionEnv, onProtectionEnvChange } from '../protection-env';
 import { pinQuote } from '../quote-ownership';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, subscribeStatusStore } from '../stream';
 import { unknownExitText } from '../order-outcome';
-import { sendExitProblemSystemNotification } from '../system-notification';
+import { sendExitProblemSystemNotification, sendUnconfirmedExitSystemNotification } from '../system-notification';
 import { notify } from '../trade';
 import { secretMoney } from '../privacy';
 import { envKeyOf } from './adapter';
@@ -551,6 +551,28 @@ function secretQuantities(text: string): string {
     return text.replace(/\d+ (?:[張股口]|單位)/g, q => secretMoney(q));
 }
 
+/** An order whose report has a code we do not know: it may stand or not.
+ * `again`: still open after the last look at the order list. Short, with
+ * what to do first; `broker` (the broker's own words) only in the App. */
+function unconfirmedText(o: { owner: OrderProgram | undefined; exit: boolean; closes: boolean; again: boolean; broker?: string }): { title: string; body: string } {
+    const timed = !!o.owner?.levels.some(lv => lv.entry.type === 'time');
+    const what = o.exit ? '停損停利單' : o.closes ? '平倉單' : o.owner && !timed ? '觸價單' : '條件單';
+    const code = o.owner ? `${o.owner.binding.contract.quoteCode}：` : '';
+    if (o.again) {
+        const still = o.exit ? '部位可能沒有保護。' : o.closes ? '部位可能還沒平倉。' : '';
+        return { title: `${what}仍無法確認`, body: `${code}${still}請立刻到委託分頁和持倉分頁核對，不要重送。之後不會再通知。` };
+    }
+    const risk = o.exit ? '可能沒送出，部位可能沒有保護。'
+        : o.closes ? '可能沒送出，部位可能還沒平倉。'
+            : o.owner ? '委託可能已成立。'
+                : '可能沒送出。若是停損停利，部位可能沒有保護。';
+    const broker = o.broker?.trim().replace(/。$/, '');
+    return {
+        title: `${what}結果不明`,
+        body: `${code}${risk}請先到委託分頁核對，不要重送。\n${broker ? `券商回覆：${broker}。` : ''}正在查詢，仍不明會再通知。`,
+    };
+}
+
 const INFO_NOTICES = new Set(['fired', 'needsConfirm', 'expired', 'flatten.started', 'flatten.done', 'handled', 'bracket.rearmed', 'bracket.autoRearmed', 'protectedAgain']);
 
 let pendingInstalled = false;
@@ -715,9 +737,21 @@ function showNotice(n: Notice, reread = false): void {
     // an order went out and was not found: no 「未自動送單」
     const notFound = n.code === 'needsConfirm' && !!n.detail?.endsWith('unknownNotSent');
     const code = notFound ? 'unknown' : n.code;
-    const risky = code === 'unknown' || code === 'notSent';
+    const unconfirmed = code === 'unconfirmed' || code === 'stillUnconfirmed';
+    const risky = unconfirmed || code === 'unknown' || code === 'notSent';
     // it can fire before the list has it
     if (risky && !owner && n.programId && !reread) { void settled().finally(() => showNotice(n, true)); return; }
+    // a stop / take that may not have gone out: the position may have no protection
+    const exit = bracket || (owner?.kind === 'trigger' && !owner.opens && !owner.levels.some(lv => lv.entry.type === 'time'));
+    if (unconfirmed) {
+        // a timed exit or a 收盤前平倉 closes the position without being a stop
+        const closes = !exit && !!owner && !owner.opens
+            && (owner.kind === 'flatten' || (owner.kind === 'trigger' && owner.levels.some(lv => lv.entry.type === 'time')));
+        const about = { owner, exit: exit && !!owner, closes, again: code === 'stillUnconfirmed' };
+        notify({ kind: 'err', ...unconfirmedText({ ...about, broker: noticeBody(code, n.detail, false) ?? '' }) });
+        if (about.exit || closes) void sendUnconfirmedExitSystemNotification(unconfirmedText(about));
+        return;
+    }
     const title = bracket ? (BRACKET_NOTICE_TEXT[code] ?? BRACKET_FIRED_TEXT[code]) : NOTICE_TEXT[code];
     const byFlatten = n.code === 'handled' && takeEndedByFlatten(n.programId);
     const body = noticeBody(n.code, n.detail, byFlatten, owner?.binding.contract.orderCode) ?? '';
@@ -726,8 +760,6 @@ function showNotice(n: Notice, reread = false): void {
         notify({ kind: n.code === 'flatten.failed' ? 'warn' : 'info', title, body: secretQuantities(body) });
         return;
     }
-    // a stop / take that may not have gone out: the position may have no protection
-    const exit = bracket || (owner?.kind === 'trigger' && !owner.opens && !owner.levels.some(lv => lv.entry.type === 'time'));
     if (exit && owner && risky) {
         const quote = owner.binding.contract.quoteCode;
         const why = notFound ? `。${NOT_LISTED}` : body ? `（${body.replace(/^背景執行：/, '')}）` : '';

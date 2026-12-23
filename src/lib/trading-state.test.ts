@@ -2912,9 +2912,12 @@ it('an account that left the list and came back is unconfirmed until it is read 
     vi.advanceTimersByTime(1500);
     await act(async () => { await store.refreshTradingState('positions'); });
     expect(store.getTradingState().positionStatusByAccount).toHaveProperty('F:fixture:a', 'ready');
+    expect(store.positionReadsOf(future).length).toBeGreaterThan(0);
     change([]);
     change([future]);
     expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready' });
+    expect(store.positionReadsOf(future)).toEqual([]);
+    expect(store.positionReadsOf({ ...future, account_type: 'S' }).length).toBeGreaterThan(0);
 });
 
 it('rows left from another mode are not this environment’s until the account is read again', async () => {
@@ -3325,14 +3328,14 @@ describe('stock positions read before the broker counts a sell', () => {
     const quantities = () => store.getTradingState().positions.map(p => [p.code, p.quantity]);
     const rows = (...held: [string, number][]) => held.map(([code, quantity], i) => ({ ...baseline(), id: i + 1, code, quantity, yd_quantity: quantity }));
     const refresh = async () => {
-        vi.setSystemTime(Date.now() + 6000); // the manual refresh's own spacing
+        await act(async () => { await vi.advanceTimersByTimeAsync(6000); }); // the manual refresh's own spacing
         await act(async () => { await store.refreshTradingState('positions'); });
     };
     beforeEach(async () => {
         mocks.positions.mockImplementation(async () => rows(['2330', 3000], ['2317', 2000]));
         await refresh();
         await refresh(); // other shares than at the start: certain with the second
-        vi.setSystemTime(Date.now() + 10_000);
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
         mocks.positions.mockClear();
     });
 
@@ -3368,12 +3371,23 @@ describe('stock positions read before the broker counts a sell', () => {
         expect(quantities()).toEqual([['2330', 2000], ['2317', 1000]]);
     });
 
-    it('a failed read ends the extra ones', async () => {
+    it('a failed read does not end it: one more, later', async () => {
         await emit(stockFill({ action: 'Sell', ts: Date.now() / 1000 }));
         await recovery();
         mocks.positions.mockRejectedValue(new Error('limit'));
         await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
-        expect(mocks.positions).toHaveBeenCalledTimes(2);
+        expect(mocks.positions).toHaveBeenCalledTimes(3);
         expect(quantities()).toEqual([['2330', 2000], ['2317', 2000]]);
+    });
+
+    it('a failed read in between, and the next one has the deal', async () => {
+        await emit(stockFill({ action: 'Sell', ts: Date.now() / 1000 }));
+        await recovery();
+        mocks.positions.mockRejectedValueOnce(new Error('limit'));
+        mocks.positions.mockImplementation(async () => rows(['2330', 2000], ['2317', 2000]));
+        await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+        expect(mocks.positions).toHaveBeenCalledTimes(3);
+        expect(quantities()).toEqual([['2330', 2000], ['2317', 2000]]);
+        expect(store.getTradingState().positionStatusByAccount).not.toContain('error');
     });
 });

@@ -1,3 +1,4 @@
+import type { PositionRead } from './position-gone';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
 import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from './server-info-store';
@@ -20,7 +21,7 @@ import { projectOrderReport, projectTradeDeal } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
 import { adoptLedgerSnapshot, LEDGER_TRUST_MS, ledgerDealInRows, noteLedgerDeal, resetPositionLedger } from './position-ledger';
-import { noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, stockDealsMissed } from './stock-holdings';
+import { noteExchangeTime, noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, stockDealsMissed } from './stock-holdings';
 import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
@@ -373,6 +374,7 @@ const stopOrdersAccounts = subscribeAccounts(() => {
         ordersAccountsVersion++;
         // 離開清單的帳號不再有可信的持倉結果：之後回來也要重新查詢才算確認
         const keys = new Set(tradableAccounts().map(accountKey));
+        for (const key of readHistory.keys()) if (!keys.has(key)) readHistory.delete(key);
         if (state.positionStatusByAccount) state = { ...state, positionStatusByAccount:
             Object.fromEntries(Object.entries(state.positionStatusByAccount).filter(([key]) => keys.has(key))) };
         // Initial account discovery in a new popout may use the main's
@@ -419,6 +421,8 @@ const queuedRefreshScopes = new Set<TradingQueryScope>();
 let queuedRefresh: Promise<void> | null = null;
 let resyncInFlight: Promise<void> | null = null;
 const snapshotEnds = new Map<string, number>();
+const readHistory = new Map<string, PositionRead[]>();
+const READ_HISTORY = 20;
 const snapshotStarts = new Map<string, number>();
 const changedSnapshotBooks = new Map<string, Set<string>>();
 const seenFills = new Set<string>();
@@ -535,7 +539,7 @@ function ensurePositionEnvironment() {
     clearReturns();
     for (const issue of state.positionIssues) resolve('positions', [issue.reason], undefined, issue.cause);
     state = { ...state, positionIssues: [] };
-    snapshotEnds.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
+    snapshotEnds.clear(); readHistory.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
     accountDealVersions.clear(); recentPositionDeals.clear(); recentPositionDealVersions.clear();
     positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear();
     pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear(); cancelGaps.clear();
@@ -544,6 +548,7 @@ function ensurePositionEnvironment() {
     resetStockHoldings();
     for (const timer of unseenReads.values()) clearTimeout(timer);
     unseenReads.clear();
+    behind.clear();
 }
 function fillIdentity(report: OrderEventReport): string | undefined {
     if (report.kind !== 'deal') return undefined;
@@ -669,6 +674,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
     const version = accountDealVersions.get(key) ?? 0;
     const dealStart = positionDealSequence;
     const readAt = Date.now();
+    const asked = performance.now();
     const reported = getStreamStatus() === 'live';
     const parkedAtStart = new Map([...pendingDeals].filter(([pendingKey]) => positionMetaPending.has(pendingKey)));
     // A parked cash sell that only lacks the request-only 當沖先賣 flag waits
@@ -686,12 +692,14 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         snapshotEnds.set(key, Date.now() / 1000);
         snapshotStarts.set(key, dealStart);
         let rows: AccountedPosition[] = positions.map(p => ({ ...p, account }));
+        readHistory.set(key, [...readHistory.get(key) ?? [], { start: readAt, end: Date.now(), rows }].slice(-READ_HISTORY));
         if (account.account_type === 'S') {
-            noteStockRead(account, positions, readAt);
+            noteStockRead(account, positions, asked);
             if (!reported) stockDealsMissed();
             const settled = settleStockRows(account, rows);
             rows = settled.rows;
-            readAgainAt(account, settled.again);
+            readAgainAt(account, settled.again === null ? null : Date.now() + settled.again);
+            if (settled.again === null) behind.delete(key); else behind.set(key, true);
         }
         // A changed quantity that local reports did not explain can have
         // included a still-undelivered fill. Do not add such a report twice.
@@ -767,6 +775,8 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         return raced;
     } catch (error) {
         state = { ...state, positionStatusByAccount: { ...state.positionStatusByAccount, [key]: 'error' } };
+        // the rows may still count shares that are gone: one more read, not after a second failure
+        if (behind.get(key) && !unseenReads.has(key)) { behind.set(key, false); readAgainAt(account, Date.now() + FAILED_READ_AGAIN_MS); }
         throw error;
     } finally {
         positionReads.delete(key);
@@ -776,6 +786,9 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
 }
 /** One more read, at `at` (ms), for a snapshot that does not count a deal yet. */
 const unseenReads = new Map<string, ReturnType<typeof setTimeout>>();
+/** Stock accounts whose last read lacks a deal; false: the read after it failed. */
+const behind = new Map<string, boolean>();
+const FAILED_READ_AGAIN_MS = 30_000;
 function readAgainAt(account: Account, at: number | null) {
     const key = accountKey(account);
     clearTimeout(unseenReads.get(key));
@@ -1551,6 +1564,11 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     }
     const knownOrder = dealInView(report, account);
     const fill = positionFill(report, getAccountState().accounts, state.trades);
+    if (!fill && report.market === 'stock') stockDealsMissed();
+    else if (fill?.account.account_type === 'S') noteStockDeal(fill.account, { key: fill.key, code: fill.code, cond: fill.condition, ts: fill.ts * 1000,
+        shares: fill.action === 'Buy' ? fill.quantity : -fill.quantity,
+        ...(fill.action === 'Sell' && fill.condition === 'Cash' ? { opensShort: () =>
+            positionFill(report, getAccountState().accounts, state.trades)?.daytradeShort ?? stockOrderRequestPending(fill.account) } : {}) });
     // responseGaps is empty on the common path: skip building the key for every fill.
     const floor = replayed || (responseGaps.size > 0 && !!report.tradeId && responseGaps.has(orderKey(account, report.tradeId)));
     const trades = projectTradeDeal(state.trades, report, floor);
@@ -1879,6 +1897,7 @@ function start() {
         ensurePositionEnvironment();
         eventSequence++;
         noteOrderChange();
+        if (report.kind === 'deal' && report.ts) noteExchangeTime(report.ts * 1000);
         if (queryEvents && queryEvents.length >= 1000) queryOverflow = true;
         // A nonempty ID outside the supported v1 format cannot show gaps; keep
         // the report but say so. Empty IDs (pre-1.7.6/history) use legacy paths.
@@ -1907,11 +1926,6 @@ function start() {
                     noteLedgerDeal(account, String(body?.full_code || row?.contract.target_code || row?.contract.code || report.code),
                         { key: reportKey(report), tradeId: report.tradeId, action: report.action, quantity: report.quantity, at: Date.now() });
                 }
-                const fill = report.market === 'stock' ? positionFill(report, getAccountState().accounts, state.trades) : null;
-                if (fill) noteStockDeal(fill.account, { key: fill.key, code: fill.code, cond: fill.condition, ts: fill.ts * 1000,
-                    shares: fill.action === 'Buy' ? fill.quantity : -fill.quantity,
-                    ...(fill.action === 'Sell' && fill.condition === 'Cash' ? { opensShort: () =>
-                        positionFill(report, getAccountState().accounts, state.trades)?.daytradeShort ?? stockOrderRequestPending(fill.account) } : {}) });
                 recentPositionDealVersions.set(reportKey(report), version);
             }
             if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);
@@ -2021,6 +2035,8 @@ function start() {
         gapTimers.add(timer);
     });
     const stopTicks = onAnyTick(tick => {
+        // day ticks of the Taiwan market only: their date is the calendar's
+        if (!tick.us && tick.time >= '08:45' && tick.time < '14:30') noteExchangeTime(Date.parse(`${tick.date.replaceAll('/', '-')}T${tick.time.slice(0, 8)}+08:00`));
         const price = Number(tick.close);
         if (!Number.isFinite(price) || price <= 0 || tick.simtrade) return;
         if (lastTicks.size >= 2000 && !lastTicks.has(tick.code)) lastTicks.clear();
@@ -2106,6 +2122,12 @@ export function ordersBaselineLostMark() { return isMirror ? 0 : baselineLostMar
  *  missed reports since; callers must still require every health Healthy. */
 export function tradeCacheContinuous() {
     return !isMirror && ordersBaseline && getStreamStatus() === 'live' && !reasonState.orders.has('disconnect');
+}
+/** The last successful position reads of this account, oldest first; none
+ * while its result does not count (left the list, being read again). */
+export function positionReadsOf(account: Pick<Account, 'account_type' | 'broker_id' | 'account_id'>): readonly PositionRead[] {
+    const key = accountKey(account);
+    return state.positionStatusByAccount?.[key] === 'ready' ? readHistory.get(key) ?? [] : [];
 }
 export function subscribeTradingState(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 // Order actions wait for active reports. They must not fan out accounting reads.

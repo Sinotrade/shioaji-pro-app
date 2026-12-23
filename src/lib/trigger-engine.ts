@@ -117,8 +117,10 @@ import { bookNo } from './shared-order';
 import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
 import { notify, placeQuickOrder } from './trade';
-import { getTradingState, refreshTradingState } from './trading-state';
+import { getTradingState, positionReadsOf, refreshTradingState, subscribeTradingState } from './trading-state';
+import { confirmedGone } from './position-gone';
 import { unshownFuturesDeals } from './position-ledger';
+import { sharesAsRead } from './stock-holdings';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
 import { beyondWidenedLimits } from './limit-state';
@@ -343,7 +345,9 @@ interface Snapshot {
     executing: boolean;
     prices?: Record<string, number>; // latest tick of codes with a 待確認 trigger
     sending?: string[]; // 待確認 triggers whose 送出 is in progress (e.g. confirm dialog open)
+    refusals?: Record<string, SendRefusal>; // why the last 送出 of a 待確認 trigger sent nothing
 }
+export interface SendRefusal { at: number; reason: string }
 let executing = false; // this window holds the executor lock
 const feedMissing = new Set<string>(); // trigger codes without a tick subscription
 let snapshot: Snapshot = { triggers, exits, ended: [], feedMissing: [], executing: false, prices: {}, sending: [] };
@@ -451,7 +455,7 @@ function commit() {
     writeJson(EXITS_KEY, exits);
     ended = ended.filter(e => sameTradingDay(e.at, now)).slice(-ENDED_LIMIT);
     writeJson(ENDED_KEY, ended);
-    snapshot = { triggers, exits, ended, feedMissing: [...feedMissing], executing, prices: pendingPrices(), sending: [...userSending] };
+    snapshot = { triggers, exits, ended, feedMissing: [...feedMissing], executing, prices: pendingPrices(), sending: [...userSending], refusals: refusalsNow() };
     syncQuotes();
     listeners.forEach(l => l());
     bus.publish();
@@ -1718,6 +1722,15 @@ export function useSendingTriggers(): string[] {
     return useSyncExternalStore(subscribe, () => snapshot.sending ?? NO_SENDING);
 }
 
+const NO_REFUSALS: Record<string, SendRefusal> = {};
+/** Why the last 送出 of each 待確認 trigger sent nothing, until the next try. */
+export function getSendRefusals(): Record<string, SendRefusal> {
+    return snapshot.refusals ?? NO_REFUSALS;
+}
+export function useSendRefusals(): Record<string, SendRefusal> {
+    return useSyncExternalStore(subscribe, getSendRefusals);
+}
+
 const NO_PRICES: Record<string, number> = {};
 /** Latest tick price of every code that has a 待確認 trigger. */
 let pricesCache: { ts: unknown; bg: unknown; rows: unknown; all: Record<string, number> } = { ts: null, bg: null, rows: null, all: NO_PRICES };
@@ -1896,8 +1909,8 @@ function reservedShares(key: string): number {
 
 /** Known position that `action` would close — shares for stocks, contracts
  * for futures — or null when the shared position view is not a confirmed
- * snapshot. */
-function closablePosition(account: AccountRef, orderCode: string, action: Action): number | null {
+ * snapshot. `unit`: shares of one unit of the order. */
+function closablePosition(account: AccountRef, orderCode: string, action: Action, unit = 1): number | null {
     const state = getTradingState();
     const q = state.queries?.positions;
     if (!q || q.updatedAt === null) return null;
@@ -1906,20 +1919,65 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
     if (q.needsReconcile && !(q.reasons?.length && q.reasons.every(reason => reason === 'cost-estimate'))) return null;
     // a confirmed snapshot can still be older than a deal the broker reported
     const left = account.account_type === 'F' ? futuresLeft(account, orderCode, action) : null;
-    return left?.unshown ? left.quantity : shownPosition(account, orderCode, action);
+    if (left?.unshown) return left.quantity;
+    if (account.account_type !== 'S') return shownPosition(account, orderCode, action);
+    const sure = shownPosition(account, orderCode, action) - doubtfulShares(account, orderCode, action);
+    // a sell of too many shares is refused as a whole: better than a stop that
+    // is not sent because of the App's own count. A cash buy would go through.
+    return sure >= unit || action === 'Buy' ? sure : Math.max(sure, sharesAsRead(account, orderCode));
 }
+
+/** What the card of a 待確認 exit says about its position — text only: what
+ * is sent is planFor's decision. `gone` (`gone-cash`: 融資券 rows of the stock
+ * remain): see confirmedGone. `unknown`: that cannot be told. Null: something
+ * is held, or it is not an exit of the rows looked at here. */
+export type PendingPosition = 'gone' | 'gone-cash' | 'unknown' | null;
+export function pendingPosition(t: TriggerOrder): PendingPosition {
+    if (isBackgroundId(t.id) || !(t.bracketId || t.closeOnly || isCoverExit(t))) return null;
+    if (!t.account || !t.orderCode || t.env !== currentProtectionEnv()) return null;
+    const { account, orderCode: code, action } = t;
+    const stock = account.account_type === 'S';
+    // the 現股 rows say nothing of 融資券 and 當沖先賣
+    if (stock && (action === 'Buy' || t.daytradeShort || (t.orderCond && t.orderCond !== 'Cash'))) return null;
+    const held = closablePosition(account, code, action);
+    if (held !== null && held > 0) return null;
+    // a futures / options bracket exit goes out as a Cover whatever the rows show
+    if (held === null || (!stock && t.bracketId)) return 'unknown';
+    const { queries, trades, positions } = getTradingState();
+    if (getStreamStatus() !== 'live' || queries.orders.updatedAt === null || queries.orders.needsReconcile) return 'unknown';
+    if (!stock) {
+        const left = futuresLeft(account, code, action);
+        if (!left || left.unsure || left.most > 0) return 'unknown';
+    }
+    const mine = (a: unknown) => !a || accountRefKey(a as AccountRef) === accountRefKey(account);
+    if (!confirmedGone(positionReadsOf(account as Account), trades.filter(x => mine(x.account)), { stock, code, action })) return 'unknown';
+    return stock && positions.some(p => p.code === code && p.quantity > 0 && mine(p.account)) ? 'gone-cash' : 'gone';
+}
+export function usePendingPosition(t: TriggerOrder): PendingPosition {
+    return useSyncExternalStore(subscribePosition, () => pendingPosition(t));
+}
+function subscribePosition(l: () => void) {
+    const off = [subscribeAll(l), subscribeTradingState(l), subscribeStatusStore(l)];
+    return () => off.forEach(f => f());
+}
+
+/** Shares of those rows that may be gone already. */
+const doubtfulShares = (account: AccountRef, orderCode: string, action: Action) =>
+    closedRows(account, orderCode, action).reduce((s, p) => s + (p.doubtful ?? 0), 0);
 
 /** The quantity of the rows `action` would close, confirmed or not. */
 function shownPosition(account: AccountRef, orderCode: string, action: Action): number {
+    // stock positions are held in shares
+    return closedRows(account, orderCode, action).reduce((s, p) => s + p.quantity, 0);
+}
+function closedRows(account: AccountRef, orderCode: string, action: Action) {
     const state = getTradingState();
     const direction = action === 'Sell' ? 'Buy' : 'Sell';
-    const rows = state.positions.filter(p => p.account && p.account.account_type === account.account_type
+    return state.positions.filter(p => p.account && p.account.account_type === account.account_type
         && p.account.broker_id === account.broker_id && p.account.account_id === account.account_id
         && p.code === orderCode && p.direction === direction
         // bracket stock exits are Cash sells: margin/short rows are not closable by them
         && (account.account_type !== 'S' || !('cond' in p) || !p.cond || p.cond === 'Cash'));
-    // stock positions are held in shares
-    return rows.reduce((s, p) => s + p.quantity, 0);
 }
 
 /** Position reasons under which the last snapshot and the deals since still tell what is held. */
@@ -2414,9 +2472,10 @@ function recheckWaits() {
  *   a stop — so they are never reduced here, only annotated;
  * - stock bracket exits are Cash sells that could otherwise open a day-trade
  *   short: capped by the confirmed Cash position minus reserved exits, and
- *   refused while the position is unknown and another exit is unresolved. */
+ *   refused while the position is unknown and another exit is unresolved.
+ *   `unsure`: of a short, what may be covered already (a buy too many opens). */
 export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' | 'closeOnly' | 'account' | 'orderLot'> & Partial<Pick<TriggerOrder, 'octype' | 'role' | 'time' | 'kind'>>, reserved: number,
-    closable: number | null): { quantity: number; detail?: string } {
+    closable: number | null, unsure = 0): { quantity: number; detail?: string } {
     if (!t.bracketId && !t.closeOnly && !isCoverExit(t)) return { quantity: t.quantity };
     if (t.account?.account_type === 'F' && !t.bracketId && closable !== null) {
         // a chart stop / take closes only what is held now (a Cover beyond
@@ -2433,7 +2492,9 @@ export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' 
     }
     if (closable !== null) {
         const free = Math.max(0, closable - reserved);
-        if (free <= 0) return { quantity: 0, detail: '現股持倉已被其他出場委託保留或已無部位，未送出' };
+        if (free <= 0) return { quantity: 0, detail: unsure > 0
+            ? `現股空方部位有 ${secretMoney(`${unsure} ${stockQtyUnit(t.orderLot)}`)}可能已經回補，買多了會成立，未送出；請核對持倉後自行處理`
+            : '現股持倉已被其他出場委託保留或已無部位，未送出' };
         if (free < t.quantity) {
             const unit = stockQtyUnit(t.orderLot);
             return { quantity: free, detail: `可賣出現股僅 ${secretMoney(`${free} ${unit}`)}，其餘 ${secretMoney(`${t.quantity - free} ${unit}`)}未保護` };
@@ -2539,7 +2600,8 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
         // open reasons, an estimated cost included: never refused as an entry
         if (getTradingState().queries?.positions?.needsReconcile) return false;
         const held = closablePosition(t.account, t.orderCode, 'Sell');
-        return held !== null && held - shares(earlier) < own;
+        // shares in doubt do not make it an entry
+        return held !== null && Math.max(held, shownPosition(t.account, t.orderCode, 'Sell'), sharesAsRead(t.account, t.orderCode)) - shares(earlier) < own;
     }
     const state = getTradingState();
     const q = state.queries?.orders;
@@ -2576,7 +2638,7 @@ function planFor(t: TriggerOrder, user = false) {
     // capped by what is still to cover from the order reports
     if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return chartCoverPlan(t, user);
     const reserveKey = reserveKeyFor(t);
-    const position = t.bracketId || t.closeOnly || isCoverExit(t) ? closablePosition(t.account!, t.orderCode!, t.action)
+    const position = t.bracketId || t.closeOnly || isCoverExit(t) ? closablePosition(t.account!, t.orderCode!, t.action, isOddLot(t.orderLot) ? 1 : SHARES_PER_LOT)
         ?? (t.bracketId ? null : atMost(t)) : null;
     const closable = position === null ? null : Math.max(0, position - unshownUnder(reserveKey, position));
     if (t.account?.account_type !== 'S') return planExitQuantity(t, user ? 0 : isCoverExit(t) ? reservingExits(t).reduce((s, e) => s + e.quantity - e.filled, 0) : reservedQuantity(reserveKey), closable);
@@ -2585,7 +2647,8 @@ function planFor(t: TriggerOrder, user = false) {
     const resShares = user ? 0 : reservedShares(reserveKey);
     const reserved = isOddLot(t.orderLot) ? resShares : Math.ceil(resShares / SHARES_PER_LOT);
     return planExitQuantity(t, reserved,
-        closable === null ? null : reserved + sharesToUnits(Math.max(0, closable - resShares), t.orderLot));
+        closable === null ? null : reserved + sharesToUnits(Math.max(0, closable - resShares), t.orderLot),
+        t.action === 'Buy' ? sharesToUnits(doubtfulShares(t.account, t.orderCode!, 'Buy'), t.orderLot) : 0);
 }
 
 /** A chart 回補 when it fires: today's 當沖先賣 still to cover (the order
@@ -2849,6 +2912,17 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
 // ---- user 送出 of a 待確認 trigger (#144) ----
 
 const userSending = new Set<string>();
+/** Kept for the card: the notice is gone after a few seconds. */
+const sendRefusals = new Map<string, SendRefusal>();
+function refuseSend(t: TriggerOrder, reason: string) {
+    const still = triggers.some(x => x.id === t.id && x.pending);
+    if (still) sendRefusals.set(t.id, { at: Date.now(), reason });
+    notify({ kind: 'err', title: still ? '觸價單未送出（仍待確認）' : '觸價單未送出', body: `${t.code} ${reason}` });
+}
+function refusalsNow(): Record<string, SendRefusal> {
+    for (const id of sendRefusals.keys()) if (!triggers.some(t => t.id === id && t.pending)) sendRefusals.delete(id);
+    return Object.fromEntries(sendRefusals);
+}
 
 /** Everything that can refuse — contract, environment, account, the manual
  * order confirmation, kill switch and risk checks — runs BEFORE the trigger
@@ -2867,10 +2941,7 @@ async function userSend(id: string, allowUnpast: boolean) {
 async function sendPending(id: string, allowUnpast: boolean) {
     const first = triggers.find(x => x.id === id);
     if (!first?.pending) return;
-    const refused = (reason: string) => {
-        const still = triggers.some(x => x.id === id && x.pending);
-        notify({ kind: 'err', title: still ? '觸價單未送出（仍待確認）' : '觸價單未送出', body: `${first.code} ${reason}` });
-    };
+    const refused = (reason: string) => refuseSend(first, reason);
     const ctx = await sendContext(first, first.env!);
     if (typeof ctx === 'string') { refused(ctx); return; }
     settleFromView(first);
@@ -2946,8 +3017,8 @@ async function sendPending(id: string, allowUnpast: boolean) {
         });
         const back = [{ ...f.t, pending: first.pending }, ...f.siblings].filter(x => !triggers.some(y => y.id === x.id));
         triggers = [...triggers, ...back];
+        refuseSend(f.t, message);
         commit();
-        notify({ kind: 'err', title: '觸價單未送出（仍待確認）', body: `${f.t.code} ${message}` });
         const latest = lastPrices.get(priceKeyOf(f.t));
         if (latest !== undefined) evaluateFeed(f.t.code, latest, feedOf(f.t));
     }
@@ -3243,7 +3314,7 @@ function pendingPrices(): Record<string, number> {
 
 function publishPrices() {
     if (!executing) return;
-    snapshot = { ...snapshot, prices: pendingPrices(), sending: [...userSending] };
+    snapshot = { ...snapshot, prices: pendingPrices(), sending: [...userSending], refusals: refusalsNow() };
     listeners.forEach(l => l());
     bus.publish();
 }
@@ -3337,6 +3408,7 @@ function resolvePending(id: string, choice: PendingChoice, allowUnpast = false):
     if (!isPast(t, latest) && !allowUnpast) throw new Error(`目前已未穿價（目前價 ${latest}），未送出；如仍要送出請再確認`);
     if (userSending.has(id)) throw new Error('送出處理中');
     userSending.add(id);
+    sendRefusals.delete(id);
     publishPrices(); // mirrors show 送出處理中
     void userSend(id, allowUnpast); // OCO siblings, reservation and unknown-outcome rules apply as usual
     return true;

@@ -10,7 +10,7 @@ import time
 import winreg
 from pathlib import Path
 
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 
 u, k, a = C.WinDLL("user32", use_last_error=True), C.WinDLL("kernel32", use_last_error=True), C.WinDLL("advapi32", use_last_error=True)
 os.environ.pop("PSModulePath", None)  # that of PowerShell 7 breaks Windows PowerShell

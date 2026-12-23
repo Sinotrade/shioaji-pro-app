@@ -398,3 +398,23 @@ describe('a futures stop in the second after a manual close', () => {
         expect(m.notify.mock.calls.map(([n]) => (n as { body: string }).body).join('\n')).toContain('沒有可平倉的部位');
     });
 });
+
+describe('a 待確認 futures bracket exit while the position reads still answer nothing', () => {
+    it('the card never says gone, and 立即送出 sends the full quantity as a Cover', async () => {
+        await act(async () => { await engine.removeTrigger(engine.getTriggers()[0]!.id); });
+        m.positions.mockImplementation(async () => []);
+        await orderReport(2, 'entry', 'Buy', 'New');
+        await deal(2, 'entry', 'Buy');
+        await wait(20_000);
+        for (let i = 0; i < 3; i++) { await act(async () => { await store.refreshTradingState('positions'); }); await wait(6000); }
+        engine.armBracketGroup({ group: 'g', bracketId: 'plan', env: 'http://sim.invalid|simulation', account: { account_type: 'F', broker_id: 'fixture', account_id: 'a' },
+            code: 'TMFR1', orderCode: 'TMFL6', entryAction: 'Buy', octype: 'Cover', stopPrice: 22900, takePrice: null, quantity: 2, restore: true } as never);
+        await tick(22890);
+        const t = engine.getTriggers()[0]!;
+        expect(t.pending).toBeTruthy();
+        expect(engine.pendingPosition(t)).not.toBe('gone');
+        await act(async () => { await engine.resolvePendingTrigger(t.id, 'send'); await vi.advanceTimersByTimeAsync(0); });
+        expect(sent()).toEqual([2]);
+        expect(m.place.mock.calls[0]![4]).toMatchObject({ ocType: 'Cover' });
+    });
+});
