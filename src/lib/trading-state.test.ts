@@ -3331,13 +3331,14 @@ describe('stock positions read before the broker counts a sell', () => {
     beforeEach(async () => {
         mocks.positions.mockImplementation(async () => rows(['2330', 3000], ['2317', 2000]));
         await refresh();
+        await refresh(); // other shares than at the start: certain with the second
+        vi.setSystemTime(Date.now() + 10_000);
         mocks.positions.mockClear();
-        vi.setSystemTime((epoch + 10) * 1000);
     });
 
     it('a stock sold out (by another program) does not come back, nor does it with the next old answer', async () => {
         await stockOrder({ action: 'Sell' });
-        await emit(stockFill({ action: 'Sell', quantity: 3 }));
+        await emit(stockFill({ action: 'Sell', quantity: 3, ts: Date.now() / 1000 }));
         await recovery();
         expect(quantities()).toEqual([['2317', 2000]]);
         await refresh();
@@ -3354,7 +3355,7 @@ describe('stock positions read before the broker counts a sell', () => {
 
     it('several stocks are read again with one request, until it has them', async () => {
         for (const [id, code] of [['a1', '2330'], ['b1', '2317']]) {
-            await emit(stockFill({ trade_id: id, seqno: id, ordno: id, exchange_seq: id, code, action: 'Sell' }));
+            await emit(stockFill({ trade_id: id, seqno: id, ordno: id, exchange_seq: id, code, action: 'Sell', ts: Date.now() / 1000 }));
         }
         await recovery();
         expect(quantities()).toEqual([['2330', 2000], ['2317', 1000]]);
@@ -3368,7 +3369,7 @@ describe('stock positions read before the broker counts a sell', () => {
     });
 
     it('a failed read ends the extra ones', async () => {
-        await emit(stockFill({ action: 'Sell' }));
+        await emit(stockFill({ action: 'Sell', ts: Date.now() / 1000 }));
         await recovery();
         mocks.positions.mockRejectedValue(new Error('limit'));
         await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });

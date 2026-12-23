@@ -38,7 +38,7 @@ vi.mock('../shioaji', () => ({
 vi.mock('../trade', () => ({ placeQuickOrder: (...a: unknown[]) => { m.order.push(`place:${(a[0] as { code: string }).code}`); return m.place(...a); } }));
 
 const { planFlatten, executeFlatten, loadFlattenPreview, quantityText, closeHowText } = await import('./flatten');
-const { closable, heldByFills } = await import('./position-reads');
+const { heldByFills } = await import('./position-reads');
 const { noteStockRead, resetStockHoldings } = await import('../stock-holdings');
 const { plainText } = await import('../privacy');
 const noWait = async () => undefined;
@@ -636,22 +636,6 @@ describe('flatten hardening', () => {
     });
 });
 
-describe('what can be closed for certain', () => {
-    const none = { buys: 0, sells: 0 };
-    const since = (held: number, buys: number, sells: number) => ({ held, buys, sells });
-    it.each([
-        // the smaller of what is shown and what was held before the fills, and since
-        [8, since(10, 0, -2), 8], [10, since(10, 0, -2), 8], [0, since(2, 0, -2), 0], [2, since(2, 0, -2), 0],
-        [5, since(5, 3, 0), 5], [8, since(5, 3, 0), 8], [9, since(5, 3, 0), 8], [6, since(6, 3, -3), 6], [9, since(6, 3, -3), 6],
-        // held short: the same, mirrored
-        [-8, since(-10, 2, 0), -8], [-10, since(-10, 2, 0), -8], [-2, since(-2, 2, 0), 0],
-        // shown on the other side than counted: nothing
-        [3, since(-2, 0, 0), 0],
-    ])('shown %s, counted %j: %s', (shown, counted, left) => { expect(closable(shown, counted, 0, none)).toBe(left); });
-    it.each([[8, 8, -2, 0, 6], [1, 1, -1, 0, 0], [5, 5, -3, 3, 2], [2, 5, -3, 0, 2], [-3, -3, 0, 1, -2]])('no earlier read, shown %s, before %s, sold %s bought %s: %s',
-        (shown, before, sells, buys, left) => { expect(closable(shown, null, before, { buys, sells })).toBe(left); });
-});
-
 describe('#653 stock orders that fill while they are cancelled', () => {
     const scope = { type: 'account' as const, account: { account_type: 'S' as const, broker_id: 'bs', account_id: 's1' } };
     const stopConditional = async () => ({ stopped: 0, failed: [] as string[] });
@@ -870,20 +854,29 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             expect(placed()).toEqual([['Sell', 2, 'Common']]);
         });
 
-        it.each([['the fill may be in it already', 21_000, 20_000], ['another day', 500, 23 * 3600_000]])('an earlier read is not used: %s', async (_why, fillAgo, readAgo) => {
-            await previewed(8000, readAgo);
-            m.trades.mockImplementation(async () => [partly(fillAgo)]);
+        it('an earlier read is not used: another day', async () => {
+            await previewed(8000, 23 * 3600_000);
             positions(5000);
             await run();
             expect(placed()).toEqual([['Sell', 2, 'Common']]);
         });
 
-        it('a fill without its detail: the earlier read is not used', async () => {
-            await previewed(8000);
+        // 8 with the fill or without it: 5 or more are left either way
+        it.each([[8000, 5], [6000, 3], [5000, 2]])('the fill may be in the earlier read of %s already: the least that leaves is certain', async (early, sold) => {
+            await previewed(early);
+            const row = partly(21_000);
+            m.trades.mockImplementation(async () => [row]);
+            positions(5000);
+            await run();
+            expect(placed()).toEqual([['Sell', sold, 'Common']]);
+        });
+
+        it('a fill without its detail: the same', async () => {
+            await previewed(6000);
             m.trades.mockImplementation(async () => [lots(5, { status: 'PartFilled', deal_quantity: 3 })]);
             positions(5000);
             await run();
-            expect(placed()).toEqual([['Sell', 2, 'Common']]);
+            expect(placed()).toEqual([['Sell', 3, 'Common']]);
         });
 
         it('no earlier read: the 2 left for certain go at once, the rest is asked with how many could be too many', async () => {
@@ -899,14 +892,14 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             expect(r.remaining).toMatchObject([{ code: '2330', quantity: 5000, doubt: { over: 3000 } }]);
         });
 
-        it('nothing is sure: nothing is sold; however late the next press, only the confirmed quantity goes', async () => {
+        it('nothing is sure: nothing is sold, nor by the next press; only the confirmed quantity goes', async () => {
             const row = partly(500);
             m.trades.mockImplementation(async () => [row]);
             positions(2000);
             const r = await run();
             expect(m.place).not.toHaveBeenCalled();
             expect(r.remaining).toMatchObject([{ code: '2330', quantity: 2000, doubt: { over: 2000 } }]);
-            clock += 60_000;
+            clock += 10_000;
             await run();
             expect(m.place).not.toHaveBeenCalled();
             // more is shown than what was confirmed
@@ -937,8 +930,8 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             clock = now;
         };
 
-        it('no read from before it: shown once it is over 5 minutes old and two reads 5 s apart after that agree', async () => {
-            const row = partly(310_000);
+        it('no read from before it: shown once it is over a minute old and two reads 5 s apart after that agree', async () => {
+            const row = partly(70_000);
             m.trades.mockImplementation(async () => [row]);
             readAt(6000, 2000);
             positions(2000);
@@ -948,7 +941,7 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         });
 
         it('only the second of the two reads is missing: it is taken first', async () => {
-            const row = partly(310_000), at = clock;
+            const row = partly(70_000), at = clock;
             m.trades.mockImplementation(async () => [row]);
             positions(2000);
             await run();
@@ -956,10 +949,10 @@ describe('#653 stock orders that fill while they are cancelled', () => {
             expect(clock - at).toBeLessThan(20_000);
         });
 
-        it.each([['under 5 minutes old', 290_000, [[6000, 2000]]], ['the reads differ', 400_000, [[60_000, 2000], [6000, 3000]]]])('no read from before it, %s: still in doubt', async (_why, ago, reads) => {
+        it.each([['under a minute old', 50_000, [[6000, 2000], [0, 2000]]], ['the reads differ', 400_000, [[60_000, 2000], [6000, 3000]]]])('no read from before it, %s: still in doubt', async (_why, ago, reads) => {
             const row = partly(ago as number);
             for (const [t, held] of reads as number[][]) readAt(t!, held!);
-            expect(heldByFills(S, '2330', [row], 2000)).toBeNull();
+            expect(heldByFills(S, '2330', [row])).toMatchObject({ certain: false });
         });
 
         it.each([400_000, 3_600_000])('an old answer comes again %s ms after the fill: still only what is left', async ago => {
@@ -993,10 +986,11 @@ describe('#653 stock orders that fill while they are cancelled', () => {
 
         it('odd lots count as shares, and a margin order beside it is left out', async () => {
             readAt(20_000, 1500);
+            readAt(0, 1500);
             const deals = [{ seq: '1', quantity: 300, ts: clock / 1000 - 1 }];
             const odd = lots(300, { status: 'Filled', deal_quantity: 300, deals }, { order_lot: 'IntradayOdd' });
             const margin = lots(1, { status: 'Filled', deal_quantity: 1, deals: [{ seq: 'm', quantity: 1, ts: clock / 1000 - 1 }] }, { id: 'm', order_cond: 'MarginTrading' });
-            expect(heldByFills(S, '2330', [odd, margin], 1500)).toEqual({ held: 1500, buys: 0, sells: -300 });
+            expect(heldByFills(S, '2330', [odd, margin])).toEqual({ shown: 1500, total: 1200, sure: 1200, certain: true });
         });
 
         it('the listing cannot be read again: only the sure part', async () => {
@@ -1027,7 +1021,7 @@ describe('#653 stock orders that fill while they are cancelled', () => {
 
         it('a slow second listing does not make the fill old', async () => {
             const row = partly(500);
-            m.trades.mockResolvedValueOnce([row]).mockImplementationOnce(async () => { clock += 70_000; return [row]; }).mockImplementation(async () => [row]);
+            m.trades.mockResolvedValueOnce([row]).mockImplementationOnce(async () => { clock += 20_000; return [row]; }).mockImplementation(async () => [row]);
             positions(5000);
             await run();
             expect(placed()).toEqual([['Sell', 2, 'Common']]);

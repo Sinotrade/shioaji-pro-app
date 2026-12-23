@@ -29,7 +29,7 @@ import type { AccountedPosition, Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 
-import { accountKey, cashShares, closable, dealtLots, fillKey, heldByFills, lotsInDoubt, productOf } from './position-reads';
+import { accountKey, cashShares, dealtLots, fillKey, heldByFills, productOf } from './position-reads';
 import { DEAL_SHOWN_MS, noteStockRead } from '../stock-holdings';
 
 export { closeHowText, quantityText } from './flatten-text';
@@ -363,9 +363,8 @@ async function cancelStockForFlatten(t: Trade, account: Account, sameServer: Ser
     return 'blocked';
 }
 
-/** Fills of a product the positions may miss: shares bought (+) and sold (-),
- * which they are, and the time of the last (ms). */
-type Recent = { buys: number; sells: number; ids: string[]; last: number };
+/** The fills of a product today: which, and the time of the last (ms). */
+type Recent = { ids: string[]; last: number };
 
 /** Fills in `trades` that the `first` listing did not have. */
 function freshFills(trades: Trade[], first: Trade[]): Set<string> {
@@ -373,23 +372,15 @@ function freshFills(trades: Trade[], first: Trade[]): Set<string> {
     return new Set(trades.flatMap(t => (t.status.deals ?? []).map(d => fillKey(t, d.seq))).filter(k => !known.has(k)));
 }
 
-/** The fills per product that the last read may not show; so are a fill counted
- * without its detail and one not in the `first` listing yet. None (0) for one
- * that was shown: an old answer may still come again. */
-function recentFills(trades: Trade[], first: Trade[], scope: FlattenScope, account: Account): Map<string, Recent> {
+/** Today's fills per product: the positions may miss any of them. */
+function recentFills(trades: Trade[], scope: FlattenScope, account: Account): Map<string, Recent> {
     const recent = new Map<string, Recent>();
-    const known = new Map(first.map(t => [t.order.id, dealtLots(t)]));
-    const fresh = freshFills(trades, first);
     for (const t of trades) {
         const code = productOf(t);
-        if (!inScope(scope, account as AccountRef, code) || !cashShares(t, 1)) continue;
-        const { lots, seqs } = lotsInDoubt(account, t, fresh);
-        const shares = cashShares(t, Math.max(lots, dealtLots(t) - (known.get(t.order.id) ?? 0)));
-        if (!dealtLots(t)) continue;
-        const r = recent.get(code) ?? { buys: 0, sells: 0, ids: [], last: 0 };
-        const last = (t.status.deals ?? []).reduce((a, d) => Math.max(a, d.ts * 1000), lots > 0 && !seqs.length ? Date.now() : 0);
-        recent.set(code, { buys: r.buys + Math.max(0, shares), sells: r.sells + Math.min(0, shares),
-            ids: shares ? [...r.ids, `${t.order.id}:${shares}:${seqs.join(',')}`].sort() : r.ids, last: Math.max(r.last, last) });
+        if (!inScope(scope, account as AccountRef, code) || !cashShares(t, 1) || !dealtLots(t)) continue;
+        const { ids, last } = recent.get(code) ?? { ids: [], last: 0 };
+        recent.set(code, { ids: [...ids, `${t.order.id}:${dealtLots(t)}`].sort(),
+            last: (t.status.deals ?? []).reduce((a, d) => Math.max(a, d.ts * 1000), last) });
     }
     return recent;
 }
@@ -502,7 +493,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         // stock: what fills from here on is counted against the shares held now, a
         // later read may not show it yet. Listed again after that read: a fill in
         // between would be in both.
-        if (type === 'S' && (workingInScope(owned, scope).length || recentFills(owned, owned, scope, account).size)) {
+        if (type === 'S' && (workingInScope(owned, scope).length || recentFills(owned, scope, account).size)) {
             const first = owned;
             let asked = Date.now();
             held.set(account, null);
@@ -516,7 +507,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 owned = withAccount(again);
                 if (same) { held.set(account, shares); break; }
             }
-            const recent = recentFills(owned, first, scope, account);
+            const recent = recentFills(owned, scope, account);
             if (recent.size) doubts.set(account, { recent, rows: owned, fresh: freshFills(owned, first) });
         }
         if (ordersMayBePartial(owned, scope)) result.ordersMayBePartial = true;
@@ -581,7 +572,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                 const rows = doubt && base ? await list(account, BASELINE_TIMEOUT_MS).catch(() => null) : null;
                 const asked = Date.now();
                 const raw = await bounded(query.read(type, account, current => fetchPositions(type, current)));
-                noteStockRead(account, raw, asked);
+                if (type === 'S') noteStockRead(account, raw, asked);
                 plan = planFlatten(raw.map(r => ({ ...r, account })), scope);
                 const now = heldShares(plan);
                 const added = filledSince(doubt?.rows ?? [], rows ?? [], watch.stock, prefix);
@@ -597,17 +588,18 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                         open ||= n !== before + more && i < 2;
                         continue;
                     }
-                    const since = heldByFills(account, code, doubt!.rows, n, more, doubt!.fresh);
-                    const left = closable(n, since, before + more, recent);
-                    const confirmed = CONFIRM_DOUBTFUL_CLOSE && !since && !more && hooks.confirmed?.some(o => o.code === code
+                    const by = heldByFills(account, code, doubt!.rows, more, doubt!.fresh);
+                    if (!by) { expected.set(code, null); continue; }
+                    // the sure part goes out first and alone: too many would be refused as a whole
+                    const confirmed = CONFIRM_DOUBTFUL_CLOSE && !by.certain && !by.sure && !more && hooks.confirmed?.some(o => o.code === code
                         && o.doubt?.fills === recent.ids.join(';') && sameAccount(o.account, account as AccountRef)
                         && o.quantity === Math.abs(n) && o.action === (n > 0 ? 'Sell' : 'Buy'));
-                    expected.set(code, confirmed ? n : left);
+                    expected.set(code, confirmed ? n : by.certain ? by.total : by.sure);
                     if (confirmed) continue;
-                    if (since) {
+                    if (by.certain) {
                         // bought, and not shown yet
-                        open ||= Math.abs(n) < Math.abs(since.held + since.buys + since.sells) && i < 2;
-                    } else if (left !== n) {
+                        open ||= Math.abs(n) < Math.abs(by.total!) && i < 2;
+                    } else if (by.sure !== n) {
                         unsure.add(code);
                         open ||= Date.now() - recent.last > DEAL_SHOWN_MS && Date.now() - started < SECOND_READ_MS;
                     }
@@ -677,13 +669,29 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                     if (!stale || !(e as { mutationNotStarted?: boolean })?.mutationNotStarted) throw e;
                     await (hooks.sleep ?? sleep)(REREAD_DELAY_MS);
                     for (const f of [...watch.fills]) if (key.startsWith(f)) watch.fills.delete(f);
+                    const asked = Date.now();
                     const fresh = await bounded(query.read(type, account, a => fetchPositions(type, a, 3000)))
+                        .then(rows => { if (type === 'S') noteStockRead(account, rows, asked); return rows; })
                         .catch(() => { throw Object.assign(new Error('持倉查詢失敗，未平倉'), { mutationNotStarted: true }); });
                     const next = planFlatten(fresh.map(p => ({ ...p, account })), { type: 'code', codes: [o.code], account: o.account });
                     result.skipped.push(...next.skipped.map(s => `${s.code}：${s.reason}`));
                     guard();
                     if (!next.orders[0]) continue;
-                    o = next.orders[0];
+                    let again: FlattenOrder = next.orders[0];
+                    if (type === 'S') {
+                        // this read may miss the fill it is for: only what is sure
+                        const rows = await list(account, BASELINE_TIMEOUT_MS).catch(() => null);
+                        const by = rows && heldByFills(account, o.code, rows, 0, freshFills(rows, doubt?.rows ?? []));
+                        const quantity = Math.min(again.quantity, Math.max(0, (by?.sure ?? 0) * (again.action === 'Sell' ? 1 : -1)));
+                        if (!quantity) {
+                            result.skipped.push(`${o.code}：持倉又有成交，未平倉；請核對持倉後再平倉`);
+                            result.remaining.push(again);
+                            continue;
+                        }
+                        again = { ...again, quantity };
+                        guard();
+                    }
+                    o = again;
                     if (hooks.stillOwned && !(await hooks.stillOwned())) return lost(result);
                     await sendClose(o, account, sameServer, guard);
                 }
@@ -717,11 +725,12 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         const mine = result.remaining.filter(o => !o.unconfirmed && sameAccount(o.account, account as AccountRef));
         const now = mine.length ? await list(account, BASELINE_TIMEOUT_MS).catch(() => null) : null;
         if (!now || !sameServer()) continue;
-        const recent = recentFills(now, now, scope, account);
+        const recent = recentFills(now, scope, account);
         for (const o of mine) {
             const r = recent.get(o.code);
-            if (!r || heldByFills(account, o.code, now, o.action === 'Sell' ? o.quantity : -o.quantity)) continue; // counted: no question
-            const over = Math.min(o.quantity, o.action === 'Sell' ? -r.sells : r.buys);
+            const by = r && heldByFills(account, o.code, now);
+            if (!r || !by || by.certain) continue; // counted: no question
+            const over = o.quantity - Math.min(o.quantity, Math.abs(by.sure));
             if (over) result.remaining[result.remaining.indexOf(o)] = { ...o, doubt: { fills: r.ids.join(';'), over } };
         }
     }
@@ -751,7 +760,7 @@ async function readBack(sentFor: { account: Account; order: FlattenOrder }[], qu
             try {
                 const asked = Date.now();
                 const raw = await bounded(query.read(type, account, current => fetchPositions(type, current)));
-                noteStockRead(account, raw, asked);
+                if (type === 'S') noteStockRead(account, raw, asked);
                 const codes = orders.map(o => o.code);
                 const plan = planFlatten(raw.map(r => ({ ...r, account })), { type: 'code', codes, account: account as AccountRef });
                 left.push(...plan.orders);

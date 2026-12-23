@@ -48,15 +48,28 @@ describe('stock rows and the deals a position read does not have yet', () => {
         expect(read(15, 2000)).toMatchObject({ quantity: 2000, again: null });
     });
 
-    it.each([20, 3600])('an old answer after a new one (%s s later) is the same sell missing again', later => {
+    it('an old answer up to a minute after a new one is the same sell missing again', () => {
         read(0, 10_000);
         deal(10, -3000);
         expect(read(12, 7000)).toMatchObject({ quantity: 7000, again: null });
-        expect(read(12 + later, 10_000)).toMatchObject({ quantity: 7000, doubtful: undefined });
-        expect(read(20 + later, 7000)).toEqual({ quantity: 7000, doubtful: undefined, again: null });
+        expect(read(70, 10_000)).toMatchObject({ quantity: 7000, doubtful: undefined });
+        expect(read(71, 7000)).toEqual({ quantity: 7000, doubtful: undefined, again: null });
     });
 
-    it('however long it stays behind, it is read again a few times only', () => {
+    it('later it is in doubt (bought elsewhere?), until a second read says the same', () => {
+        read(0, 10_000);
+        deal(10, -3000);
+        read(12, 7000);
+        expect(read(80, 10_000)).toEqual({ quantity: 10_000, doubtful: 3000, again: 86 });
+        // no new starting point meanwhile: a sell now is counted from the 7
+        deal(82, -1000);
+        expect(read(83, 10_000)).toMatchObject({ quantity: 10_000, doubtful: 4000 });
+        expect(read(84, 6000)).toMatchObject({ quantity: 6000, doubtful: undefined, again: null });
+        expect(read(200, 9000).doubtful).toBe(3000);
+        expect(read(206, 9000)).toEqual({ quantity: 9000, doubtful: undefined, again: null });
+    });
+
+    it('however long it stays behind the count holds, and it is read again a few times only', () => {
         read(0, 5000);
         deal(10, -2000);
         let next: number | null = 11;
@@ -67,8 +80,8 @@ describe('stock rows and the deals a position read does not have yet', () => {
             next = r.again;
             if (next !== null) at.push(next);
         }
-        expect(at.slice(0, 6)).toEqual([20, 40, 70, 130, 312, 318]);
-        expect(at.length).toBeLessThan(9);
+        expect(at).toEqual([20, 40, 72, 78]);
+        expect(read(3600, 5000).quantity).toBe(3000);
     });
 
     it('a buy not shown yet: as read, and read again', () => {
@@ -108,23 +121,52 @@ describe('stock rows and the deals a position read does not have yet', () => {
         expect(read(11, 5000)).toEqual({ quantity: 5000, doubtful: undefined, again: null });
     });
 
-    it('no read from before the deal: as read, and how many may be gone, until two equal reads after 5 minutes', () => {
+    it('no read from before the deal: as read, and how many may be gone, until two equal reads a minute after it', () => {
         deal(10, -2000);
         expect(read(11, 5000)).toEqual({ quantity: 5000, doubtful: 2000, again: 20 });
-        expect(read(20, 3000)).toMatchObject({ quantity: 3000, doubtful: 2000 });
-        expect(read(312, 3000).doubtful).toBe(2000);
-        expect(read(318, 3000)).toEqual({ quantity: 3000, doubtful: undefined, again: null });
+        expect(read(69, 5000).doubtful).toBe(2000); // too early to be the first of the two
+        expect(read(75, 5000).doubtful).toBe(2000);
+        expect(read(79, 5000).doubtful).toBe(2000); // too close
+        expect(read(81, 5000)).toEqual({ quantity: 5000, doubtful: undefined, again: null });
         // from here on it is counted again
-        deal(400, -1000);
-        expect(read(401, 3000)).toMatchObject({ quantity: 2000, doubtful: undefined });
+        deal(100, -1000);
+        expect(read(101, 5000)).toMatchObject({ quantity: 4000, doubtful: undefined });
     });
 
-    it('a deal right around the read, by either clock: that read is no starting point', () => {
+    it('no read from before the deal, but one had it and one had not: the rest is certain', () => {
+        deal(10, -3000);
+        expect(read(11, 5000).doubtful).toBe(3000);
+        expect(read(12, 2000)).toMatchObject({ quantity: 2000, doubtful: undefined });
+        deal(13, -1000);
+        expect(read(14, 2000)).toMatchObject({ quantity: 2000, doubtful: 1000 });
+    });
+
+    it('what an earlier read left for certain no longer counts once deals may have been missed', () => {
+        deal(10, -3000);
+        read(11, 5000);
+        vi.setSystemTime(T + 12_000);
+        stockDealsMissed();
+        expect(read(13, 2000)).toMatchObject({ quantity: 2000, doubtful: 2000 });
+    });
+
+    it('a cash short: bought back too much would go through, so no time ever settles it', () => {
+        const short = { direction: 'Sell' };
+        deal(10, 2000);
+        for (const s of [80, 90, 100]) expect(read(s, 5000, short)).toMatchObject({ quantity: 5000, doubtful: 2000 });
+    });
+
+    it('a deal right around a read: the numbers tell whether that read had it', () => {
         read(0, 5000);
         read(9, 5000);
         read(20, 3000);
         deal(21, -2000);
         expect(read(22, 3000)).toMatchObject({ quantity: 3000, doubtful: undefined, again: null });
+    });
+
+    it('split deals, some shown: only what is left', () => {
+        read(0, 9000);
+        for (const s of [10, 11, 12]) deal(s, -1000);
+        expect(read(13, 7000).quantity).toBe(6000);
     });
 
     it('deals may have been missed: no read from before that is used, but one that agrees is no doubt', () => {
@@ -135,12 +177,12 @@ describe('stock rows and the deals a position read does not have yet', () => {
         expect(read(20, 3000)).toMatchObject({ quantity: 3000, doubtful: undefined, again: null });
     });
 
-    it('more than the deals explain (bought elsewhere): not above the count until it is certain', () => {
+    it('more than the deals explain (bought elsewhere): as read, in doubt above the count until it is certain', () => {
         read(0, 5000);
         deal(10, -2000);
-        expect(read(11, 3500)).toMatchObject({ quantity: 3000, again: 20 });
-        expect(read(312, 3500).quantity).toBe(3000);
-        expect(read(318, 3500)).toMatchObject({ quantity: 3500, doubtful: undefined, again: null });
+        expect(read(11, 3500)).toMatchObject({ quantity: 3500, doubtful: 2000, again: 20 });
+        expect(read(72, 3500).doubtful).toBe(2000);
+        expect(read(78, 3500)).toEqual({ quantity: 3500, doubtful: undefined, again: null });
     });
 
     it('less than the deals explain (sold elsewhere too): as read, never more', () => {
