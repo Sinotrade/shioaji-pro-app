@@ -256,6 +256,14 @@ describe('Sparkline', () => {
         it('日盤到 16:15 的商品，15:00 後仍是同一段', async () => {
             expect(await drawn('TGFDAY', '2026-12-04T15:30:00', [...night, ...day, ['2026-12-04 15:30:00', 6]], { underlying_kind: 'C' })).toBe(3);
         });
+        it('這個時段只有一筆：收盤後畫成平線', async () => {
+            expect(await drawn('TXO1', '2026-12-04T14:45:00', [...night, ['2026-12-04 10:00:00', 4]], { security_type: 'OPT' })).toBe(2);
+        });
+        it('還沒有歷史、只有現價時不畫線', async () => {
+            mocks.kbars.mockResolvedValue(bars());
+            await mount({ contract: contract('TXO0', 'OPT'), last: 5 });
+            expect(line).toBeNull();
+        });
         it('開著 App 從夜盤到日盤：日盤第一筆重新畫', async () => {
             expect(await drawn('TXFOPEN', '2026-12-04T05:00:30', night)).toBe(3);
             const c = contract('TXFOPEN', 'FUT');

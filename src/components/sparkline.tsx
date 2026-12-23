@@ -276,6 +276,8 @@ export function Sparkline({
             // downsample at draw time so loaded and appended points stay evenly spaced
             const step = Math.max(1, all.length / MAX_POINTS);
             const data = all.filter((_, i) => i === all.length - 1 || i % step < 1);
+            // 這個時段只成交過一筆：畫成平線
+            if (data.length === 1 && pts.length) data.push(data[0]!);
             const cssW = stretch ? cv.clientWidth || width : width;
             const cssH = height;
             const dpr = window.devicePixelRatio || 1;
