@@ -687,3 +687,37 @@ it.each([
     expect(state.serverLists).toHaveLength(left);
     expect(data.get(ACTIVE)).toBe(idOf('甲'));
 });
+
+// ---- 沒收到回應 ----
+
+const { addWatchlistContracts, createWatchlist, deleteWatchlist, removeWatchlistContracts, syncWatchlist } = await import('../lib/shioaji');
+const one = members('A') as unknown as Parameters<typeof addWatchlistContracts>[1];
+const writes = [
+    ['建立', 'post', () => createWatchlist('丙', one)],
+    ['加入', 'post', () => addWatchlistContracts(idOf('甲'), one)],
+    ['移除', 'del', () => removeWatchlistContracts(idOf('甲'), one)],
+    ['存順序', 'put', () => syncWatchlist(idOf('甲'), one)],
+    ['刪除清單', 'del', () => deleteWatchlist(idOf('甲'))],
+] as const;
+const http = (status: number, message: string, extra = {}) => Object.assign(new Error(`${status} ${message}`), { status, ...extra });
+
+it.each(writes)('%s：斷線、逾時、5xx 都是「不知道結果」，不是失敗', async (_, method, write) => {
+    for (const error of [new TypeError('Failed to fetch'), new DOMException('aborted', 'AbortError'), http(500, 'boom'), http(504, 'Gateway Timeout')]) {
+        api[method].mockRejectedValueOnce(error);
+        await expect(write()).rejects.toMatchObject({ reason: 'unconfirmed' });
+    }
+});
+
+it.each(writes)('%s：4xx 與確定沒送出的，照原樣丟出', async (_, method, write) => {
+    for (const error of [http(400, '商品錯誤'), http(401, 'Token is expired'), http(503, 'NotConnected', { errorCode: 'NotConnected' }),
+        Object.assign(new Error('這筆請求沒有送出'), { mutationNotStarted: true })]) {
+        api[method].mockRejectedValueOnce(error);
+        await expect(write()).rejects.toBe(error);
+    }
+});
+
+it('刪除清單：回應是空的、重讀也失敗，是「不知道結果」', async () => {
+    api.del.mockResolvedValueOnce(BROKEN);
+    api.get.mockRejectedValueOnce(new Error('offline'));
+    await expect(deleteWatchlist(idOf('甲'))).rejects.toMatchObject({ reason: 'unconfirmed' });
+});
