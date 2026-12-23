@@ -322,10 +322,17 @@ export function PositionsPane({
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
         const code = contract.target_code || contract.code;
         // 平倉照送（超過可平的部分券商會拒絕）；反手要等前一筆平倉、反手與停損停利的出場單有結果
-        const earlier = closeIsOut(account, code);
         const blocked = mode2 === 'reverse' ? await reverseBlock(account, code, exit) : null;
         const tracked = trackClose(account, code, exit, mode2 === 'reverse' ? p.quantity * 2 : p.quantity, mode2 === 'reverse' ? '反手' : '平倉');
         let stopped: Error | null = null;
+        let earlier = false;
+        // 確認之後才鎖住這個帳戶＋商品（跨視窗），到委託有回應為止：開著的確認視窗不擋別的視窗平倉
+        let unlock: (() => void) | null = null;
+        const afterConfirm = async () => {
+            unlock = await lockClose(account, code);
+            if (!unlock) throw (stopped = notSentError(CLOSE_BUSY));
+            earlier = closeIsOut(account, code);
+        };
         const beforeSend = () => {
             blockIfReconciling(p);
             if (blocked) {
@@ -334,6 +341,7 @@ export function PositionsPane({
             }
             tracked.sending();
         };
+        const releaseLock = () => unlock?.();
         const failed = (e: unknown) => {
             const id = unknownOrderId(e);
             tracked.sent((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted || isNoTradePermissionError(e) ? null
@@ -350,13 +358,16 @@ export function PositionsPane({
             // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
             try {
                 tracked.sent(stockLegs(p.quantity, await placeStockExitByShares(contract, exit, p.quantity, account, {
+                    afterConfirm,
                     beforeSend,
                     voiceLabel: voiceLabel ?? undefined,
                     serverMode,
                 })));
             } catch (e) {
                 failed(e);
-                throw e;
+                throw stopped ?? e;
+            } finally {
+                releaseLock();
             }
         } else {
             const voice = voiceIntentSend(
@@ -366,13 +377,15 @@ export function PositionsPane({
             try {
                 const quantity = mode2 === 'reverse' ? p.quantity * 2 : p.quantity;
                 const trade = await placeQuickOrder(contract, exit, null, quantity,
-                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', beforeSend: voice.beforeSend, serverMode });
+                    { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover', afterConfirm, beforeSend: voice.beforeSend, serverMode });
                 tracked.sent(trade?.order?.id ? [{ orderId: trade.order.id, units: quantity, per: 1 }] : undefined);
             } catch (e) {
                 failed(e);
                 voice.settle(e);
                 // 送單層會換成自己的錯誤：我們自己擋下的照原因顯示
                 throw stopped ?? e;
+            } finally {
+                releaseLock();
             }
         }
         return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity, earlier };
@@ -383,11 +396,7 @@ export function PositionsPane({
     const act = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
         if (busyCode || busy) return;
         setBusyCode(p.code);
-        let unlock: (() => void) | null = null;
         try {
-            // 按下就鎖住這個帳戶＋商品（跨視窗），到委託有回應為止
-            unlock = p.account ? await lockClose(p.account, p.code) : () => undefined;
-            if (!unlock) throw notSentError(CLOSE_BUSY);
             const { exit, qty, earlier } = await closeOne(p, mode2);
             notify({
                 kind: 'ok',
@@ -412,7 +421,6 @@ export function PositionsPane({
             });
             if (!notSent) reconcileAfterUnknownOutcome(p.account);
         } finally {
-            unlock?.();
             setBusyCode(null);
         }
     };
@@ -428,13 +436,8 @@ export function PositionsPane({
         let firstErr = '';
         const serverMode = captureServerMode();
         let earlierNote = '';
-        // 按下就鎖住每一列的商品（同帳戶同商品共用一把），那個商品的最後一列處理完就放開
-        const locks = new Map<string, Promise<(() => void) | null>>();
-        const lockKey = (p: AccountedPosition) => JSON.stringify([p.account?.account_type, p.account?.broker_id, p.account?.account_id, p.code]);
-        for (const p of targets) if (p.account && !locks.has(lockKey(p))) locks.set(lockKey(p), lockClose(p.account, p.code));
-        for (const [i, p] of targets.entries()) {
+        for (const p of targets) {
             try {
-                if (p.account && !await locks.get(lockKey(p))) throw notSentError(CLOSE_BUSY);
                 // 輪到這一列時再看一次：已平掉的不送，變少的只送剩下的
                 const quantity = Math.min(p.quantity, quantityNow(p));
                 if (quantity <= 0) throw notSentError('這個部位已經平掉或方向已變');
@@ -450,7 +453,6 @@ export function PositionsPane({
                         : `${p.code}: ${e instanceof Error ? e.message : String(e)}`;
                 }
             }
-            if (!targets.slice(i + 1).some((x) => lockKey(x) === lockKey(p))) void locks.get(lockKey(p))?.then(unlock => unlock?.(), () => undefined);
             setBusy((b) => (b ? { done: b.done + 1, total: b.total } : b));
         }
         setBusy(null);
