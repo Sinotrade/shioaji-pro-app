@@ -1,3 +1,4 @@
+import type { PositionRead } from './position-gone';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
 import { getServerModeVersion, knownServerInfo, subscribeServerInfo } from './server-info-store';
@@ -372,6 +373,7 @@ const stopOrdersAccounts = subscribeAccounts(() => {
         ordersAccountsVersion++;
         // 離開清單的帳號不再有可信的持倉結果：之後回來也要重新查詢才算確認
         const keys = new Set(tradableAccounts().map(accountKey));
+        for (const key of readHistory.keys()) if (!keys.has(key)) readHistory.delete(key);
         if (state.positionStatusByAccount) state = { ...state, positionStatusByAccount:
             Object.fromEntries(Object.entries(state.positionStatusByAccount).filter(([key]) => keys.has(key))) };
         // Initial account discovery in a new popout may use the main's
@@ -418,6 +420,8 @@ const queuedRefreshScopes = new Set<TradingQueryScope>();
 let queuedRefresh: Promise<void> | null = null;
 let resyncInFlight: Promise<void> | null = null;
 const snapshotEnds = new Map<string, number>();
+const readHistory = new Map<string, PositionRead[]>();
+const READ_HISTORY = 20;
 const snapshotStarts = new Map<string, number>();
 const changedSnapshotBooks = new Map<string, Set<string>>();
 const seenFills = new Set<string>();
@@ -534,7 +538,7 @@ function ensurePositionEnvironment() {
     clearReturns();
     for (const issue of state.positionIssues) resolve('positions', [issue.reason], undefined, issue.cause);
     state = { ...state, positionIssues: [] };
-    snapshotEnds.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
+    snapshotEnds.clear(); readHistory.clear(); snapshotStarts.clear(); changedSnapshotBooks.clear(); seenFills.clear(); positionBaselines.clear(); positionJournals.clear();
     accountDealVersions.clear(); recentPositionDeals.clear(); recentPositionDealVersions.clear();
     positionMetadataIssues.clear(); recoveryReports.clear(); queuedPositionReads.clear();
     pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear(); cancelGaps.clear();
@@ -682,6 +686,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         snapshotEnds.set(key, Date.now() / 1000);
         snapshotStarts.set(key, dealStart);
         const rows = positions.map(p => ({ ...p, account }));
+        readHistory.set(key, [...readHistory.get(key) ?? [], { start: readAt, end: Date.now(), rows }].slice(-READ_HISTORY));
         // A changed quantity that local reports did not explain can have
         // included a still-undelivered fill. Do not add such a report twice.
         const previous = state.positions.filter(p => p.account && accountKey(p.account) === key);
@@ -2090,6 +2095,12 @@ export function ordersBaselineLostMark() { return isMirror ? 0 : baselineLostMar
  *  missed reports since; callers must still require every health Healthy. */
 export function tradeCacheContinuous() {
     return !isMirror && ordersBaseline && getStreamStatus() === 'live' && !reasonState.orders.has('disconnect');
+}
+/** The last successful position reads of this account, oldest first; none
+ * while its result does not count (left the list, being read again). */
+export function positionReadsOf(account: Pick<Account, 'account_type' | 'broker_id' | 'account_id'>): readonly PositionRead[] {
+    const key = accountKey(account);
+    return state.positionStatusByAccount?.[key] === 'ready' ? readHistory.get(key) ?? [] : [];
 }
 export function subscribeTradingState(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 // Order actions wait for active reports. They must not fan out accounting reads.
