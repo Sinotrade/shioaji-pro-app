@@ -55,7 +55,8 @@ import {
 import { emptyCumulativeVolume, liveTradeVolume, PENDING_TRADE_LIMIT } from '../lib/chart-live-bars';
 import { onAnyTick, streamConnectionEpoch } from '../lib/stream';
 import { colorWithOpacity } from '../lib/indicator-defs';
-import { limitStateOf, windowSnapshotReference, windowValues } from '../lib/limit-state';
+import { limitStateOf, windowQuoteReference, windowValues } from '../lib/limit-state';
+import { requestWindowSnapshot } from '../lib/window-snapshot';
 import { useSnapshotBaseline } from '../hooks/use-display-book';
 import {
     CLOSE_GRACE,
@@ -525,8 +526,9 @@ export function IntradayChart({
     const usSnap = useUsSnapshot(contract, isUs);
     // 台股：畫面上那個時段的參考價看那個時段的快照；合約的早上就換成今天的（#707）
     const { snapshot: twSnap } = useSnapshotBaseline(isUs ? '' : contract.code, undefined, isUs ? undefined : contract);
-    const twSnapRef = useRef(twSnap);
-    twSnapRef.current = isUs ? undefined : twSnap;
+    const twQuote = isUs ? {} : { snapshot: twSnap, tick: quote?.tick, index: quote?.index };
+    const twQuoteRef = useRef(twQuote);
+    twQuoteRef.current = twQuote;
     const themeSettings = useThemeSettings();
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
@@ -670,7 +672,7 @@ export function IntradayChart({
                 minMove: 0.01,
                 formatter: (p: number) => {
                     const ref = refPriceRef.current;
-                    if (!ref) return '';
+                    if (!ref || !refKnownRef.current) return '';
                     return `${(((p - ref) / ref) * 100).toFixed(2)}%`;
                 },
             },
@@ -717,6 +719,7 @@ export function IntradayChart({
             color: c.text,
             lineWidth: 1,
             lineStyle: LineStyle.Dashed,
+            lineVisible: refKnownRef.current,
             axisLabelVisible: false,
         });
 
@@ -851,6 +854,13 @@ export function IntradayChart({
         return 0;
     };
 
+    // 不知道參考價時，平盤線和左邊的漲跌幅刻度都不顯示
+    const markRefKnown = (known: boolean) => {
+        if (refKnownRef.current === known) return;
+        refKnownRef.current = known;
+        refLineRef.current?.applyOptions({ lineVisible: known });
+        pctSeriesRef.current?.applyOptions({}); // 讓刻度重畫
+    };
     const applyRefPrice = (ref: number) => {
         if (!Number.isFinite(ref) || ref <= 0) return;
         if (Math.abs(ref - refPriceRef.current) < 1e-9) return;
@@ -932,7 +942,7 @@ export function IntradayChart({
         refPriceRef.current = 0;
         limitsRef.current = null;
         pastRef.current = false;
-        refKnownRef.current = isUs;
+        markRefKnown(isUs);
         minOhlcRef.current = null;
         for (const line of limitLinesRef.current) {
             fillerSeriesRef.current?.removePriceLine(line);
@@ -1067,10 +1077,10 @@ export function IntradayChart({
                 sessionNow(sk),
                 pend,
             );
-            const values = windowValues(contract, win, twSnapRef.current);
+            const values = windowValues(contract, win, twQuoteRef.current);
             const ref = isUs ? usSessionReference(win) : Number(values.reference);
             const hasRef = Number.isFinite(ref) && ref > 0;
-            refKnownRef.current = isUs || hasRef;
+            markRefKnown(isUs || hasRef);
             // 沒有參考價（新上市、快照還沒到）照樣把時段框架開好，讓晚到的
             // 快照或第一筆成交接手；時段軸等參考價到了再撐開
             if (hasRef) applyRefPrice(ref);
@@ -1084,6 +1094,7 @@ export function IntradayChart({
                 sessionNow(sk),
                 pend,
             );
+            if (!isUs && !hasRef && !past) requestWindowSnapshot(contract, win.start);
             pastRef.current = past;
             const minutes = sessionMinutes(win);
             fillerSeriesRef.current.setData(
@@ -1280,7 +1291,7 @@ export function IntradayChart({
                     pend,
                 );
                 pastRef.current = past;
-                const values = windowValues(contract, win, twSnapRef.current);
+                const values = windowValues(contract, win, twQuoteRef.current);
                 // 美股：這個交易日的參考價（快照／適用的合約檔），沒有時用
                 // 歷史裡前一個交易日的一般盤最後收盤
                 let usKnownRef = isUs ? usSessionReference(win) : 0;
@@ -1295,11 +1306,12 @@ export function IntradayChart({
                 if (isUs && !usKnownRef) usKnownRef = usSessionReference(win);
                 // 選擇權夜盤沒有自己的參考價：先用日盤收盤，收到成交後換成交易所的。
                 // 其他商品不知道時不拿前一天收盤代替（除權息日不同）
-                const byHistory = past || contract.security_type === 'OPT' || !Number(contract.reference);
+                const byHistory = past || contract.security_type === 'OPT';
                 const knownRef = isUs
                     ? usKnownRef || usHistRef
                     : (past || !values.reference) && byHistory && pastSessionReference(sk, all, win) || Number(values.reference);
-                refKnownRef.current = isUs || !!knownRef;
+                markRefKnown(isUs || !!knownRef);
+                if (!isUs && !knownRef) requestWindowSnapshot(contract, win.start);
                 const ref =
                     knownRef ||
                     // 完全沒有前一日資料（如新上市）：美股先找這段第一根一般盤 K
@@ -1578,10 +1590,10 @@ export function IntradayChart({
         const chg = Number(tick?.price_chg);
         if (tick && Number.isFinite(chg)) {
             setRef(p - chg);
-            if (p > chg) refKnownRef.current = true;
+            if (p > chg) markRefKnown(true);
         } else if (index) {
             setRef(Number(index.reference));
-            if (Number(index.reference) > 0) refKnownRef.current = true;
+            if (Number(index.reference) > 0) markRefKnown(true);
         }
         // 空框架還沒有參考價：第一筆成交先當基準，參考價（快照）到了會換掉
         if (!(refPriceRef.current > 0)) setRef(p);
@@ -1781,10 +1793,10 @@ export function IntradayChart({
     useEffect(() => {
         const win = sessionRef.current;
         if (isUs || !win || pastRef.current || loadedKeyRef.current === '') return;
-        const ref = windowSnapshotReference(win, twSnap);
+        const ref = windowQuoteReference(contract, win, { snapshot: twSnap });
         if (!ref) return;
-        refKnownRef.current = true;
-        if (!windowValues(contract, win, twSnap).up) {
+        markRefKnown(true);
+        if (!windowValues(contract, win, twQuoteRef.current).up) {
             limitsRef.current = null;
             for (const line of limitLinesRef.current.splice(0)) fillerSeriesRef.current?.removePriceLine(line);
         }

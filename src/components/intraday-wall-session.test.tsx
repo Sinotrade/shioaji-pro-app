@@ -64,6 +64,7 @@ vi.mock('../lib/contracts-cache', async (orig) => ({
 let snapshots: unknown[] = [];
 let wallContract = fut;
 
+import { primeContract } from '../lib/contracts-cache';
 import { IntradayWallPanel } from './intraday-wall';
 
 function pushTick(date: string, time: string, close: number) {
@@ -185,6 +186,27 @@ describe('the wall before the open (#707)', () => {
         if (known) expect(price().options.baseValue?.price).toBe(2195);
         expect(refLines()).not.toContain(2145);
         expect(refLines()).not.toContain(1935);
+    });
+    it('left open overnight: the tile takes the contract of the new day', async () => {
+        setNow('2026-12-23T10:00:00');
+        wallContract = { ...fut, code: '9803', target_code: null, security_type: 'STK', exchange: 'TSE', reference: 2195, limit_up: 2410, limit_down: 1980, update_date: '2026-12-22' };
+        fetchMock.mockResolvedValue(kbars([['2026-12-23T09:00:00', '2026-12-23T10:00:00', () => 2145]]));
+        await mount();
+        await flush();
+        expect(price().options.baseValue?.price).not.toBe(2140);
+        await act(async () => { primeContract({ ...wallContract, reference: 2140, limit_up: 2350, limit_down: 1930, update_date: '2026-12-23' }); });
+        await flush();
+        expect(price().options.baseValue?.price).toBe(2140);
+    });
+    it('an index gets its reference line back from the live value', async () => {
+        setNow('2026-12-23T10:00:00');
+        wallContract = { ...fut, code: '9804', target_code: null, security_type: 'IND', exchange: 'TSE', reference: 0, limit_up: 0, limit_down: 0, update_date: '2026-12-22' };
+        fetchMock.mockResolvedValue(kbars([['2026-12-23T09:00:00', '2026-12-23T10:00:00', () => 38000]]));
+        await mount();
+        await flush();
+        quote = { index: { code: '9804', date: '2026-12-23', time: '10:00:30', close: '38010', reference: '38000' }, seq: 1, lastDir: 0, flashSeq: 0 };
+        act(() => listeners.forEach((l) => l()));
+        expect(refLines()).toContain(38000);
     });
 });
 

@@ -36,6 +36,7 @@ vi.mock('../lib/chart-history', () => ({
 const snapshots = vi.fn(async (): Promise<unknown[]> => []);
 vi.mock('../lib/shioaji', async (orig) => ({ ...(await orig<object>()), fetchSnapshots: () => snapshots() }));
 
+import { observeMarketSnapshots } from '../lib/market-snapshot-store';
 import { IntradayChart } from './intraday-chart';
 import * as styles from './intraday-chart.css';
 
@@ -409,12 +410,40 @@ describe('IntradayChart session toggle', () => {
             await act(async () => { await new Promise((done) => setTimeout(done, 5)); });
             expect(text(r)).toContain('-50.00');
         });
-        it('no snapshot: no change instead of 0.00', async () => {
+        it('no snapshot: no change instead of 0.00, no reference line and no percent scale', async () => {
             const { contract } = await open();
             const r = mount({ contract });
             await flush();
             expect(text(r)).toContain('2,145');
             expect(text(r)).not.toContain('%)');
+            expect(created.flatMap((c) => c.priceLines).filter((l) => l.lineVisible !== false)).toHaveLength(0);
+            const pct = created.filter((c) => c.options.priceScaleId === 'left').at(-1)!;
+            expect(pct.options.priceFormat.formatter(2200)).toBe('');
+        });
+        it('contract without a reference (new listing): the close of the day before is not used', async () => {
+            const { contract } = await open({ reference: 0, limit_up: 0, limit_down: 0 });
+            fetchMock.mockResolvedValue(kbars([['2026-12-21T09:00:00', '2026-12-21T13:30:00', () => 2100], ['2026-12-22T09:00:00', '2026-12-22T13:30:00', () => 2145]]));
+            const r = mount({ contract });
+            await flush();
+            expect(text(r)).toContain('2,145');
+            expect(text(r)).not.toContain('%)');
+        });
+        it('snapshot kept from two days ago: asked again once, then shown', async () => {
+            const { contract } = await open();
+            setNow('2026-12-23T08:15:00');
+            void observeMarketSnapshots([contract], Promise.resolve([{ ...snap(contract.code), datetime: '2026-12-21T14:30:00' }] as any));
+            await flush();
+            snapshots.mockClear();
+            snapshots.mockImplementation(async () => {
+                const row = [snap(contract.code)];
+                void observeMarketSnapshots([contract], Promise.resolve(row as any));
+                return row;
+            });
+            const r = mount({ contract });
+            await flush();
+            await act(async () => { await new Promise((done) => setTimeout(done, 80)); });
+            expect(text(r)).toContain('-50.00');
+            expect(snapshots).toHaveBeenCalledTimes(1);
         });
     });
 

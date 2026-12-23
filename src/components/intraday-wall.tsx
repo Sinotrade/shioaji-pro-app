@@ -23,11 +23,12 @@ import {
     type UTCTimestamp,
 } from 'lightweight-charts';
 import { ChevronLeft, ChevronRight, Settings2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuote } from '../hooks/use-stream';
-import { ensureContract } from '../lib/contracts-cache';
+import { ensureContract, useContract } from '../lib/contracts-cache';
 import { colorWithOpacity } from '../lib/indicator-defs';
-import { limitsSameDay, limitStateOf, windowSnapshotReference, windowValues } from '../lib/limit-state';
+import { limitsSameDay, limitStateOf, windowQuoteReference, windowValues } from '../lib/limit-state';
+import { requestWindowSnapshot } from '../lib/window-snapshot';
 import { useSnapshotBaseline } from '../hooks/use-display-book';
 import {
     CLOSE_GRACE,
@@ -207,9 +208,8 @@ function MiniIntraday({
     const limitLinesRef = useRef<IPriceLine[]>([]);
     const sessionRef = useRef<SessionWindow | null>(null);
     const refPriceRef = useRef(0);
+    const refShownRef = useRef(false); // 平盤線畫著（知道參考價）
     const { snapshot: snap } = useSnapshotBaseline(contract.code, undefined, contract);
-    const snapRef = useRef(snap);
-    snapRef.current = snap;
     const limitsRef = useRef<{ up: number; down: number } | null>(null);
     // 生效的 Y 軸模式（'mem' 解析後的結果）— provider 讀這個
     const effScaleRef = useRef<ScaleMode>('auto');
@@ -245,6 +245,8 @@ function MiniIntraday({
     const [loading, setLoading] = useState(true);
 
     const quote = useQuote(contract.code);
+    const quoteRef = useRef({});
+    quoteRef.current = { snapshot: snap, tick: quote?.tick, index: quote?.index };
     const themeSettings = useThemeSettings();
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
@@ -432,6 +434,7 @@ function MiniIntraday({
 
     const paintRef = (ref: number, win: SessionWindow) => {
         refPriceRef.current = ref;
+        refShownRef.current = true;
         priceRef.current?.applyOptions({
             baseValue: { type: 'price', price: ref },
         });
@@ -451,6 +454,7 @@ function MiniIntraday({
         loadedRef.current = '';
         sessionRef.current = null;
         refPriceRef.current = 0;
+        refShownRef.current = false;
         limitsRef.current = null;
         hiRef.current = -Infinity;
         loRef.current = Infinity;
@@ -491,12 +495,16 @@ function MiniIntraday({
                 contract.security_type,
                 pend > 0 ? pend + 60 : nowWallClockUtc(),
             );
-            const values = windowValues(contract, win, snapRef.current);
+            const values = windowValues(contract, win, quoteRef.current);
             const ref = Number(values.reference);
+            if (!ref && contract.security_type !== 'OPT') requestWindowSnapshot(contract, win.start);
             // 選擇權夜盤沒有參考價：先開空框架，第一筆成交再畫平盤線（#659）
             if (ref > 0) paintRef(ref, win);
             else if (!(Number(contract.reference) > 0)) return;
-            else fillerRef.current.setData([]);
+            else {
+                fillerRef.current.setData([]);
+                refLineRef.current?.applyOptions({ price: 0 });
+            }
             const lu = values.up;
             const ld = values.down;
             if (Number.isFinite(lu) && Number.isFinite(ld) && lu > ld && ld > 0) {
@@ -539,10 +547,11 @@ function MiniIntraday({
                 for (const b of bars) {
                     if (b.time > win.end) b.time = win.end;
                 }
-                const values = windowValues(contract, win, snapRef.current);
+                const values = windowValues(contract, win, quoteRef.current);
                 // 不知道那個時段的參考價：不拿前一天收盤代替（除權息日不同），只拿第一個價當基準、不畫平盤線
                 const known = Number(values.reference) ||
                     (contract.security_type === 'OPT' && Number(contract.reference) > 0 ? pastSessionReference(contract.security_type, all, win) : null);
+                if (!known) requestWindowSnapshot(contract, win.start);
                 const ref =
                     known ||
                     bars[0]?.open ||
@@ -633,6 +642,7 @@ function MiniIntraday({
                     ),
                 );
                 refLineRef.current?.applyOptions({ price: known || 0 });
+                refShownRef.current = !!known;
                 // 漲跌停模式畫停板線（無軸標籤，小格不佔空間）
                 const filler = fillerRef.current;
                 for (const line of limitLinesRef.current) {
@@ -701,9 +711,9 @@ function MiniIntraday({
     // 快照晚到：換成那個時段的參考價；合約的漲跌停若是別的時段的，一起拿掉（#707）
     useEffect(() => {
         const win = sessionRef.current;
-        const ref = win && windowSnapshotReference(win, snap);
+        const ref = win && windowQuoteReference(contract, win, { snapshot: snap });
         if (!win || !ref) return;
-        if (!windowValues(contract, win, snap).up) {
+        if (!windowValues(contract, win, quoteRef.current).up) {
             limitsRef.current = null;
             for (const line of limitLinesRef.current.splice(0)) fillerRef.current?.removePriceLine(line);
         }
@@ -750,11 +760,11 @@ function MiniIntraday({
         const chg = Number(quote?.tick?.price_chg);
         if (quote?.tick && Number.isFinite(chg) && p - chg > 0) {
             // 平盤線是用別的價代替或還沒畫（選擇權夜盤、不知道參考價）：換成交易所的參考價
-            if (Math.abs(p - chg - refPriceRef.current) > 1e-9) paintRef(p - chg, win);
+            if (!refShownRef.current || Math.abs(p - chg - refPriceRef.current) > 1e-9) paintRef(p - chg, win);
             refPriceRef.current = p - chg;
         } else if (quote?.index) {
             const r = Number(quote.index.reference);
-            if (Number.isFinite(r) && r > 0) refPriceRef.current = r;
+            if (Number.isFinite(r) && r > 0 && (!refShownRef.current || Math.abs(r - refPriceRef.current) > 1e-9)) paintRef(r, win);
         }
         hiRef.current = Math.max(hiRef.current, p);
         loRef.current = Math.min(loRef.current, p);
@@ -907,6 +917,11 @@ function CellHead({
             )}
         </div>
     );
+}
+
+/** 牆開過夜時商品資料早上會換新：每一格用快取裡目前的那份，漲跌停才是當天的（#707） */
+function WallCell({ contract, children }: { contract: ContractInfo; children: (contract: ContractInfo) => ReactNode }) {
+    return children(useContract(contract.code) ?? contract);
 }
 
 // ---- the wall panel ----
@@ -1477,8 +1492,7 @@ export function IntradayWallPanel({
                     }}
                 >
                     {cells.map((contract) => (
-                        <div
-                            key={contract.code}
+                        <WallCell key={contract.code} contract={contract}>{(contract) => <div
                             className={styles.cell}
                             title={`${contract.code} ${contract.name} — 點擊連動`}
                             onClick={() => onPick?.(contract.code)}
@@ -1499,7 +1513,7 @@ export function IntradayWallPanel({
                                 contract={contract}
                                 disp={resolveCellDisp(dispStore, contract)}
                             />
-                        </div>
+                        </div>}</WallCell>
                     ))}
                 </div>
             )}
