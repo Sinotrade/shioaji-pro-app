@@ -53,13 +53,16 @@ vi.mock('../lib/shioaji', async (orig) => ({
             contracts: [{ code: 'TXFR1', security_type: 'FUT', exchange: 'TAIFEX' }],
         },
     ],
-    fetchSnapshots: async () => [],
+    fetchSnapshots: async () => snapshots,
     fetchHealth: async () => ({ status: 'healthy', session_recovering: false }),
 }));
 vi.mock('../lib/contracts-cache', async (orig) => ({
     ...(await orig<typeof import('../lib/contracts-cache')>()),
-    ensureContract: async () => fut,
+    ensureContract: async () => wallContract,
 }));
+
+let snapshots: unknown[] = [];
+let wallContract = fut;
 
 import { IntradayWallPanel } from './intraday-wall';
 
@@ -134,6 +137,8 @@ beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     created.length = 0;
     quote = undefined;
+    snapshots = [];
+    wallContract = fut;
     fetchMock.mockReset();
 });
 afterEach(() => {
@@ -162,6 +167,26 @@ async function nightThenRollover(second: () => Promise<unknown>) {
     // 圖沒有重建 — 同一組 series 走 reload
     expect(baselines()).toHaveLength(nBaselines);
 }
+
+describe('the wall before the open (#707)', () => {
+    const DAY = kbars([['2026-12-22T09:00:00', '2026-12-22T13:30:00', () => 2145]]);
+    const refLines = () => created.flatMap((c) => c.priceLines).map((l) => l.price);
+    it.each([
+        ['with the snapshot of that day: its own reference', true],
+        ['without a snapshot: no reference line at the value of today', false],
+    ])('%s', async (_, known) => {
+        setNow('2026-12-23T08:15:00');
+        const code = known ? '9801' : '9802';
+        wallContract = { ...fut, code, target_code: null, security_type: 'STK', exchange: 'TSE', reference: 2145, limit_up: 2355, limit_down: 1935, update_date: '2026-12-23' };
+        if (known) snapshots = [{ code, exchange: 'TSE', datetime: '2026-12-22T14:30:00', close: 2145, change_price: -50, change_rate: -2.28 }];
+        fetchMock.mockResolvedValue(DAY);
+        await mount();
+        await flush();
+        if (known) expect(price().options.baseValue?.price).toBe(2195);
+        expect(refLines()).not.toContain(2145);
+        expect(refLines()).not.toContain(1935);
+    });
+});
 
 describe('IntradayWall session rollover / reload', () => {
     it('history that failed while the session was down is loaded again after it recovers (#398)', async () => {

@@ -27,7 +27,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuote } from '../hooks/use-stream';
 import { ensureContract } from '../lib/contracts-cache';
 import { colorWithOpacity } from '../lib/indicator-defs';
-import { limitStateOf, windowValues } from '../lib/limit-state';
+import { limitsSameDay, limitStateOf, windowSnapshotReference, windowValues } from '../lib/limit-state';
+import { useSnapshotBaseline } from '../hooks/use-display-book';
 import {
     CLOSE_GRACE,
     pastSessionReference,
@@ -206,6 +207,9 @@ function MiniIntraday({
     const limitLinesRef = useRef<IPriceLine[]>([]);
     const sessionRef = useRef<SessionWindow | null>(null);
     const refPriceRef = useRef(0);
+    const { snapshot: snap } = useSnapshotBaseline(contract.code, undefined, contract);
+    const snapRef = useRef(snap);
+    snapRef.current = snap;
     const limitsRef = useRef<{ up: number; down: number } | null>(null);
     // 生效的 Y 軸模式（'mem' 解析後的結果）— provider 讀這個
     const effScaleRef = useRef<ScaleMode>('auto');
@@ -487,7 +491,7 @@ function MiniIntraday({
                 contract.security_type,
                 pend > 0 ? pend + 60 : nowWallClockUtc(),
             );
-            const values = windowValues(contract, win);
+            const values = windowValues(contract, win, snapRef.current);
             const ref = Number(values.reference);
             // 選擇權夜盤沒有參考價：先開空框架，第一筆成交再畫平盤線（#659）
             if (ref > 0) paintRef(ref, win);
@@ -535,10 +539,12 @@ function MiniIntraday({
                 for (const b of bars) {
                     if (b.time > win.end) b.time = win.end;
                 }
-                const values = windowValues(contract, win);
+                const values = windowValues(contract, win, snapRef.current);
+                // 不知道那個時段的參考價：不拿前一天收盤代替（除權息日不同），只拿第一個價當基準、不畫平盤線
+                const known = Number(values.reference) ||
+                    (contract.security_type === 'OPT' && Number(contract.reference) > 0 ? pastSessionReference(contract.security_type, all, win) : null);
                 const ref =
-                    Number(values.reference) ||
-                    (Number(contract.reference) > 0 ? pastSessionReference(contract.security_type, all, win) : null) ||
+                    known ||
                     bars[0]?.open ||
                     last?.close ||
                     0;
@@ -626,7 +632,7 @@ function MiniIntraday({
                             : { time: m as UTCTimestamp },
                     ),
                 );
-                refLineRef.current?.applyOptions({ price: ref });
+                refLineRef.current?.applyOptions({ price: known || 0 });
                 // 漲跌停模式畫停板線（無軸標籤，小格不佔空間）
                 const filler = fillerRef.current;
                 for (const line of limitLinesRef.current) {
@@ -692,6 +698,19 @@ function MiniIntraday({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contract, reloadSeq, themeKey, dispKey]);
 
+    // 快照晚到：換成那個時段的參考價；合約的漲跌停若是別的時段的，一起拿掉（#707）
+    useEffect(() => {
+        const win = sessionRef.current;
+        const ref = win && windowSnapshotReference(win, snap);
+        if (!win || !ref) return;
+        if (!windowValues(contract, win, snap).up) {
+            limitsRef.current = null;
+            for (const line of limitLinesRef.current.splice(0)) fillerRef.current?.removePriceLine(line);
+        }
+        paintRef(ref, win);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [snap]);
+
     const liveQuote = quote?.tick ?? quote?.index;
     useEffect(() => {
         if (!liveQuote || liveQuote.code !== contract.code) return;
@@ -730,8 +749,8 @@ function MiniIntraday({
         if (label < lastLabelRef.current) return;
         const chg = Number(quote?.tick?.price_chg);
         if (quote?.tick && Number.isFinite(chg) && p - chg > 0) {
-            // 選擇權夜盤的平盤線是用日盤收盤或還沒畫：換成交易所的參考價
-            if (contract.security_type === 'OPT' && Math.abs(p - chg - refPriceRef.current) > 1e-9) paintRef(p - chg, win);
+            // 平盤線是用別的價代替或還沒畫（選擇權夜盤、不知道參考價）：換成交易所的參考價
+            if (Math.abs(p - chg - refPriceRef.current) > 1e-9) paintRef(p - chg, win);
             refPriceRef.current = p - chg;
         } else if (quote?.index) {
             const r = Number(quote.index.reference);
@@ -853,7 +872,7 @@ function CellHead({
             : null;
     const dir =
         chgPct === null || chgPct === 0 ? 'flat' : chgPct > 0 ? 'up' : 'down';
-    const locked = hasPx ? limitStateOf(contract, price) : null;
+    const locked = hasPx && limitsSameDay(contract, ref > 0 ? ref : undefined) ? limitStateOf(contract, price) : null;
     const isSim = !!quote?.tick?.simtrade;
     return (
         <div className={styles.cellHead}>

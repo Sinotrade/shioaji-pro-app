@@ -80,10 +80,37 @@ export function sessionReference(c: DatedContract & Partial<Pick<ContractInfo, '
     return sessionValuesKnown(c, now) ? Number(c.reference) || null : null;
 }
 
-/** 圖上那個時段（start 是台北牆鐘秒數）的漲跌停與參考價：畫日盤就用日盤的值，不管現在幾點 */
-export function windowValues(c: DatedContract & Partial<Pick<ContractInfo, 'limit_up' | 'limit_down' | 'reference'>>, win: { start: number }) {
+type DrawnWindow = { start: number; end?: number; night?: boolean };
+type QuotedSnapshot = Pick<Snapshot, 'close' | 'change_price' | 'datetime'>;
+
+/** 那個時段的快照推出的參考價（官方值，除權息日也對）；快照是別的時段的回 null。
+ * 收盤後還有零星更新（股票定盤 14:30），所以收盤後 70 分鐘內都算，還不到下一段開盤 */
+export function windowSnapshotReference(win: DrawnWindow, snapshot: QuotedSnapshot | undefined): number | null {
+    if (!snapshot || win.end === undefined) return null;
+    const t = marketTime(snapshot.datetime) / 1000 + 8 * 3600;
+    return t >= win.start && t < win.end + 70 * 60 ? quoteReference(undefined, snapshot) ?? null : null;
+}
+
+/** 商品資料是不是那個時段的：早上換成當天的值，之後就不能拿來畫前一天。夜盤屬於下一個交易日 */
+function datedFor(c: DatedContract, win: DrawnWindow): boolean {
+    const updated = updatedDay(c);
+    const day = new Date(win.start * 1000).toISOString().slice(0, 10).replace(/-/g, '');
+    return !updated || (win.night ? updated >= day : updated === day);
+}
+
+/**
+ * 圖上那個時段（start、end 是台北牆鐘秒數）的漲跌停與參考價：畫日盤就用日盤的值，不管現在幾點。
+ * 先用那個時段的快照，再用日期相符的商品資料；都沒有時參考價是 null、漲跌停是 0（不知道）。
+ */
+export function windowValues(
+    c: DatedContract & Partial<Pick<ContractInfo, 'limit_up' | 'limit_down' | 'reference'>>, win: DrawnWindow, snapshot?: QuotedSnapshot,
+): { up: number; down: number; reference: number | null } {
     const at = win.start * 1000 - 8 * 3600_000;
-    return { ...sessionLimits(c, at), reference: sessionReference(c, at) };
+    const quoted = windowSnapshotReference(win, snapshot);
+    const own = datedFor(c, win) ? sessionReference(c, at) : null;
+    // 參考價和快照不同：商品資料已經換成下一個時段的，漲跌停也不是這個時段的
+    const same = quoted === null || own === null || Math.abs(quoted - own) < 0.005;
+    return { ...(datedFor(c, win) && same ? sessionLimits(c, at) : { up: 0, down: 0 }), reference: quoted ?? own };
 }
 
 const DAY_OPEN = 8 * 60 + 45;

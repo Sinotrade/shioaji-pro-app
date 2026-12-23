@@ -55,7 +55,8 @@ import {
 import { emptyCumulativeVolume, liveTradeVolume, PENDING_TRADE_LIMIT } from '../lib/chart-live-bars';
 import { onAnyTick, streamConnectionEpoch } from '../lib/stream';
 import { colorWithOpacity } from '../lib/indicator-defs';
-import { limitStateOf, windowValues } from '../lib/limit-state';
+import { limitStateOf, windowSnapshotReference, windowValues } from '../lib/limit-state';
+import { useSnapshotBaseline } from '../hooks/use-display-book';
 import {
     CLOSE_GRACE,
     followsSession,
@@ -329,6 +330,8 @@ export function IntradayChart({
     );
     // 顯示的是已結束的時段（手動回顧）— 參考價取歷史、不畫漲跌停
     const pastRef = useRef(false);
+    // false：那個時段的參考價不知道，圖上只拿第一個價當基準，漲跌不顯示
+    const refKnownRef = useRef(false);
     const refPriceRef = useRef(0);
     // 漲跌停界線；Y 軸縮放的硬上限（其他家常見的「軸飆出去」就是沒 cap）
     const limitsRef = useRef<{ up: number; down: number } | null>(null);
@@ -520,6 +523,10 @@ export function IntradayChart({
     // 美股參考價（漲跌基準）：快照的 reference 優先 — 抓一次快照，
     // noteUsReference 會記下當天的參考價
     const usSnap = useUsSnapshot(contract, isUs);
+    // 台股：畫面上那個時段的參考價看那個時段的快照；合約的早上就換成今天的（#707）
+    const { snapshot: twSnap } = useSnapshotBaseline(isUs ? '' : contract.code, undefined, isUs ? undefined : contract);
+    const twSnapRef = useRef(twSnap);
+    twSnapRef.current = isUs ? undefined : twSnap;
     const themeSettings = useThemeSettings();
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
@@ -925,6 +932,7 @@ export function IntradayChart({
         refPriceRef.current = 0;
         limitsRef.current = null;
         pastRef.current = false;
+        refKnownRef.current = isUs;
         minOhlcRef.current = null;
         for (const line of limitLinesRef.current) {
             fillerSeriesRef.current?.removePriceLine(line);
@@ -1059,9 +1067,10 @@ export function IntradayChart({
                 sessionNow(sk),
                 pend,
             );
-            const values = windowValues(contract, win);
+            const values = windowValues(contract, win, twSnapRef.current);
             const ref = isUs ? usSessionReference(win) : Number(values.reference);
             const hasRef = Number.isFinite(ref) && ref > 0;
+            refKnownRef.current = isUs || hasRef;
             // 沒有參考價（新上市、快照還沒到）照樣把時段框架開好，讓晚到的
             // 快照或第一筆成交接手；時段軸等參考價到了再撐開
             if (hasRef) applyRefPrice(ref);
@@ -1271,7 +1280,7 @@ export function IntradayChart({
                     pend,
                 );
                 pastRef.current = past;
-                const values = windowValues(contract, win);
+                const values = windowValues(contract, win, twSnapRef.current);
                 // 美股：這個交易日的參考價（快照／適用的合約檔），沒有時用
                 // 歷史裡前一個交易日的一般盤最後收盤
                 let usKnownRef = isUs ? usSessionReference(win) : 0;
@@ -1284,13 +1293,15 @@ export function IntradayChart({
                 if (cancelled || !priceSeriesRef.current) return;
                 // 等歷史時快照可能已到（框架還沒落定，快照 effect 套不上）：再讀一次
                 if (isUs && !usKnownRef) usKnownRef = usSessionReference(win);
+                // 選擇權夜盤沒有自己的參考價：先用日盤收盤，收到成交後換成交易所的。
+                // 其他商品不知道時不拿前一天收盤代替（除權息日不同）
+                const byHistory = past || contract.security_type === 'OPT' || !Number(contract.reference);
+                const knownRef = isUs
+                    ? usKnownRef || usHistRef
+                    : (past || !values.reference) && byHistory && pastSessionReference(sk, all, win) || Number(values.reference);
+                refKnownRef.current = isUs || !!knownRef;
                 const ref =
-                    (isUs
-                        ? usKnownRef || usHistRef
-                        // 選擇權夜盤沒有自己的參考價：先用日盤收盤，收到成交後換成交易所的
-                        : (past || !values.reference
-                              ? pastSessionReference(sk, all, win)
-                              : null) || Number(values.reference)) ||
+                    knownRef ||
                     // 完全沒有前一日資料（如新上市）：美股先找這段第一根一般盤 K
                     (isUs
                         ? (bars.find((b) => isDaySessionLabel(sessionKindOf(contract), b.time)) ?? bars[0])
@@ -1567,8 +1578,10 @@ export function IntradayChart({
         const chg = Number(tick?.price_chg);
         if (tick && Number.isFinite(chg)) {
             setRef(p - chg);
+            if (p > chg) refKnownRef.current = true;
         } else if (index) {
             setRef(Number(index.reference));
+            if (Number(index.reference) > 0) refKnownRef.current = true;
         }
         // 空框架還沒有參考價：第一筆成交先當基準，參考價（快照）到了會換掉
         if (!(refPriceRef.current > 0)) setRef(p);
@@ -1764,6 +1777,21 @@ export function IntradayChart({
         bumpLegendRef.current();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isUs, usSnap]);
+    // 台股快照晚到：同樣補上。合約的漲跌停若是別的時段的，一起拿掉
+    useEffect(() => {
+        const win = sessionRef.current;
+        if (isUs || !win || pastRef.current || loadedKeyRef.current === '') return;
+        const ref = windowSnapshotReference(win, twSnap);
+        if (!ref) return;
+        refKnownRef.current = true;
+        if (!windowValues(contract, win, twSnap).up) {
+            limitsRef.current = null;
+            for (const line of limitLinesRef.current.splice(0)) fillerSeriesRef.current?.removePriceLine(line);
+        }
+        applyRefPrice(ref);
+        bumpLegendRef.current();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isUs, twSnap]);
 
     // ---- legend ----
     // 重載/載入失敗期間沿用上次畫出的時段（同商品、且與目前選的時段
@@ -1785,12 +1813,12 @@ export function IntradayChart({
             : undefined;
     const shownPrice = hover?.price ?? live?.price;
     const dir =
-        shownPrice === undefined || !refPrice || shownPrice === refPrice
+        shownPrice === undefined || !refPrice || !refKnownRef.current || shownPrice === refPrice
             ? 'flat'
             : shownPrice > refPrice
               ? 'up'
               : 'down';
-    const chg = shownPrice !== undefined ? shownPrice - refPrice : undefined;
+    const chg = shownPrice !== undefined && refKnownRef.current ? shownPrice - refPrice : undefined;
     // 美股價格固定位數（1 美元以上 2 位、未滿 4 位），寬度不隨 sub-penny 成交跳動；
     // 台股維持原本的 fmtPrice 預設
     const pxDigits = isUs ? usPriceDecimals(shownPrice ?? refPrice) : undefined;
@@ -1841,7 +1869,7 @@ export function IntradayChart({
             : null;
     // 鎖漲停/跌停 → 現價亮燈（停板色底）
     // 歷史日不亮（合約的漲跌停價是今天的）
-    const locked = pastRef.current
+    const locked = pastRef.current || !limitsRef.current
         ? null
         : limitStateOf(contract, shownPrice);
 
