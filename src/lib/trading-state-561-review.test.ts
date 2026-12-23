@@ -293,6 +293,17 @@ describe('#561 returns and cancellations settle and clear', () => {
         expect(rows()).toEqual(working);
         expect(orders().needsReconcile).toBe(true);
     });
+    it.each(['     ', '00000', ''])('a deal without a book number (%j) alone is left to reconcile, not booked on an order', async ordno => {
+        const shared = { id: '64e88605', seqno: '000000', ordno };
+        mocks.trades.mockResolvedValue([queried(shared), queried({ ...shared, price: 102 })]);
+        await refresh('orders');
+        expect(orders().needsReconcile).toBe(false);
+        await emit(deal('D1', 1, { trade_id: shared.id, seqno: shared.seqno, ordno: ordno && ordno[0]!.repeat(8) }));
+        expect(store.getTradingState().trades.map(t => [t.order.price, t.status.status, t.status.deal_quantity]))
+            .toEqual([[100, 'Submitted', 0], [102, 'Submitted', 0]]);
+        expect(orders().needsReconcile).toBe(true);
+        expect(store.getTradingState().positionIssues).toEqual([expect.objectContaining({ code: 'TXFI6' })]);
+    });
     it('#564 settles an early Cancel when the missing deal arrives', async () => {
         await emit(order('New', { quantity: 20 }), cancelled(8, { quantity: 8 }), deal('m1', 12));
         expect(row().status).toMatchObject({ status: 'Cancelled', deal_quantity: 12, cancel_quantity: 8 });

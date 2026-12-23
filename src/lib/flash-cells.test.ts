@@ -215,5 +215,7 @@ it('an order without a book number yet shows its seqno in the tooltip', () => {
         const rows = [trade('Buy', 100, 1, [], { ordno, seqno: '1030CD' }), trade('Buy', 100, 2)];
         const title = cellTitle('buy', '100.00', cellsOf(rows).get(key(100))!.buy!, '張', false);
         expect(title).toContain('・委託 1030CD：未成交 1');
+        rows[0]!.order.seqno = '000000';
+        expect(cellTitle('buy', '100.00', cellsOf(rows).get(key(100))!.buy!, '張', false)).toContain('・委託：未成交 1');
     }
 });

@@ -26,6 +26,8 @@ export const bookNo = (o: Numbered) => {
     const no = o.ordno?.trim() ?? '';
     return hasBookNo(no) && no !== o.id ? no : '';
 };
+/** 顯示用的編號：書號，還沒有就用序號。全 0 的序號（其他通路）不是編號，回空字串 */
+export const shownOrderNo = (o: Numbered & { seqno?: string }) => bookNo(o) || (hasBookNo(o.seqno) ? o.seqno! : '');
 /** 兩邊都有自己的書號而且不同：不是同一筆委託 */
 export const otherBookNo = (order: Numbered, ordno: string | undefined) => {
     const mine = bookNo(order), other = bookNo({ id: order.id, ordno });
