@@ -1356,7 +1356,7 @@ export function cancelVerifiedOrder(
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
         }, { readTimeoutMs: opts?.readTimeoutMs }).catch(cancelRefused({ ...row, account }, sentAt));
         query.assertCurrent();
-        return markConfirmedCancellation({ ...trade, account });
+        return markConfirmedCancellation({ ...trade, account }, row);
     });
 }
 
@@ -1432,7 +1432,7 @@ function observeCancel(
         // caller named; report it under the caller's id so the App's row and
         // the Agent's order_id match. Status and quantities are the broker's.
         const confirmed = target.tradeId === tradeId ? trade : { ...trade, order: { ...trade.order, id: tradeId } };
-        return markConfirmedCancellation({ ...confirmed, account });
+        return markConfirmedCancellation({ ...confirmed, account }, before);
     }, wait);
 }
 
