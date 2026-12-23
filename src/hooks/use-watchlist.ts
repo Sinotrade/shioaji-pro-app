@@ -32,7 +32,7 @@ import { notify } from '../lib/trade';
 import { emitListRenamed, onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
 import { expiredMembers, failedLookups, isExpiredMember } from '../lib/watchlist-expired';
 import { relocateView } from '../lib/watchlist-prefs';
-import { sameMember, sameMembers, watchlistDoubt, WatchlistWriteError } from '../lib/watchlist-confirm';
+import { sameMember, sameMembers, watchlistDoubt, watchlistErrorNotice, WatchlistWriteError } from '../lib/watchlist-confirm';
 import { isChildWindow } from '../lib/window-role';
 import type { ContractInfo, SecurityType } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
@@ -332,7 +332,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     const flushDeferredReload = useRef<() => void>(() => undefined);
     // A panel save found the server list changed elsewhere: the re-read
     // runs as soon as the queue drains, even while 調整順序 holds re-reads.
-    const conflictReload = useRef(false);
+    // 'told'：已說過排隊中的順序沒有存進去，同一次重新讀取前不重複說
+    const conflictReload = useRef<boolean | 'told'>(false);
     activeIdRef.current = activeListId;
     const retryLoad = useCallback((options?: { auto?: boolean }) => {
         askedRetry.current = !options?.auto;
@@ -595,7 +596,11 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             // desired order when the PUT starts so a preceding add/remove is
             // included even if the user moved another row while it was pending.
             const write = enqueueMutation(id, async () => {
-                if (conflictReload.current) return;
+                if (conflictReload.current) {
+                    if (conflictReload.current !== 'told') notify({ kind: 'info', title: '順序沒有存進去，請再排一次', body: '正在重新讀取伺服器上的最新清單' });
+                    conflictReload.current = 'told';
+                    return;
+                }
                 const contractsToSave = desiredContracts.current.get(id);
                 if (!contractsToSave) {
                     // 沒有本機內容可存：寫入空陣列會清空整份清單，改為重新載入
@@ -637,7 +642,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 await refreshLists().catch(() => undefined);
             });
             void write
-                .catch(() => {
+                .catch((error: unknown) => {
                     // 存檔期間切走再切回也要看得到重試，不比對載入序號
                     if (activeIdRef.current === id) {
                         canReplaceList.current = false;
@@ -678,11 +683,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                             : [...current, list]);
                         failedSaves.current.delete(id);
                     }).catch(() => undefined);
-                    notify({
-                        kind: 'err',
-                        title: '自選清單同步失敗',
-                        body: '與伺服器同步時發生錯誤',
-                    });
+                    notify(watchlistErrorNotice(error, '自選清單同步'));
                 });
         },
         [enqueueMutation, patchLocalContracts, applyLocalLists, reconcileFailedMembership, refreshLists, readForWrite],
@@ -979,8 +980,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
         locks.forEach(lock => removing.current.add(lock));
         try {
             await enqueueMutation(id, () => removeMembers(id, contracts));
-        } catch {
-            notify({ kind: 'err', title: '移除失敗', body: '與伺服器同步時發生錯誤' });
+        } catch (error) {
+            notify(watchlistErrorNotice(error, '移除'));
         } finally {
             locks.forEach(lock => removing.current.delete(lock));
         }
@@ -1052,9 +1053,10 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             else if (move && kept) notify({ kind: 'info', title: `已移動 ${moved.length} 檔，${kept} 檔留在來源清單`,
                 body: `目的清單已有這 ${kept} 檔；不需要的話，請在來源清單移除` });
             else notify({ kind: 'ok', title: move ? '已移到其他清單' : '已加到其他清單', body: `共 ${contracts.length} 檔` });
-        } catch {
-            notify({ kind: 'err', title: copied ? '已加入，來源清單移除失敗' : '無法確認加入，未移除來源商品',
-                body: '請重新讀取並核對兩份清單' });
+        } catch (error) {
+            const body = '請重新讀取並核對兩份清單';
+            notify(copied ? watchlistErrorNotice(error, '已加入，來源清單移除', body)
+                : { kind: 'err', title: '無法確認加入，未移除來源商品', body });
         } finally {
             structureBusyRef.current = false;
             setStructureBusy(false);
@@ -1306,9 +1308,9 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 applyLocalLists(serverListsRef.current.filter((candidate) => candidate.id !== id));
                 lists = await refreshLists().catch(() => serverListsRef.current);
             });
-        } catch {
+        } catch (error) {
             if (activeIdRef.current === id) canReplaceList.current = wasReplaceable;
-            notify({ kind: 'err', title: '刪除清單失敗', body: '與伺服器同步時發生錯誤' });
+            notify(watchlistErrorNotice(error, '刪除清單'));
             return;
         } finally {
             structureBusyRef.current = false;

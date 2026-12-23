@@ -2053,17 +2053,27 @@ export function fetchWatchlists() {
 
 const watchlistPath = (id: string) => `/api/v1/watchlist/${id}`;
 
+/**
+ * 清單寫入沒收到回應（斷線、逾時、5xx）：可能已經寫入，只是不知道結果。
+ * 4xx 與確定沒送出的（送出前擋下、NotConnected）照原樣丟出，那些沒有寫入。
+ */
+function answered<T>(write: Promise<T>): Promise<T> {
+    return write.catch((error: unknown) => {
+        const { status, mutationNotStarted, errorCode } = (error ?? {}) as { status?: unknown; mutationNotStarted?: unknown; errorCode?: unknown };
+        if (mutationNotStarted === true || (typeof status === 'number' && status >= 400 && status < 500) ||
+            errorCode === 'NotConnected' || String((error as Error | null)?.message).includes('NotConnected')) throw error;
+        throw new WatchlistWriteError('unconfirmed', '沒有收到伺服器的結果');
+    });
+}
+
 /** 新清單的 id 由伺服器給：不能是空的，內容要和送出的一樣 */
 async function postWatchlist(name: string, contracts: (ServerWatchlistContract | ReturnType<typeof watchlistContractKey>)[]): Promise<ServerWatchlist> {
-    const created = await apiPost<ServerWatchlist>('/api/v1/watchlist', { name, contracts }).catch((error: unknown) => {
+    const created = await answered(apiPost<ServerWatchlist>('/api/v1/watchlist', { name, contracts })).catch((error: unknown) => {
         // 同名清單已存在：伺服器拒絕，原有的清單沒有變
         if ((error as { status?: unknown } | null)?.status === 400 && String((error as Error).message).includes('名稱已存在')) {
             throw new WatchlistWriteError('duplicate', `已有名為「${name}」的清單`);
         }
-        // 4xx 或根本沒送出：確定沒有建立。其他（斷線、逾時、5xx）可能已經建立，只是沒收到回應
-        const { status, mutationNotStarted } = (error ?? {}) as { status?: unknown; mutationNotStarted?: unknown };
-        if (mutationNotStarted === true || (typeof status === 'number' && status >= 400 && status < 500)) throw error;
-        throw new WatchlistWriteError('unconfirmed', '沒有收到建立清單的結果');
+        throw error;
     });
     return confirmedAnswer(created, created?.id, (saved) => sameStored(saved, contracts));
 }
@@ -2074,29 +2084,27 @@ export async function createWatchlist(name: string, contracts: ContractBase[]) {
 
 export async function syncWatchlist(id: string, contracts: ContractBase[]) {
     const sent = contracts.map(watchlistContractKey);
-    return confirmedAnswer(await apiPut<ServerWatchlist>(watchlistPath(id), { contracts: sent }), id,
+    return confirmedAnswer(await answered(apiPut<ServerWatchlist>(watchlistPath(id), { contracts: sent })), id,
         (saved) => sameMembers(saved, sent));
 }
 
 /** 回應裡可能只有一部分：是否都加入由呼叫端核對 */
 export async function addWatchlistContracts(id: string, contracts: ContractBase[]) {
-    return confirmedAnswer(await apiPost<ServerWatchlist>(`${watchlistPath(id)}/contracts`, {
-        contracts: contracts.map(watchlistContractKey),
-    }), id);
+    const sent = contracts.map(watchlistContractKey);
+    return confirmedAnswer(await answered(apiPost<ServerWatchlist>(`${watchlistPath(id)}/contracts`, { contracts: sent })), id);
 }
 
 /** 對不到的商品伺服器不會報錯，只能從回應的內容看出還在不在 */
 export async function removeWatchlistContracts(id: string, contracts: ContractBase[]) {
-    return confirmedAnswer(await apiDelete<ServerWatchlist>(`${watchlistPath(id)}/contracts`, {
-        contracts: contracts.map(watchlistContractKey),
-    }), id, (left) => !contracts.some((contract) => stillListed(left, contract)));
+    const sent = contracts.map(watchlistContractKey);
+    return confirmedAnswer(await answered(apiDelete<ServerWatchlist>(`${watchlistPath(id)}/contracts`, { contracts: sent })), id, (left) => !contracts.some((contract) => stillListed(left, contract)));
 }
 
 /** 回應的 id 不對（清單不存在或伺服器出錯都是 200、id 空白）就重讀，確定不在了才算刪除 */
 export async function deleteWatchlist(id: string): Promise<void> {
-    const answer = await apiDelete<ServerWatchlist | null>(watchlistPath(id));
+    const answer = await answered(apiDelete<ServerWatchlist | null>(watchlistPath(id)));
     if (answer?.id === id) return;
-    const lists = await fetchWatchlists();
+    const lists = await fetchWatchlists().catch(() => []);
     // 讀到空的可能是伺服器出錯，不能證明已刪除
     if (!lists.length || lists.some((list) => list.id === id)) {
         throw new WatchlistWriteError('unconfirmed', '伺服器沒有確認清單已刪除');
