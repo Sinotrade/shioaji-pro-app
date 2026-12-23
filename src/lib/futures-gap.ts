@@ -93,6 +93,14 @@ export function futuresGap(c: GapContract | null | undefined, now = exchangeNow(
     return hours.night ? `夜盤 ${hhmm(hours.night.accepts)} 起可下單` : '今天已經收盤，這個商品沒有夜盤，請等下一個交易日';
 }
 
+/** `now` 起、`until` 前，這個商品第一次不收單的時間（交易所時間，精確到分）；沒有就是 `until`。
+ * 先算好，畫面在收盤時睡著、醒來已經又收單，也知道中間收過盤。 */
+export function nextFuturesGap(c: GapContract, until: number, now = exchangeNow()): number {
+    if (futuresGap(c, now, 0)) return now;
+    for (let t = (Math.floor(now / 60_000) + 1) * 60_000; t < until; t += 60_000) if (futuresGap(c, t, 0)) return t;
+    return until;
+}
+
 /** 觸價單在收盤到夜盤開盤之間不觸發，也不用掉：開盤後第一筆行情再判斷。
  * 有行情時 `now` 用那筆行情自己的時間、`slackMs` 用 0。 */
 export function triggerHeld(c: GapContract, now = exchangeNow(), slackMs = CLOCK_SLACK_MS): boolean {

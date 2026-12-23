@@ -8,7 +8,8 @@
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../lib/trade-permission';
 import { captureServerMode, knownServerInfo, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
-import { futuresGapProblem } from '../lib/futures-gap';
+import { exchangeNow } from '../lib/exchange-clock';
+import { futuresGapProblem, nextFuturesGap } from '../lib/futures-gap';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode } from '../lib/auto-send-mode';
 import { canTrade } from '../lib/account-tradable';
@@ -117,7 +118,6 @@ export function GridTicket({
     const [follow, setFollow] = useState(false);
     // 跟隨中但伺服器模式未知：暫停，確認後自己繼續
     const [followPaused, setFollowPaused] = useState(false);
-    const [followGap, setFollowGap] = useState(false); // 收盤後不收單的時段
     const [busy, setBusy] = useState(false);
     const unitLabelId = useId();
     // account pinned by the running 動態跟隨 loop (display only)
@@ -480,7 +480,13 @@ export function GridTicket({
         missingSince.current.clear();
         // 換時段就停：新時段的第一筆成交可能離很遠，不自動照它撤補，由使用者重新啟動
         const until = nextSessionChange(followContract.security_type);
+        // 收盤就停，不等到開始收單：那時鋪的檔位是照上一盤最後的價格
+        const closes = nextFuturesGap(followContract, until);
         const sessionOver = () => {
+            if (closes < until && exchangeNow() >= closes) {
+                stop('已收盤，跟隨已停止；要繼續請重新啟動');
+                return true;
+            }
             if (Date.now() < until) return false;
             stop('交易時段已經換了，跟隨不會延續到新的時段；要繼續請重新啟動');
             return true;
@@ -501,10 +507,6 @@ export function GridTicket({
                 stop('有鋪單送出的結果不確定，可能已成立，沒有再補單。請先到委託面板按「更新」核對；確認後可以重新啟動，那一檔不會再送');
                 return;
             }
-            // 收盤後不收單：不撤也不補，開始收單後自己繼續
-            const gap = futuresGapProblem(followContract);
-            setFollowGap(gap !== null);
-            if (gap) { missingSince.current.clear(); return; }
             const base = lastRef.current;
             if (base === null) return;
             // 每個週期固定單位／數量／方向（#204）；進行中若使用者改了單位或
@@ -820,17 +822,12 @@ export function GridTicket({
                 {follow ? (
                     <>
                         <RefreshCw size={10} style={{ verticalAlign: '-1px' }} />{' '}
-                        {followPaused || followGap ? '動態跟隨暫停中' : '動態跟隨中（每 2.5s 校正）'}
+                        {followPaused ? '動態跟隨暫停中' : '動態跟隨中（每 2.5s 校正）'}
                     </>
                 ) : (
                     '動態跟隨現價'
                 )}
             </button>
-            {follow && !followPaused && followGap && (
-                <span className={styles.costRow} role='status'>
-                    已收盤，現在不收單，先不撤也不補；開始收單後會自動繼續
-                </span>
-            )}
             {follow && followPaused && (
                 <span className={styles.costRow} role='status'>
                     <span className={panel.statusText.err}>
