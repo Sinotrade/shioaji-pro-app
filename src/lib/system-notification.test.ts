@@ -52,6 +52,12 @@ describe('price alert system notification', () => {
         expect(m.send).not.toHaveBeenCalled();
     });
 
+    it('a stop whose report leaves it open: the given text, also with the price alert switch off', async () => {
+        m.on = false;
+        expect(await sn.sendUnconfirmedExitSystemNotification({ title: 't', body: 'b' })).toBe(true);
+        expect(m.send).toHaveBeenLastCalledWith('plugin:notification|notify', { title: 't', body: 'b' });
+    });
+
     it('setting off (default) → nothing', async () => {
         m.on = false;
         expect(await sn.sendPriceAlertSystemNotification(notice)).toBe(false);

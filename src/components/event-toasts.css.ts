@@ -97,6 +97,7 @@ export const title = style({
 });
 
 const lineBase = style({
+    whiteSpace: 'pre-line',
     fontFamily: vars.font.mono,
     fontSize: '0.88em',
     fontVariantNumeric: 'tabular-nums',
