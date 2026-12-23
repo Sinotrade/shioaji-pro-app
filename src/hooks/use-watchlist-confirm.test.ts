@@ -741,3 +741,18 @@ it.each([
     await act(async () => { await act1(); });
     expect(titles()).toEqual([`${action}失敗`]);
 });
+
+it('加入沒收到回應時，排在後面的順序不會存：說一次順序沒有存進去', async () => {
+    await mount();
+    let lose!: () => void;
+    api.post.mockImplementationOnce(() => new Promise((_, reject) => { lose = () => reject(new TypeError('Failed to fetch')); }));
+    let added!: Promise<unknown>;
+    await act(async () => { added = state.addSymbol('D').catch((error: unknown) => error); });
+    await act(async () => { state.reorderSymbol('A', 'C'); });
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    await act(async () => { lose(); await added; });
+    expect(await added).toMatchObject({ reason: 'unconfirmed' });
+    expect(api.put).not.toHaveBeenCalled();
+    expect(titles()).toEqual(['順序沒有存進去，請再排一次']);
+    expect(codes()).toBe('ABC');
+});

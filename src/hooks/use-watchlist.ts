@@ -332,7 +332,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     const flushDeferredReload = useRef<() => void>(() => undefined);
     // A panel save found the server list changed elsewhere: the re-read
     // runs as soon as the queue drains, even while 調整順序 holds re-reads.
-    const conflictReload = useRef(false);
+    // 'told'：已說過排隊中的順序沒有存進去，同一次重新讀取前不重複說
+    const conflictReload = useRef<boolean | 'told'>(false);
     activeIdRef.current = activeListId;
     const retryLoad = useCallback((options?: { auto?: boolean }) => {
         askedRetry.current = !options?.auto;
@@ -595,7 +596,11 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             // desired order when the PUT starts so a preceding add/remove is
             // included even if the user moved another row while it was pending.
             const write = enqueueMutation(id, async () => {
-                if (conflictReload.current) return;
+                if (conflictReload.current) {
+                    if (conflictReload.current !== 'told') notify({ kind: 'info', title: '順序沒有存進去，請再排一次', body: '正在重新讀取伺服器上的最新清單' });
+                    conflictReload.current = 'told';
+                    return;
+                }
                 const contractsToSave = desiredContracts.current.get(id);
                 if (!contractsToSave) {
                     // 沒有本機內容可存：寫入空陣列會清空整份清單，改為重新載入
