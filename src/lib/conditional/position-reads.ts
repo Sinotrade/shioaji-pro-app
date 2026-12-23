@@ -25,6 +25,16 @@ export const productOf = (t: Trade) => t.contract.target_code || t.contract.code
 
 /** When each fill was first listed here (performance.now()). */
 const listed = new Map<string, number>();
+const dealKey = (account: AccountKey, t: Trade, seq: string) => `${accountKey(account)}:${t.order.id}:${seq}`;
+
+/** An order list just read: how long ago its fills were counts from here. */
+export function noteListedDeals(account: AccountKey, trades: readonly Trade[]): void {
+    const now = performance.now();
+    for (const t of trades) for (const d of t.status.deals ?? []) {
+        const key = dealKey(account, t, d.seq);
+        if (!listed.has(key)) listed.set(key, now);
+    }
+}
 
 /** Cash shares of a product by the positions read today and the fills listed
  * (`trades`), plus `more` since. A fill counts as old by the exchange's time
@@ -36,7 +46,7 @@ export function heldByFills(account: AccountKey, code: string, trades: readonly 
     for (const t of trades) {
         if (productOf(t) !== code || !cashShares(t, 1)) continue;
         for (const d of t.status.deals ?? []) {
-            const key = `${accountKey(account)}:${t.order.id}:${d.seq}`;
+            const key = dealKey(account, t, d.seq);
             const first = listed.get(key) ?? now;
             listed.set(key, first);
             const ts = d.ts > 0 ? d.ts * 1000 : 0;

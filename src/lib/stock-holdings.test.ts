@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, sharesAsRead, stockDealsMissed } from './stock-holdings';
+import { dealDoneBy, noteExchangeTime, noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, sharesAsRead, stockDealsMissed } from './stock-holdings';
 
 const A = { account_type: 'S', broker_id: 'b', account_id: 'a' };
 const T = Date.parse('2026-12-23T09:30:00+08:00');
@@ -35,6 +35,15 @@ const follow = (s: number, quantity: number, extra: object = {}) => {
     }
     return seen;
 };
+
+it('a time outside the day session never stays as the latest of the exchange', () => {
+    noteExchangeTime(Date.parse('2026-12-23T23:59:00+08:00'));
+    expect(dealDoneBy(T)).toBe(Infinity);
+    noteExchangeTime(T);
+    expect(dealDoneBy(T)).toBe(mono);
+    noteExchangeTime(Date.parse('2026-12-24T05:00:00+08:00'));
+    expect(dealDoneBy(T)).toBe(mono);
+});
 
 describe('stock rows and the deals a position read does not have yet', () => {
     it('a full sell does not come back with a late answer', () => {

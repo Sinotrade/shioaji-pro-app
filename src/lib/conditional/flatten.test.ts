@@ -666,7 +666,7 @@ describe('#653 stock orders that fill while they are cancelled', () => {
     const placed = () => m.place.mock.calls.map(c => [c[1], c[3], c[4].orderLot ?? 'Common']);
     const said = (r: { skipped: string[]; notSent: string[] }) => plainText([...r.skipped, ...r.notSent].join('；'));
     beforeEach(() => {
-        clock = 1_790_000_000_000;
+        clock = 1_789_956_800_000; // 10:13 in Taipei
         vi.spyOn(Date, 'now').mockImplementation(() => clock);
         vi.spyOn(performance, 'now').mockImplementation(() => clock);
         noteExchangeTime(clock); // a tick
@@ -1122,7 +1122,16 @@ describe('再平倉 of a quantity in doubt says what would happen', () => {
         ['Buy', 3000, 3000, '再平倉會送出 3 張；如果還沒更新，可能多買最多 3 張'],
         ['Sell', 5000, 3000, '再平倉會先送確定的 2 張，其餘再確認一次'],
     ] as const)('%s %s, %s in doubt', (action, quantity, over, says) => {
-        expect(plainText(doubtText({ market: 'stock', action, quantity, doubt: { over } }))).toContain(says);
+        expect(plainText(doubtText({ market: 'stock', action, quantity, doubt: { over } }, true))).toContain(says);
+    });
+
+    it.each([
+        ['Sell', 3000, '現在按再平倉不會送出'],
+        ['Sell', 5000, '再平倉只會送確定的 2 張，其餘不會送出'],
+    ] as const)('without the confirmation: %s %s, 3000 in doubt, promises nothing', (action, quantity, says) => {
+        const text = plainText(doubtText({ market: 'stock', action, quantity, doubt: { over: 3000 } }, false));
+        expect(text).toContain(says);
+        expect(text).not.toMatch(/再平倉會|再確認/);
     });
 });
 
@@ -1191,6 +1200,54 @@ describe('a stock order deleted after a partial fill is listed as Filled', () =>
         m.positions.mockRejectedValueOnce(new Error('timeout'));
         expect((await run()).remaining).toMatchObject([{ code: '2330' }]);
         expect(placed()).toEqual([['Sell', 1, 'Common']]);
+    });
+
+    it.each([['after 5 s', 5000], ['never', Infinity]])('the shares held before are not known, a buy fills during the delete, shown %s', async (_name, at) => {
+        setup(3, { dealt: 0, cancelled: 0 }, { dealt: 1, cancelled: 2 });
+        hold(ms => ms >= at ? 1000 : 0);
+        m.positions.mockRejectedValueOnce(new Error('timeout'));
+        const r = await run();
+        expect(placed()).toEqual(at === 5000 ? [['Sell', 1, 'Common']] : []);
+        expect(r.notSent.map(plainText)).toEqual(at === 5000 ? [] : ['2330：可能還有 1000 股還沒出現在持倉，未平倉；請核對持倉']);
+        if (at !== 5000) expect(r.remaining).toMatchObject([{ code: '2330', quantity: 1000, unconfirmed: true }]);
+    });
+
+    it('a resting buy partly filled long ago fills during the delete and is not shown: told', async () => {
+        setup(3, { dealt: 1, cancelled: 0 }, { dealt: 2, cancelled: 1 });
+        hold(() => 0);
+        const r = await run();
+        expect(placed()).toEqual([]);
+        expect(r.remaining).toMatchObject([{ code: '2330', quantity: 1000, unconfirmed: true }]);
+    });
+
+    it('the shares held before are not known and all were sold during the delete: nothing is left to list', async () => {
+        setup(3, { dealt: 0, cancelled: 0 }, { dealt: 3, cancelled: 0 }, { action: 'Sell' });
+        hold(() => 0);
+        m.positions.mockRejectedValueOnce(new Error('timeout'));
+        expect(await run()).toMatchObject({ notSent: [], remaining: [] });
+        expect(placed()).toEqual([]);
+    });
+
+    it('sold elsewhere right before the close goes out: counted again; the whole lots of its own never stop the odd part', async () => {
+        const sold = (seq: string, quantity: number) => {
+            const report = normalizeOrderEvent({ state: 'StockDeal', data: { StockDeal: { broker_id: 'bs', account_id: 's1', trade_id: 'z', exchange_seq: seq,
+                code: '2330', action: 'Sell', quantity, price: 100, order_lot: 'Common', order_cond: 'Cash' } } })!;
+            m.listeners.forEach(f => f(report));
+        };
+        let held = 3500;
+        const sent: number[] = [];
+        const done = row(1, 'Filled', { dealt: 1, cancelled: 0 }, { id: 'z', action: 'Sell' }, -5);
+        hold(() => held);
+        await loadFlattenPreview(scope); // a read from before the sale
+        m.place.mockImplementation(async (_c, _a, _p, q, opts) => {
+            if (held === 3500) { held = 2500; m.trades.mockImplementation(async (a: Account) => a.account_id === 's1' ? [done] : []); sold('1', 1); }
+            try { opts.beforeSend(); } catch (e) { throw Object.assign(e as Error, { mutationNotStarted: true }); }
+            sent.push(q);
+            if (q === 2) sold('own', 2);
+            return {};
+        });
+        await run();
+        expect(sent).toEqual([2, 500]);
     });
 
     it('a buy that ended seconds before is waited for, and told when it is not shown', async () => {

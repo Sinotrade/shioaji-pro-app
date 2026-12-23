@@ -57,9 +57,11 @@ let completeFrom = 0;
 /** The latest time of the exchange heard of (ms), and when (performance.now()). */
 let exchange = { time: 0, got: 0 };
 
-/** A tick or a report states the exchange's time: it is at least that now. */
+/** A tick or a stock deal states the exchange's time: it is at least that now.
+ * Only of the day session: one wrong time ahead would stay the latest. */
 export function noteExchangeTime(time: number): void {
-    const got = performance.now();
+    const got = performance.now(), minute = Math.floor(time / 60_000 + 8 * 60) % 1440;
+    if (!(minute >= 8 * 60 + 45 && minute < 14 * 60 + 30)) return;
     if (!exchange.time ? time > 0 : time > exchange.time + got - exchange.got) exchange = { time, got };
 }
 
