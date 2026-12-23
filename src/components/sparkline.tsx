@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { queueVisibleLoad, useOnScreen } from '../hooks/use-visible-load';
 import { OPEN_GRACE_S, scheduleRetry } from '../lib/history-retry';
-import { CLOSE_GRACE, pickIntradayWindow, sessionKindOf, sessionNow, sessionWindowFor } from '../lib/intraday-session';
+import { CLOSE_GRACE, futuresHoursOf, pickIntradayWindow, sessionKindOf, sessionNow, sessionWindowFor } from '../lib/intraday-session';
 import { checkQuoteQuota, onQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import { fetchKbars } from '../lib/shioaji';
@@ -24,7 +24,7 @@ const MAX_POINTS = 90;
 const CACHE_TTL = 5 * 60_000;
 /** 一般假日查不到時最多往回找幾天（含春節連假） */
 const LOOK_BACK_DAYS = 15;
-/** 期貨日夜盤之間最多休 3 小時 45 分；隔更久的成交就是新的交易日 */
+/** 美股：隔這麼久的成交就是新的交易日 */
 const NEW_SESSION_GAP = 6 * 3600;
 
 /** 美股當天沒有資料（假日、剛開盤）時往回幾天：假日接週末也找得到前一個交易日 */
@@ -50,6 +50,20 @@ const isUs = (contract: ContractBase) => contract.region === 'US';
 /** 商品所在市場現在的牆鐘秒（台股台北、美股紐約），與 K 棒時間同一種編碼 */
 const wallNow = (contract: ContractBase) => sessionNow(sessionKindOf(contract));
 
+/** 台股 time 那個時段的起點，界線取在休市中間。期貨、選擇權的日盤與夜盤各一段，跨午夜的夜盤算前一天 */
+function sessionFrom(contract: ContractBase, time: number): number {
+    const midnight = time - (time % 86400);
+    const hours = futuresHoursOf(sessionKindOf(contract));
+    if (!hours) return midnight;
+    const morning = midnight + 6 * 3600;
+    const evening = midnight + (hours.dayClose + hours.nightOpen) * 30; // 分鐘，取中間
+    return time < morning ? evening - 86400 : time < evening ? morning : evening;
+}
+
+/** 曲線最後一點（end）之後已經換了時段：不接在一起 */
+const newSession = (contract: ContractBase, end: number, now: number) =>
+    end > 0 && (isUs(contract) ? now - end > NEW_SESSION_GAP : sessionFrom(contract, end) !== sessionFrom(contract, now));
+
 /** 美股最近一個已開盤的交易日；只查這一天，一列一次查詢約 390 根 */
 function usSessionDay(): string {
     const { phase, date, lastPost } = usMarketPhase(Date.now());
@@ -71,10 +85,7 @@ async function fetchLatestSession(contract: ContractBase, lookBack: boolean): Pr
     const k = await fetchKbars(contract, dateStrOffset(days), dateStrOffset(-1));
     const last = k.datetime[k.datetime.length - 1] ?? '';
     const end = last ? wallClockToUtc(last) : 0;
-    // keep only the latest session day; 停在午夜後的夜盤從前一天的夜盤開盤算起
-    const midnight = end - (end % 86400);
-    const night = (contract.security_type === 'FUT' || contract.security_type === 'OPT') && end - midnight < 6 * 3600;
-    const start = night ? sessionWindowFor(sessionKindOf(contract), midnight).start : midnight;
+    const start = sessionFrom(contract, end);
     const closes = k.Close.filter((c, i) => c && wallClockToUtc(k.datetime[i]!) > start);
     return { closes, end };
 }
@@ -186,8 +197,8 @@ export function Sparkline({
                 if (now <= win.start || now > win.end + CLOSE_GRACE) return;
                 if (traded) usTradedDay = usSessionDay();
             }
-            // 掛著過了一夜或週末：新的交易日重新畫，不接在上一個交易日後面
-            const gap = end.current > 0 && now - end.current > NEW_SESSION_GAP;
+            // 開著 App 換了時段（過一夜、週末、期貨日夜盤）：重新畫，不接在上一段後面
+            const gap = newSession(contract, end.current, now);
             if (gap && !traded) return;
             if (traded) end.current = now;
             setPts((p) => (gap ? [v] : [...p, v]));
@@ -257,7 +268,7 @@ export function Sparkline({
         if (!cv) return;
         if (last !== held.current) held.current = undefined;
         const raf = requestAnimationFrame(() => {
-            const stale = end.current > 0 && wallNow(contract) - end.current > NEW_SESSION_GAP;
+            const stale = newSession(contract, end.current, wallNow(contract));
             const all =
                 last !== undefined && Number.isFinite(last) && !stale && last !== held.current
                     ? [...pts, last]

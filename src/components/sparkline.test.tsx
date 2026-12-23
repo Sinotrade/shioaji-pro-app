@@ -231,6 +231,45 @@ describe('Sparkline', () => {
         expect(line!.points).toBe(4);
     });
 
+    describe('期貨只畫最近一個時段', () => {
+        const bars = (...rows: [string, number][]) => ({ datetime: rows.map(([at]) => at), Close: rows.map(([, close]) => close) });
+        // 12/03 週四夜盤 → 12/04 週五日盤 → 週五夜盤
+        const night: [string, number][] = [['2026-12-03 23:59:00', 1], ['2026-12-04 00:01:00', 2], ['2026-12-04 05:00:00', 3]];
+        const day: [string, number][] = [['2026-12-04 08:46:00', 4], ['2026-12-04 13:45:00', 5]];
+        const drawn = async (code: string, now: string, rows: [string, number][], extra = {}) => {
+            vi.setSystemTime(new Date(`${now}+08:00`));
+            mocks.kbars.mockResolvedValue(bars(...rows));
+            await mount({ contract: { ...contract(code, 'FUT'), ...extra } });
+            return line?.points;
+        };
+
+        it('日盤不含凌晨的夜盤', async () => {
+            expect(await drawn('TXFDAY', '2026-12-04T13:50:00', [...night, ...day])).toBe(2);
+        });
+        it('晚上只畫今晚的夜盤，不含凌晨與日盤', async () => {
+            const tonight: [string, number][] = [['2026-12-04 15:01:00', 6], ['2026-12-04 15:02:00', 7], ['2026-12-04 15:03:00', 8]];
+            expect(await drawn('TXFNIGHT', '2026-12-04T15:03:30', [...night, ...day, ...tonight])).toBe(3);
+        });
+        it('凌晨的夜盤從前一晚開始', async () => {
+            expect(await drawn('TXFLATE', '2026-12-04T05:00:30', [['2026-12-03 13:45:00', 9], ...night])).toBe(3);
+        });
+        it('日盤到 16:15 的商品，15:00 後仍是同一段', async () => {
+            expect(await drawn('TGFDAY', '2026-12-04T15:30:00', [...night, ...day, ['2026-12-04 15:30:00', 6]], { underlying_kind: 'C' })).toBe(3);
+        });
+        it('開著 App 從夜盤到日盤：日盤第一筆重新畫', async () => {
+            expect(await drawn('TXFOPEN', '2026-12-04T05:00:30', night)).toBe(3);
+            const c = contract('TXFOPEN', 'FUT');
+            act(() => renderer!.update(el({ contract: c, last: 3 })));
+            await dwell();
+            vi.setSystemTime(new Date('2026-12-04T08:45:10+08:00'));
+            act(() => renderer!.update(el({ contract: c, last: 4 })));
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            act(() => renderer!.update(el({ contract: c, last: 5 })));
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(line?.points).toBe(3); // 4、5 與現價，沒有凌晨的三點
+        });
+    });
+
     it('連續月換月後，前一個月份留下的價格不畫在新的走勢上', async () => {
         mocks.kbars.mockResolvedValue(kbars([100, 101, 102]));
         const month = (target_code: string) => ({ code: 'TXFR1', security_type: 'FUT', target_code }) as ContractBase;
