@@ -692,6 +692,33 @@ describe('#653 stock orders that fill while they are cancelled', () => {
         expect(said(r)).toContain('只平倉 2 張');
     });
 
+    it.each([['the cancel', 0, 8], ['a wait for the position', 3, 5]])('2 lots sold on another device during %s, the position stays behind: not sold again', async (_name, own, left) => {
+        const mine = lots(5, { status: 'Cancelled', deal_quantity: own, cancel_quantity: 5 - own });
+        const other = lots(2, { status: 'Filled', deal_quantity: 2 }, { id: 'z', seqno: 'z', ordno: 'z' });
+        let rows = [lots(5)];
+        m.trades.mockImplementation(async () => rows);
+        const sold = () => { rows = [mine, other]; deal('9', 2, { trade_id: 'z' }); };
+        m.cancel.mockImplementation(async () => {
+            rows = [mine];
+            if (!own) sold();
+            return [{ status: 'fulfilled', value: mine }];
+        });
+        sleep.mockImplementation(async ms => { clock += ms; if (own && ms === 1000 && rows.length === 1) sold(); });
+        positions(10_000);
+        const r = await run();
+        expect(placed()).toEqual([['Sell', left, 'Common']]);
+        expect(said(r)).toContain(`只平倉 ${left} 張`);
+    });
+
+    it('slow answers: waits about 10 s in all for the position, not one round after another', async () => {
+        answered(lots(5, { status: 'Cancelled', deal_quantity: 3, cancel_quantity: 2 }));
+        m.positions.mockImplementation(async () => { clock += 4000; return shares(5000); });
+        await run();
+        expect(placed()).toEqual([['Sell', 2, 'Common']]);
+        const sold = m.place.mock.invocationCallOrder[0]!;
+        expect(sleep.mock.calls.filter(([ms], i) => ms === 1000 && sleep.mock.invocationCallOrder[i]! < sold)).toHaveLength(2);
+    });
+
     it('fills known only from reports count too, once each', async () => {
         m.cancel.mockImplementation(async () => {
             deal('1', 2); deal('1', 2); deal('2', 1);
@@ -1261,6 +1288,20 @@ describe('a stock order deleted after a partial fill is listed as Filled', () =>
             expect(placed()).toEqual(shown ? [['Sell', 1, 'Common']] : []);
             expect(r.notSent).toHaveLength(shown ? 0 : 1);
         }
+    });
+
+    it('a buy counted from an earlier read and shown: neither waited for nor told, though the shares before the cancels are not known', async () => {
+        let held = 0;
+        hold(() => held);
+        await loadFlattenPreview(scope); // a read from before the buy
+        held = 1000;
+        m.trades.mockImplementation(async (a: Account) => a.account_id === 's1' ? [row(1, 'Filled', { dealt: 1, cancelled: 0 }, {}, -5)] : []);
+        m.positions.mockRejectedValueOnce(new Error('timeout'));
+        let waited = 0;
+        m.place.mockImplementation(async () => { waited = slept; return {}; });
+        expect((await run()).notSent).toEqual([]);
+        expect(placed()).toEqual([['Sell', 1, 'Common']]);
+        expect(waited).toBe(0);
     });
 
     it('a sale from seconds before that the position may have or not: the sure part, the rest is asked', async () => {
