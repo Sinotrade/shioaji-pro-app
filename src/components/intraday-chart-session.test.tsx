@@ -33,6 +33,10 @@ vi.mock('../lib/chart-history', () => ({
     nextChartHistoryRevision: () => ++historyRevision,
 }));
 
+const snapshots = vi.fn(async (): Promise<unknown[]> => []);
+vi.mock('../lib/shioaji', async (orig) => ({ ...(await orig<object>()), fetchSnapshots: () => snapshots() }));
+
+import { observeMarketSnapshots } from '../lib/market-snapshot-store';
 import { IntradayChart } from './intraday-chart';
 import * as styles from './intraday-chart.css';
 
@@ -117,6 +121,7 @@ beforeEach(() => {
     epoch = 1;
     historyRevision = 0;
     fetchMock.mockReset();
+    snapshots.mockReset().mockResolvedValue([]);
 });
 afterEach(() => {
     for (const m of mounted.splice(0)) act(() => m.unmount());
@@ -369,6 +374,77 @@ describe('IntradayChart session toggle', () => {
         expect(price().options.baseValue?.price).toBe(22500);
         expect(limitLines().length).toBeGreaterThan(0);
         expect(lockedChip(r)).toHaveLength(1); // 22800 ≥ 漲停 22300
+    });
+
+    describe('before the open the contract already carries the values of today (#707)', () => {
+        // 12/22 closed at 2145, -50 from its own reference 2195; the contract now says 2145 (12/23)
+        const DAY = kbars([['2026-12-22T09:00:00', '2026-12-22T13:30:00', () => 2145]]);
+        const snap = (code: string) => ({ code, exchange: 'TSE', datetime: '2026-12-22T14:30:00', close: 2145, change_price: -50, change_rate: -2.28 });
+        let seq = 0;
+        const open = async (props: any = {}) => {
+            setNow('2026-12-23T08:15:00');
+            fetchMock.mockResolvedValue(DAY);
+            const contract = { ...stk, code: `99${++seq}`, target_code: null, reference: 2145, limit_up: 2145, limit_down: 1935, update_date: '2026-12-23', ...props };
+            return { contract, r: null as unknown as ReactTestRenderer };
+        };
+        it.each(['STK', 'IND'])('%s: change comes from the snapshot of the drawn day, no limits of today', async (security_type) => {
+            const { contract } = await open({ security_type });
+            snapshots.mockResolvedValue([snap(contract.code)]);
+            const r = mount({ contract });
+            await flush();
+            await act(async () => { await new Promise((done) => setTimeout(done, 5)); }); // legend 下一個 frame 才更新
+            expect(text(r)).toContain('-50.00');
+            expect(price().options.baseValue?.price).toBe(2195);
+            expect(created.flatMap((c) => c.priceLines).filter((l) => l.price === 1935)).toHaveLength(0);
+            expect(lockedChip(r)).toHaveLength(0);
+        });
+        it('a snapshot that arrives after the chart is drawn is applied', async () => {
+            const { contract } = await open();
+            let answer!: (v: unknown[]) => void;
+            snapshots.mockReturnValue(new Promise((done) => { answer = done; }));
+            const r = mount({ contract });
+            await flush();
+            expect(text(r)).not.toContain('%)');
+            await act(async () => answer([snap(contract.code)]));
+            await flush();
+            await act(async () => { await new Promise((done) => setTimeout(done, 5)); });
+            expect(text(r)).toContain('-50.00');
+        });
+        it('no snapshot: no change instead of 0.00, no reference line and no percent scale', async () => {
+            const { contract } = await open();
+            const r = mount({ contract });
+            await flush();
+            expect(text(r)).toContain('2,145');
+            expect(text(r)).not.toContain('%)');
+            expect(created.flatMap((c) => c.priceLines).filter((l) => l.lineVisible !== false)).toHaveLength(0);
+            const pct = created.filter((c) => c.options.priceScaleId === 'left').at(-1)!;
+            expect(pct.options.priceFormat.formatter(2200)).toBe('');
+        });
+        it('contract without a reference (new listing): the close of the day before is not used', async () => {
+            const { contract } = await open({ reference: 0, limit_up: 0, limit_down: 0 });
+            fetchMock.mockResolvedValue(kbars([['2026-12-21T09:00:00', '2026-12-21T13:30:00', () => 2100], ['2026-12-22T09:00:00', '2026-12-22T13:30:00', () => 2145]]));
+            const r = mount({ contract });
+            await flush();
+            expect(text(r)).toContain('2,145');
+            expect(text(r)).not.toContain('%)');
+        });
+        it('snapshot kept from two days ago: asked again once, then shown', async () => {
+            const { contract } = await open();
+            setNow('2026-12-23T08:15:00');
+            void observeMarketSnapshots([contract], Promise.resolve([{ ...snap(contract.code), datetime: '2026-12-21T14:30:00' }] as any));
+            await flush();
+            snapshots.mockClear();
+            snapshots.mockImplementation(async () => {
+                const row = [snap(contract.code)];
+                void observeMarketSnapshots([contract], Promise.resolve(row as any));
+                return row;
+            });
+            const r = mount({ contract });
+            await flush();
+            await act(async () => { await new Promise((done) => setTimeout(done, 80)); });
+            expect(text(r)).toContain('-50.00');
+            expect(snapshots).toHaveBeenCalledTimes(1);
+        });
     });
 
     it('session chip stays usable while a reload is pending and after a failed load', async () => {

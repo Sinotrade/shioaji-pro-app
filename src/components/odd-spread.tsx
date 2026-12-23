@@ -64,6 +64,7 @@ import { getApiBase } from '../lib/runtime';
 import { captureServerMode, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { getRiskSettings } from '../lib/risk';
+import { shownOrderNo } from '../lib/shared-order';
 import { notify, placeQuickOrder } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
@@ -811,7 +812,7 @@ function ExecStatus({ rec, paused }: { rec: SpreadExecRecord; paused: boolean })
                                 {candidates.map(t => (
                                     <button key={t.order.id} className={styles.smallBtn} title='指定後以此委託追蹤成交'
                                         onClick={() => claimOrder(rec.id, x.key, t.order.id)}>
-                                        是 {t.order.ordno || t.order.seqno || t.order.id}
+                                        是 {shownOrderNo(t.order) || t.order.id}
                                     </button>
                                 ))}
                             </span>

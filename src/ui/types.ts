@@ -286,7 +286,7 @@ export interface HoverPopoverProps {
  * 外觀由元件決定（`ui.css.ts` 的 `editorTab*`）：選中＝面板底色＋主要文字＋下緣 2px 強調色。
  * 和 `Tabs` 一樣，`items` 不含內容，頁面依 `value` 決定 `children` 畫哪一頁；換頁時內容不重新掛上、不播動畫。
  * 方向鍵只移動焦點，按 Enter、空白鍵或點擊才換頁；焦點在分頁上按 Delete 關閉那一頁（`onClose`）。
- * 關閉後由頁面決定換到哪一頁（改 `value`）。關閉前焦點在分頁列裡時：關的是選中的分頁，焦點移到新的選中分頁；
+ * （`closeOnDelete={false}` 可以關掉這個按鍵）。關閉後由頁面決定換到哪一頁（改 `value`）。關閉前焦點在分頁列裡時：關的是選中的分頁，焦點移到新的選中分頁；
  * 關的是別的分頁，焦點移到原位置的分頁（連按 Delete 可以一路關下去）；沒有分頁時移到新增鈕
  * @example
  * ```tsx
@@ -295,6 +295,10 @@ export interface HoverPopoverProps {
  *     value={active}
  *     onChange={setActive}
  *     onClose={closeTab}
+ *     onRename={(id, title) => (title === null ? resetTitle(id) : setTitle(id, title))}
+ *     onTabContextMenu={(id, { rename }) => [{ items: [
+ *         { key: 'rename', label: '改名', icon: <Pencil className={icon.sm} />, onSelect: rename },
+ *     ] }]}
  *     add={{ label: '新對話', onAdd: openNew }}
  *     actions={<Menu label='分頁' triggerLabel='更多' trigger={<Ellipsis className={icon.sm} aria-hidden />}
  *         triggerClassName={iconButton()} groups={[{ items: moreItems }]} />}
@@ -318,6 +322,34 @@ export interface EditorTabsProps<T extends string> {
     label: string;
     /** 給了就每個分頁都有關閉鈕（`closable: false` 的除外），焦點在分頁上時 Delete 也會關閉 */
     onClose?: (value: T) => void;
+    /**
+     * 焦點在分頁上按 Delete（或 Backspace）關閉分頁；預設 true。給 false 時只剩關閉鈕與中鍵，
+     * 選中分頁的關閉鈕改成可以用 Tab 鍵走到（只用鍵盤也關得掉）
+     */
+    closeOnDelete?: boolean;
+    /**
+     * 給了就可以雙擊分頁就地改名：Enter 或失焦送出，Esc 取消。`label` 前後空白已去掉；清空時是 null（由頁面回到自動標題）；
+     * 沒改就不呼叫。長度不限制，要限制由頁面決定
+     */
+    onRename?: (value: T, label: string | null) => void;
+    /**
+     * 給了就有分頁的右鍵選單（焦點在分頁上時也可以按 Shift+F10 或選單鍵；觸控是長按）：回傳那個分頁的項目，寫法同 `Menu` 的 `groups`；回傳空陣列就不開。
+     * 開啟前會先呼叫一次（看是不是空的），選單開著時每次重畫也都會呼叫：只算項目、不要在裡面改狀態。`rename` 開始就地改名（要給 `onRename`），
+     * 選單收起之後才呼叫也可以
+     */
+    onTabContextMenu?: (value: T, actions: { rename: () => void }) => MenuGroup[];
+    /**
+     * 正在就地改名的分頁；給了（含 null）就由頁面控制（例：頁面自己的快捷鍵開始改名），要一起給 `onRename`、`onRenamingChange`。
+     * 不給時由元件自己記。改成別的分頁或 null 時，輸入到一半的標題照失焦送出
+     */
+    renaming?: T | null;
+    /** 開始（雙擊、右鍵選單的 `rename`）與結束（Enter、失焦、Esc、分頁被拿掉、分頁列卸載時是 null，在 `onRename` 之後）時呼叫 */
+    onRenamingChange?: (value: T | null) => void;
+    /**
+     * 按 Enter、Esc 結束改名後焦點去哪裡（例：對話輸入框）；不給或回傳 null 時回到那個分頁。
+     * 失焦結束、或焦點已經被移到別處時不呼叫
+     */
+    renameFinalFocus?: () => HTMLElement | null;
     /** 分頁列最後的「+」鈕；`label` 是它的名稱（例：「新對話」） */
     add?: { label: string; onAdd: () => void };
     /** 分頁列右端的內容（例：「更多」的 `Menu`）；不跟著分頁捲動 */

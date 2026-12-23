@@ -60,6 +60,9 @@ function Probe() {
     return null;
 }
 
+/** 存檔前讀不到清單時會隔 0.5 秒再讀一次 */
+const secondRead = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', new EventTarget());
@@ -85,6 +88,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => { root?.unmount(); });
     root = undefined;
+    vi.useRealTimers();
     vi.unstubAllGlobals();
 });
 
@@ -319,13 +323,14 @@ it('a double click on a row X while the server fails sends one DELETE and one er
 
 it('keeps a renamed list selectable when its old list stays and the next read is stale', async () => {
     await mount();
-    // The old list could not be deleted; the server never shows the new one.
+    // The old list could not be deleted; the read after the rename is stale.
     mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: name, name, oldDeleted: false }));
     await act(async () => { expect(await state.renameCurrentList('新名')).toBe(true); });
     expect(state.activeListId).toBe('新名');
     expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second', '新名']);
+    server = [...server, list('新名', '新名', ['A', 'B', 'C'])];
     await act(async () => { expect(await state.renameCurrentList('再改')).toBe(true); });
-    expect(mocks.rename).toHaveBeenLastCalledWith(expect.objectContaining({ id: '新名' }), '再改');
+    expect(mocks.rename).toHaveBeenLastCalledWith(expect.objectContaining({ id: '新名' }), '再改', expect.anything(), false);
     expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second', '新名', '再改']);
     await act(async () => { await state.deleteCurrentList(); });
     expect(mocks.del).toHaveBeenCalledWith('再改');
@@ -363,6 +368,7 @@ it.each([
     await act(async () => { await state.addSymbol('D'); });
     expect(state.serverLists.map((l) => l.id)).toContain('new');
     expect(state.activeListId).toBe('new');
+    server = [...server, list('new', '新清單', ['D'])];
     // Renaming it away must not bring it back once the server shows the new name.
     mocks.rename.mockImplementation(async (l: Lists[number], name: string) => {
         server = [...server, list('z', name, l.contracts.map((c) => c.code))];
@@ -406,12 +412,14 @@ it('deletes a created list no read has shown once the server says it is already 
 });
 
 it('seeds the default list from the main window only, never from the tray or a popout', async () => {
+    vi.useFakeTimers();
     server = [];
     mocks.create.mockImplementation(async (name: string, contracts: { code: string }[]) => {
         server = [list('seeded', name, contracts.map((c) => c.code))];
     });
     vi.stubGlobal('window', Object.assign(new EventTarget(), { location: { search: '?popout=traypanel' } }));
     await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(mocks.create).not.toHaveBeenCalled();
     expect(state).toMatchObject({ loading: false, loadError: false, activeListId: '' });
     // 主視窗之後才建好清單：托盤顯示時重讀（retryLoad）就拿到
@@ -422,9 +430,11 @@ it('seeds the default list from the main window only, never from the tray or a p
     expect(mocks.create).not.toHaveBeenCalled();
 
     await act(async () => { root?.unmount(); });
+    data.clear();
     server = [];
     vi.stubGlobal('window', new EventTarget());
     await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(mocks.create.mock.calls.map(([name]) => name)).toEqual(['我的自選']);
     expect(state.activeListId).toBe('seeded');
     expect(codes()).toEqual(['2330', '2317', '2454', '2603', '0050', 'TXFR1']);
@@ -633,7 +643,9 @@ it('改名後舊清單刪不掉而保留時，別處加回的商品不會在下�
     await mount();
     await act(async () => { await state.removeSymbol('A'); });
     mocks.rename.mockImplementation(async (l: Lists[number], name: string) => ({ ...l, id: `id-${name}`, name, oldDeleted: false }));
+    server[0] = list('first', '我的自選', ['B', 'C']);
     await act(async () => { await state.renameCurrentList('甲'); });
+    server = [list('first', '我的自選', ['A', 'B', 'C']), list('second', '第二組', ['X']), list('id-甲', '甲', ['B', 'C'])];
     await act(async () => { state.setActiveList('first'); });
     await act(async () => { await state.renameCurrentList('乙'); });
     expect(mocks.rename.mock.calls[1]![0].contracts.map((c: { code: string }) => c.code)).toEqual(['A', 'B', 'C']);
@@ -707,6 +719,7 @@ it('搬移只收到一部分時，目的清單的畫面照回應更新，之後�
     await act(async () => { state.setActiveList('second'); });
     mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
     await act(async () => { state.reorderSymbol('P', 'Q'); });
+    await secondRead();
     expect(serverCodes('second')).toEqual(['Q', 'P', 'X']);
 });
 
@@ -983,7 +996,7 @@ it('同代碼的股票與指數：重新讀取時各自保留原本的快照', a
     expect(state.items.filter((i) => i.contract.code === 'A').map((i) => i.snapshot?.close)).toEqual([9, 5]);
 });
 
-it('新增商品的回應遺失（其實已加入）後，存順序前讀不到伺服器內容：不覆寫，重讀後那檔還在', async () => {
+it('新增商品的回應遺失（其實已加入）後，存順序前第一次讀不到：再讀一次，不覆寫，那檔還在', async () => {
     server = [list('first', '一', ['P', 'Q'])];
     await act(async () => { root = create(createElement(Probe)); });
     // 先前的存檔失敗、之後存成功，再遇到加入的回應遺失
@@ -1001,6 +1014,7 @@ it('新增商品的回應遺失（其實已加入）後，存順序前讀不到�
     const saves = mocks.sync.mock.calls.length;
     mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
     await act(async () => { state.reorderSymbol('P', 'Q'); });
+    await secondRead();
     expect(mocks.sync.mock.calls.length).toBe(saves);
     expect(serverCodes('first')).toContain('X');
     expect(codes()).toEqual(['P', 'Q', 'X']);
@@ -1016,5 +1030,6 @@ it('新增商品再試一次成功後，存順序不再因為先前遺失的回�
     await act(async () => { await state.addSymbol('X'); });
     mocks.fetchLists.mockRejectedValueOnce(new Error('offline'));
     await act(async () => { state.reorderSymbol('P', 'Q'); });
+    await secondRead();
     expect(serverCodes('first')).toEqual(['Q', 'P', 'X']);
 });

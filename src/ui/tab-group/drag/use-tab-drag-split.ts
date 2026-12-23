@@ -412,8 +412,11 @@ export function useTabDragSplit({
         };
     }, [onDragCancel]);
 
+    const cancelTabDrag = useCallback(() => gestures.cancelAll(), [gestures]);
+
     return {
         activeDrag,
+        cancelTabDrag,
         collisionDetection,
         hoveredDropTarget,
         hoveredTabInsertion,

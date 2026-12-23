@@ -12,6 +12,7 @@ import { usSessionViewFor } from '../hooks/use-us-snapshot';
 import type { WatchItem } from '../hooks/use-watchlist';
 import { useWatchlist } from '../hooks/use-watchlist';
 import { failedLookups, isExpiredMember } from '../lib/watchlist-expired';
+import { useWatchPrefs } from '../lib/watchlist-prefs';
 import { contractLinkKey } from '../lib/contract-key';
 import { quoteReference, sessionReference } from '../lib/limit-state';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
@@ -38,6 +39,7 @@ import { AsyncStatus } from './async-status';
 import { useLastingQuery } from '../hooks/use-lasting-query';
 import * as panel from './panel.css';
 import { Sparkline } from './sparkline';
+import { SymbolLogo } from './symbol-logo';
 import * as styles from './tray-panel.css';
 
 type SectionKey = 'positions' | 'watchlist' | 'movers';
@@ -79,7 +81,8 @@ async function pickCode(code: string) {
     }
 }
 
-function WatchMini({ item, spark }: { item: WatchItem; spark: boolean }) {
+function WatchMini({ item, spark, logo }: { item: WatchItem; spark: boolean; logo: boolean }) {
+    const c = item.contract;
     // link key: bare code for TW, `US:CODE` for US (quotes and the main window both use it)
     const linkKey = contractLinkKey(item.contract);
     const us = item.contract.region === 'US';
@@ -110,11 +113,13 @@ function WatchMini({ item, spark }: { item: WatchItem; spark: boolean }) {
     const dir = !pct ? 'flat' : pct > 0 ? 'up' : 'down';
     return (
         <button
-            className={spark ? styles.rowSpark : styles.row}
+            className={logo ? (spark ? styles.rowLogoSpark : styles.rowLogo) : spark ? styles.rowSpark : styles.row}
             // 已到期或下市的替代列不能連動成主視窗的目前商品
             disabled={expired}
             onClick={() => void pickCode(linkKey)}
         >
+            {logo && <SymbolLogo code={c.code} name={expired ? c.code : c.name} region={c.region} exchange={c.exchange}
+                type={c.security_type} root={c.root} size="small" />}
             <span className={styles.code}>{item.contract.code}</span>
             <span className={styles.name}>{item.contract.name}</span>
             {/* no line for an expired row: keep the grid cell so the price stays in its column */}
@@ -146,14 +151,16 @@ export function TrayPanel() {
     );
     const [gearOpen, setGearOpen] = useState(false);
     const privMoney = usePrivacyMoney();
-    const { items, loading: watchlistLoading, loadError: watchlistError, retryLoad } = useWatchlist();
+    const { items, activeListId, loading: watchlistLoading, loadError: watchlistError, retryLoad } = useWatchlist();
+    // same switch as the watchlist panel showing this list
+    const { logo } = useWatchPrefs(activeListId);
     // Only the main window creates the default list, and nothing polls: while
     // the tray has no rows, or rows whose lookup failed, read again each time it is shown.
     const watchlistIdle = !watchlistLoading && (items.length === 0 || items.some((item) => failedLookups.has(item.contract)));
     useEffect(() => {
         if (!watchlistIdle) return;
         const onShow = () => {
-            if (document.visibilityState === 'visible') retryLoad();
+            if (document.visibilityState === 'visible') retryLoad({ auto: true });
         };
         window.addEventListener('focus', onShow);
         document.addEventListener('visibilitychange', onShow);
@@ -333,6 +340,7 @@ export function TrayPanel() {
                                 key={contractLinkKey(item.contract)}
                                 item={item}
                                 spark={spark}
+                                logo={logo}
                             />
                         ))}
                         {items.length === 0 && (

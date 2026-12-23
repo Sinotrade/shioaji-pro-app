@@ -91,8 +91,9 @@ export const HoverPopover =({ label, children }: HoverPopoverProps) => h('span',
 // 替身一律展開，測試看得到裡面的內容
 export const Collapsible = ({ label, children }: CollapsibleProps) => h('div', null, h('button', null, label), children);
 
-// 替身：分頁是 role="tab" 的按鈕，關閉鈕與新增鈕是一般按鈕；內容照樣畫
-export const EditorTabs = <T extends string>({ items, value, onChange, onClose, add, actions, label, children }: EditorTabsProps<T>) =>
+// 替身：分頁是 role="tab" 的按鈕，關閉鈕與新增鈕是一般按鈕；內容照樣畫。改名的輸入框一直在（按 Enter 送出，不分沒改）、
+// 右鍵選單一律展開，所以選單的 rename 不做事
+export const EditorTabs = <T extends string>({ items, value, onChange, onClose, onRename, renaming, onRenamingChange, onTabContextMenu, add, actions, label, children }: EditorTabsProps<T>) =>
     h('div', null,
         h('div', { role: 'tablist', 'aria-label': label },
             items.map((i) => h('span', { key: i.value },
@@ -101,6 +102,17 @@ export const EditorTabs = <T extends string>({ items, value, onChange, onClose, 
                     i.label, i.status ? `（${i.status.label}）` : null),
                 onClose && i.closable !== false
                     ? h('button', { type: 'button', 'aria-label': `關閉「${i.label}」`, onClick: () => onClose(i.value) })
+                    : null,
+                // 頁面控制 renaming 時只有那個分頁有輸入框
+                onRename && (renaming === undefined || renaming === i.value) ? h('input', {
+                    'aria-label': `改名「${i.label}」`, defaultValue: i.label,
+                    onKeyDown: (e: { key: string; currentTarget: { value: string } }) => {
+                        if (e.key === 'Enter') onRename(i.value, e.currentTarget.value.trim() || null);
+                        if (e.key === 'Enter' || e.key === 'Escape') onRenamingChange?.(null);
+                    },
+                }) : null,
+                onTabContextMenu
+                    ? h(Menu, { label: i.label, trigger: i.label, triggerClassName: '', groups: onTabContextMenu(i.value, { rename: () => onRenamingChange?.(i.value) }) })
                     : null))),
         add ? h('button', { type: 'button', 'aria-label': add.label, onClick: add.onAdd }) : null,
         actions,

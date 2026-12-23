@@ -313,7 +313,7 @@ function orderMeta(r: OrderReport): string {
     const spec = r.market === 'us'
         ? ['美股', r.timeInForce, r.priceType && !['LMT', 'MKT'].includes(r.priceType) ? r.priceType : ''].filter(Boolean).join(' ')
         : [r.orderType, cond].filter(Boolean).join(' ');
-    return [spec, r.ordno ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
+    return [spec, hasOrderNo(r.ordno, r.id) ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
         .filter(Boolean)
         .join(' ｜ ');
 }
@@ -330,7 +330,7 @@ export function describeOrderReport(r: OrderEventReport, remaining?: number): Re
         ]
             .filter(Boolean)
             .join(' ');
-        const meta = [r.ordno ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
+        const meta = [hasOrderNo(r.ordno, r.tradeId) ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
             .filter(Boolean)
             .join(' ｜ ');
         return {
