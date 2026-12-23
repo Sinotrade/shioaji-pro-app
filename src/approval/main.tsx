@@ -9,13 +9,14 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useRef, useState, type HTMLAttributes, type Ref } from 'react';
 import { createRoot } from 'react-dom/client';
-import { darkTwClass } from '../theme.css';
+import { darkTwClass, themeClasses } from '../theme.css';
 import { fmtNum, fmtPrice } from '../lib/utils/format';
 import { contractMarket } from '../lib/contract-market';
 import { hasOrderNo } from '../lib/order-status-label';
 import * as styles from './approval.css';
+import { exactPrice, readStationOrder, type StationOrder } from './station-order';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 
 // public/approval-boot-guard.js（approval.html 先載入的一般 script）
@@ -46,6 +47,49 @@ export interface ApprovalRequest {
     environment: string;
     payload: unknown;
     ttlMs: number;
+    // 以下只有 Agent Station 的單才有；舊 AI Agent 面板的請求沒有這些欄位
+    source?: ApprovalSource;
+    stageToken?: string;
+    queuePosition?: number;
+    queueLength?: number;
+}
+
+// 由 Rust 產生（標題與 client 已去除控制字元並限長）
+export interface ApprovalSource {
+    surface: 'agent_station';
+    sessionId: string;
+    sessionTitle: string;
+    provider: string;
+    runtimeId: string;
+    generation: number;
+    role: string;
+    origin: string;
+    transport: string;
+    client: string;
+}
+
+// 換到下一筆後，這段時間內核准鈕不能按（Rust 也會擋），避免連點或按住
+// Enter 核准到還沒看過的單。
+const APPROVE_GUARD_MS = 600;
+// Station 的倒數剩這麼多秒時改用警示色
+const EXPIRING_SECONDS = 5;
+
+const PROVIDER_LABEL: Record<string, string> = {
+    claude: 'Claude',
+    codex: 'Codex',
+    antigravity: 'Antigravity',
+};
+
+function queueText(request: ApprovalRequest): string | null {
+    const position = request.queuePosition ?? 1;
+    const length = request.queueLength ?? 1;
+    if (length > position) return `後面還有 ${length - position} 筆`;
+    return position > 1 ? '最後一筆' : null;
+}
+
+// 標題是別人取的：加引號並把內文的引號換掉，看得出哪裡是標題
+function quoted(title: string): string {
+    return `「${title.replace(/「/g, '『').replace(/」/g, '』')}」`;
 }
 
 type Obj = Record<string, unknown>;
@@ -222,9 +266,9 @@ function qty(value: number | null, unit: string): string {
 }
 
 // 市價只由 price_type 決定；限價卻缺價格時顯示 —，不猜成市價。
-function priceLabel(market: boolean, price: number | null): string {
+function priceLabel(market: boolean, price: number | null, format: (price: number) => string = fmtPrice): string {
     if (market) return '市價';
-    return price === null ? '—' : fmtPrice(price);
+    return price === null ? '—' : format(price);
 }
 
 function sideLabel(action: 'Buy' | 'Sell' | null): string {
@@ -240,12 +284,31 @@ function Row({ label, value }: { label: string; value: string }) {
     );
 }
 
-function ModifyDetails({ summary }: { summary: ModifySummary }) {
+// Station：換筆後焦點移到這裡（不放在核准鈕），螢幕閱讀器會念出新的一筆
+type TitleProps = HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement> };
+
+// Station 的委託條件可能很長（零股、信用、未指定），欄名不斷行、內容靠右換行
+function ConditionsRow({ value }: { value: string }) {
+    return (
+        <div className={styles.row}>
+            <span className={styles.rowLabel}>委託條件／倉別或交易單位</span>
+            <span className={styles.conditions}>{value}</span>
+        </div>
+    );
+}
+
+function ModifyDetails({ summary, station, title }: {
+    summary: ModifySummary;
+    station: StationOrder | null;
+    title: TitleProps;
+}) {
     const { original, unit, remaining } = summary;
-    const originalPrice = priceLabel(original.market, original.price);
+    // Station 的單顯示完整數值；舊面板的寫法不變
+    const format = station ? exactPrice : fmtPrice;
+    const originalPrice = station?.priceText ?? priceLabel(original.market, original.price, format);
     return (
         <>
-            <div className={styles.opLine}>
+            <div className={styles.opLine} {...title}>
                 {OPERATION_LABEL[summary.operation]}
                 {summary.code && <span className={styles.code}> {summary.code}</span>}
             </div>
@@ -261,6 +324,7 @@ function ModifyDetails({ summary }: { summary: ModifySummary }) {
                 label="原委託"
                 value={`${sideLabel(original.action)} ${originalPrice} × ${qty(original.quantity, unit)}`}
             />
+            {station?.conditions && <ConditionsRow value={station.conditions} />}
             {summary.orderNo && <Row label="委託書號" value={summary.orderNo} />}
             {summary.seqno && <Row label="委託序號" value={summary.seqno} />}
             {summary.operation === 'cancel_order' ? (
@@ -271,7 +335,7 @@ function ModifyDetails({ summary }: { summary: ModifySummary }) {
             {summary.operation === 'update_price' && (
                 <Row
                     label="改價"
-                    value={`${originalPrice} → ${summary.newPrice === null ? '—' : fmtPrice(summary.newPrice)}`}
+                    value={`${originalPrice} → ${summary.newPrice === null ? '—' : format(summary.newPrice)}`}
                 />
             )}
             {summary.operation === 'update_qty' && (
@@ -291,23 +355,33 @@ function ModifyDetails({ summary }: { summary: ModifySummary }) {
     );
 }
 
-function NewOrderDetails({ summary }: { summary: NewOrderSummary }) {
+function NewOrderDetails({ summary, station, title }: {
+    summary: NewOrderSummary;
+    station: StationOrder | null;
+    title: TitleProps;
+}) {
     const dir = summary.action === 'Buy' ? ('up' as const) : ('down' as const);
     return (
         <>
-            <div className={styles.actionLine[dir]}>
+            <div className={styles.actionLine[dir]} {...title}>
                 {summary.action === 'Buy' ? '買進' : '賣出'}
-                <span className={styles.code}>{summary.code}</span>
+                <span className={styles.code}>
+                    {station?.target ? `${summary.code} → ${station.target}` : summary.code}
+                </span>
             </div>
             <Row
                 label="價格"
-                value={priceLabel(summary.market, summary.price)}
+                value={station?.priceText ?? priceLabel(summary.market, summary.price, station ? exactPrice : fmtPrice)}
             />
             <Row label="數量" value={qty(summary.quantity, summary.unit)} />
-            <Row
-                label="委託條件／倉別或交易單位"
-                value={`${summary.orderType} · ${summary.effect}`}
-            />
+            {station?.conditions ? (
+                <ConditionsRow value={station.conditions} />
+            ) : (
+                <Row
+                    label="委託條件／倉別或交易單位"
+                    value={`${summary.orderType} · ${summary.effect}`}
+                />
+            )}
         </>
     );
 }
@@ -316,6 +390,8 @@ export interface ApprovalViewProps {
     request: ApprovalRequest;
     remaining: number | null;
     busy: boolean;
+    // Station：這一筆已顯示滿 600 ms，可以核准
+    approveReady?: boolean;
     error: string | null;
     detailOpen: boolean;
     onToggleDetail: () => void;
@@ -326,6 +402,7 @@ export function ApprovalView({
     request,
     remaining,
     busy,
+    approveReady = true,
     error,
     detailOpen,
     onToggleDetail,
@@ -334,6 +411,17 @@ export function ApprovalView({
     const summary = summarizeApproval(request);
     const opLabel = OPERATION_LABEL[request.operation] ?? request.operation;
     const production = request.environment === 'production';
+    const { source } = request;
+    const queue = source ? queueText(request) : null;
+    const station = source ? readStationOrder(request) : null;
+    const titleRef = useRef<HTMLDivElement>(null);
+    const title: TitleProps = source ? { ref: titleRef, tabIndex: -1 } : {};
+    const titledStage = useRef(request.stageToken);
+    useEffect(() => {
+        if (titledStage.current === request.stageToken) return;
+        titledStage.current = request.stageToken;
+        titleRef.current?.focus();
+    }, [request.stageToken]);
 
     return (
         <div className={styles.shell}>
@@ -344,8 +432,9 @@ export function ApprovalView({
             )}
             <div className={styles.header}>
                 Agent 交易核可
+                {source && <span className={styles.queue} aria-live='polite'>{queue}</span>}
                 <span className={styles.envBadge[production ? 'prod' : 'sim']}>
-                    {production ? '正式環境' : request.environment}
+                    {production ? '正式環境' : source && request.environment === 'simulation' ? '模擬環境' : request.environment}
                 </span>
             </div>
             <div className={styles.card}>
@@ -355,22 +444,51 @@ export function ApprovalView({
                     </div>
                 )}
                 {summary?.kind === 'modify' ? (
-                    <ModifyDetails summary={summary} />
+                    <ModifyDetails summary={summary} station={station} title={title} />
                 ) : summary?.kind === 'new' ? (
-                    <NewOrderDetails summary={summary} />
+                    <NewOrderDetails summary={summary} station={station} title={title} />
                 ) : (
-                    <div className={styles.opLine}>{opLabel}</div>
+                    <div className={styles.opLine} {...title}>{opLabel}</div>
                 )}
                 <Row label="操作" value={opLabel} />
                 <Row label="帳戶" value={maskAccount(request.accountId)} />
-                <Row label="發起" value={request.runtimeId} />
-                {production && request.operation === 'place_order' && (
+                {source ? (
+                    <>
+                        <Row
+                            label="發起"
+                            value={`Agent Station · ${PROVIDER_LABEL[source.provider] ?? source.provider}`}
+                        />
+                        <div className={styles.row}>
+                            <span className={styles.rowLabel}>對話</span>
+                            <span className={styles.sessionTitle}>
+                                {source.sessionTitle ? quoted(source.sessionTitle) : '—'}
+                            </span>
+                        </div>
+                    </>
+                ) : (
+                    <Row label="發起" value={request.runtimeId} />
+                )}
+                {station?.problem && (
+                    <div className={styles.blocked} role='alert'>
+                        這筆委託無法完整顯示，不能核准：{station.problem}
+                    </div>
+                )}
+                {source && production && !station?.problem && request.operation === 'place_order' && (
+                    <div className={styles.hint}>
+                        核准時的報價須與顯示時完全相同。報價若已跳動，本筆不會送出，請讓 Agent 依最新報價重新提案。
+                    </div>
+                )}
+                {!source && production && request.operation === 'place_order' && (
                     <div className={styles.hint}>
                         正式環境逐筆確認：核准時的報價須與提案時完全相同，且須在 15 秒內完成。報價若已跳動，本筆會退回並顯示「報價已變動，請重新確認」，請讓 Agent 依最新報價重新提案。
                     </div>
                 )}
                 {remaining !== null && (
-                    <div className={styles.ttl}>
+                    <div
+                        className={
+                            source && remaining <= EXPIRING_SECONDS ? styles.ttlExpiring : styles.ttl
+                        }
+                    >
                         {remaining > 0
                             ? `未回應將於 ${remaining} 秒後自動拒絕`
                             : '已逾時 — 本請求將被拒絕'}
@@ -391,6 +509,7 @@ export function ApprovalView({
                             accountId: request.accountId,
                             environment: request.environment,
                             ttlMs: request.ttlMs,
+                            ...(source && { source }),
                             payload: request.payload,
                         },
                         null,
@@ -398,7 +517,8 @@ export function ApprovalView({
                     )}
                 </pre>
             )}
-            <div className={styles.footer}>
+            {/* 換一筆就換一組按鈕：焦點、按住的鍵、跨筆的 keyup 都不會帶到下一筆 */}
+            <div className={styles.footer} key={request.stageToken}>
                 <button
                     className={styles.denyBtn}
                     disabled={busy}
@@ -408,7 +528,10 @@ export function ApprovalView({
                 </button>
                 <button
                     className={styles.approveBtn}
-                    disabled={busy || remaining === 0}
+                    disabled={busy || remaining === 0 || !approveReady || !!station?.problem}
+                    onKeyDown={
+                        source && ((event) => { if (event.repeat) event.preventDefault(); })
+                    }
                     onClick={() => onRespond(true)}
                 >
                     {request.kind === 'auto_session'
@@ -441,7 +564,19 @@ const FIXTURE_ORDER = {
     price_type: 'LMT',
     order_type: 'ROD',
     order_lot: 'Common',
+    order_cond: 'Cash',
+    account: { account_type: 'S', broker_id: '9A95', account_id: '0021234567' },
 };
+const FIXTURE_FUTURES_ORDER = {
+    action: 'Buy',
+    price: 130.5,
+    quantity: 2,
+    price_type: 'LMT',
+    order_type: 'ROD',
+    octype: 'Auto',
+};
+// Agent Station 的核可會核對單裡的帳戶
+const FIXTURE_ACCOUNT = { account_type: 'F', broker_id: 'F002000', account_id: '0021234567' };
 const FIXTURE_STATUS = {
     id: 'a1b2c3d4',
     status: 'PartFilled',
@@ -475,14 +610,7 @@ const modification = (operation: string, request: Obj) => ({
 export const APPROVAL_FIXTURES: Record<string, ApprovalRequest> = {
     place: fixture('place_order', {
         contract: { code: 'CCFI6', security_type: 'FUT', exchange: 'TAIFEX' },
-        futures_order: {
-            action: 'Buy',
-            price: 130.5,
-            quantity: 2,
-            price_type: 'LMT',
-            order_type: 'ROD',
-            octype: 'Auto',
-        },
+        futures_order: FIXTURE_FUTURES_ORDER,
     }),
     cancel: fixture('cancel_order', modification('cancel_order', {})),
     // 舊版 native payload（無 operation／remaining_quantity）也不得顯示成新單
@@ -495,6 +623,57 @@ export const APPROVAL_FIXTURES: Record<string, ApprovalRequest> = {
     update_price: fixture('update_price', modification('update_price', { price: 995 })),
     update_qty: fixture('update_qty', modification('update_qty', { quantity: 1 })),
 };
+
+const station = (position: number, length: number, over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
+    ...APPROVAL_FIXTURES.place!,
+    id: 'approval-preview-station',
+    runtimeId: 'station-a1b2c3',
+    environment: 'simulation',
+    accountId: 'F:F002000:0021234567',
+    payload: {
+        contract: { code: 'CCFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+        futures_order: { ...FIXTURE_FUTURES_ORDER, account: FIXTURE_ACCOUNT },
+    },
+    source: {
+        surface: 'agent_station',
+        sessionId: 'session-preview',
+        sessionTitle: '台指期盤中觀察',
+        provider: 'claude',
+        runtimeId: 'station-a1b2c3',
+        generation: 1,
+        role: 'main',
+        origin: 'desktop',
+        transport: 'broker_uds',
+        client: 'shioaji-cli',
+    },
+    stageToken: 'preview',
+    queuePosition: position,
+    queueLength: length,
+    ...over,
+});
+APPROVAL_FIXTURES.station = station(1, 1);
+APPROVAL_FIXTURES['station-queue'] = station(2, 5, { ttlMs: 30_000 });
+APPROVAL_FIXTURES['station-expiring'] = station(1, 3, { ttlMs: 5_000 });
+APPROVAL_FIXTURES['station-last'] = station(5, 5, { ttlMs: 30_000 });
+APPROVAL_FIXTURES['station-last'].source!.sessionTitle = '台指期夜盤與美股科技股連動觀察，含每日早上整理的重點與後續追蹤事項';
+APPROVAL_FIXTURES['station-incomplete'] = station(1, 3, { operation: 'place_comboorder', payload: {} });
+// CLI 沒填選項時的股票新單
+APPROVAL_FIXTURES['station-default'] = station(1, 1, {
+    accountId: 'S:9A95:0021234567',
+    payload: {
+        contract: FIXTURE_CONTRACT,
+        stock_order: {
+            action: 'Buy',
+            price: 1000,
+            quantity: 1,
+            price_type: 'LMT',
+            time_in_force: 'ROD',
+            order_type: 'ROD',
+            account: FIXTURE_ORDER.account,
+        },
+    },
+});
+APPROVAL_FIXTURES['station-production'] = station(1, 1, { environment: 'production' });
 
 function previewRequest(): ApprovalRequest | null {
     if ('__TAURI_INTERNALS__' in window) return null;
@@ -511,13 +690,21 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
     const [remaining, setRemaining] = useState<number | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // Station：已回報「畫出來了」、開始倒數的那一筆，與已過防連點時間的那一筆
+    const [shownToken, setShownToken] = useState<string | null>(null);
+    const [readyToken, setReadyToken] = useState<string | null>(null);
+    const currentId = useRef<string | null>(null);
+    const stageToken = request?.stageToken;
+    const counting = remaining !== null && (!stageToken || shownToken === stageToken);
 
     const refresh = (retries = PENDING_RETRIES): Promise<void> =>
         invoke<ApprovalRequest | null>('agent_approval_pending')
             .then((next) => {
                 setError(null);
                 setRequest(next);
-                setDetailOpen(false);
+                // Station 排隊數變動時會重查同一筆：展開的細節不要被收起
+                if (!next?.stageToken || next.id !== currentId.current) setDetailOpen(false);
+                currentId.current = next?.id ?? null;
                 setRemaining(
                     next
                         ? Math.ceil(Math.min(300_000, Math.max(0, next.ttlMs)) / 1000)
@@ -551,20 +738,49 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
         };
     }, []);
 
+    // Station：這一筆畫出來後才回報，Rust 收到才起算核可秒數。沒回報成功
+    // 就不開放核准，8 秒後由 Rust 自動拒絕。
+    useEffect(() => {
+        if (!stageToken) return;
+        let current = true;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const report = preview
+            ? Promise.resolve()
+            : invoke('agent_approval_shown', { stageToken });
+        report
+            .then(() => {
+                if (!current) return;
+                setShownToken(stageToken);
+                timer = setTimeout(() => setReadyToken(stageToken), APPROVE_GUARD_MS);
+            })
+            .catch(() => {
+                if (current) void refresh(0);
+            });
+        return () => {
+            current = false;
+            clearTimeout(timer);
+        };
+    }, [stageToken]);
+
     // TTL 倒數（顯示用 — 逾時由 Rust 端強制拒絕）
     useEffect(() => {
-        if (remaining === null) return;
+        if (!counting) return;
         const timer = setInterval(() => {
             setRemaining((r) => (r === null || r <= 0 ? r : r - 1));
         }, 1000);
         return () => clearInterval(timer);
-    }, [remaining !== null]);
+    }, [counting, stageToken]);
 
     const respond = (approved: boolean) => {
         if (!request || busy) return;
         setBusy(true);
         setError(null);
-        invoke('agent_approval_respond', { id: request.id, approved })
+        invoke(
+            'agent_approval_respond',
+            stageToken
+                ? { stageToken, decision: approved ? 'approved' : 'denied' }
+                : { id: request.id, approved },
+        )
             .catch((cause) => {
                 setError(cause instanceof Error ? cause.message : String(cause));
             })
@@ -587,6 +803,7 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
             request={request}
             remaining={remaining}
             busy={busy}
+            approveReady={!stageToken || readyToken === stageToken}
             error={error}
             detailOpen={detailOpen}
             onToggleDetail={() => setDetailOpen((open) => !open)}
@@ -600,7 +817,10 @@ const rootElement =
     typeof document === 'undefined' ? null : document.getElementById('root');
 // 開機守門已判定失敗（例如逾時）就不再渲染，保留它顯示的原因
 if (rootElement && !bootGuard()?.isFailed()) {
-    document.documentElement.classList.add(darkTwClass);
+    // 核可頁固定深色；?preview&theme=light 只供瀏覽器檢視
+    const preview = previewRequest();
+    const light = preview && new URLSearchParams(window.location.search).get('theme') === 'light';
+    document.documentElement.classList.add(light ? themeClasses['light-tw']! : darkTwClass);
     const root = createRoot(rootElement, {
         // 渲染崩潰會卸載整棵樹、留下白畫面：交給開機守門顯示並拒絕
         onUncaughtError: (error) => {
@@ -613,7 +833,7 @@ if (rootElement && !bootGuard()?.isFailed()) {
     bootGuard()?.onFail(() => queueMicrotask(() => root.unmount()));
     root.render(
         <StrictMode>
-            <ApprovalApp preview={previewRequest()} />
+            <ApprovalApp preview={preview} />
         </StrictMode>,
     );
 }
