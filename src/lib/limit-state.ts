@@ -9,6 +9,8 @@
 //   把停板前一檔誤判成停板
 
 import { taipeiInstant, taipeiParts } from './conditional/session';
+import { isStockFuture } from './flash-link';
+import { supportsSessionSplit } from './intraday-session';
 import type { ContractInfo } from './types/contract';
 import { marketTime } from './display-book';
 import type { Snapshot, SseBidAsk, SseTick } from './types/market';
@@ -94,6 +96,30 @@ export function sessionStart(now = Date.now()): number {
         : minute >= DAY_OPEN ? taipeiInstant(p.y, p.mo, p.d, 8, 45)
         : taipeiInstant(p.y, p.mo, p.d - 1, 15, 0);
 }
+
+type OpenContract = Pick<ContractInfo, 'security_type'> & Partial<Pick<ContractInfo, 'underlying_kind' | 'underlying_code' | 'spec_kind' | 'root' | 'category'>>;
+
+/** 一天裡的開盤時刻（台北，分鐘）。日盤到 16:15 的商品（匯率、黃金等）夜盤 17:25 才開，東證期貨日盤 08:00 開。
+ * 個股期多半沒有夜盤，只算日盤 */
+function openMinutes(c: OpenContract): number[] {
+    if (c.security_type !== 'FUT' && c.security_type !== 'OPT') return [9 * 60];
+    if (isStockFuture(c)) return [DAY_OPEN];
+    if (supportsSessionSplit(c)) return [DAY_OPEN, OPTION_VALUES_TO];
+    return [(c.root || c.category || '').toUpperCase() === 'TJF' ? 8 * 60 : DAY_OPEN, 17 * 60 + 25];
+}
+
+/** 這個商品前後幾天的開盤時刻（週末不算；國定假日不知道，照平日算） */
+function opens(c: OpenContract, now: number): number[] {
+    const p = taipeiParts(now);
+    const minutes = openMinutes(c);
+    return [-3, -2, -1, 0, 1, 2, 3].flatMap(d => minutes.map(m => taipeiInstant(p.y, p.mo, p.d + d, 0, m)))
+        .filter(t => taipeiParts(t).dow % 6 !== 0);
+}
+
+/** 最近一次開盤：在這之前的成交價不是這個時段的。收盤後、週末仍是上一個時段（那時的價還能用） */
+export const lastOpen = (c: OpenContract, now = Date.now()): number => opens(c, now).filter(t => t <= now).at(-1)!;
+
+export const nextOpen = (c: OpenContract, now = Date.now()): number => opens(c, now).find(t => t > now)!;
 
 /** 自動送單跨時段要停的下一個時刻：08:45，以及 15:00（期貨選擇權）或 13:45（沒有夜盤的商品） */
 export function nextSessionChange(type: ContractInfo['security_type'] | undefined, now = Date.now()): number {

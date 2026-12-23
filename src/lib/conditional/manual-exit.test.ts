@@ -1,7 +1,7 @@
 // src/lib/conditional/manual-exit.test.ts — #478 a manual order that only
 // closes what is held passes the daily-loss limit; everything else (and
 // anything unknown) is an entry, with a reason the block message explains.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.stubGlobal('window', new EventTarget());
 const store = new Map<string, string>();
@@ -9,6 +9,12 @@ vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, se
 const { manualExitCheck } = await import('./exit-intent');
 const { checkOrderAllowed, reportDailyPnl, setRiskSettings } = await import('../risk');
 const { plainText } = await import('../privacy');
+
+// "Today" is the Taipei day: noon, so that no run crosses midnight.
+const atNoon = () => vi.setSystemTime(new Date('2026-12-22T04:00:00Z'));
+atNoon();
+beforeEach(atNoon);
+afterAll(() => { vi.useRealTimers(); });
 type State = Parameters<typeof manualExitCheck>[1];
 
 const F = { account_type: 'F', broker_id: 'b', account_id: '9804567' };

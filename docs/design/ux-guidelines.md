@@ -56,11 +56,13 @@
 - 結果不明（UX-TRADE-8）：手動單由 `src/lib/order-outcome.ts` 的 `reportOrderError` 跳錯誤通知，內容是 `OUTCOME_UNKNOWN_GUIDANCE`
   （請到「委託」分頁確認，確認前請勿重新下單），並自動更新委託一次；本視窗的觸價單改成結果未知狀態並跳通知
   （`src/lib/trigger-engine.ts` 的 `exitUnknown`，通知寫「系統不會自動重送」）；「委託待確認」（`src/lib/execution/pending-confirm.ts`）只接背景執行的單。
+- 證券下單回應 `PendingSubmit`／`"0"`／書號 `00000`：預約單與被風控擋下的單欄位相同，只看 `msg`。`src/lib/order-status-label.ts` 的 `unbookedKind` 只認得預約單的固定文字；其他文字一律當結果不明，顯示原文，由回報或更新委託決定；在那之前委託可能還在，照樣計入未成交、佔可賣數量、可以刪單。更新完仍沒有結果時，由使用者按「我已核對，釋放股數」（`trading-state.ts` 的 `releaseUnconfirmedOrder`）放開，不會自動賣出；委託的交易日結束後也不再計入。
 - 手動下單確認：[`requestOrderConfirm`](../../src/lib/order-confirm.ts)，一次只處理一筆。上面用 `source: 'auto'` 的單、背景執行送出的單、
   Agent 下單（[order-confirm-split.md](order-confirm-split.md)）不經過它：Agent 的下單、刪單、改單在獨立的核可視窗（`src/approval/main.tsx`）同意或拒絕，按鈕呼叫 Tauri 命令 `agent_approval_respond`。另外：
   - 組合單（`src/components/combo-ticket.tsx`）手動送出用自己的兩段式按鈕，到價監控自動送出，都不經過它。
   - 網格（`grid-ticket.tsx`）、整零價差（`odd-spread.tsx`）、股票股數平倉（`placeStockExitByShares`）在送出前整批確認一次，之後各筆不再確認。
   - 「全平並取消」在條件單面板按下時有自己的兩段式確認；「收盤前平倉」到時間直接執行，另一個平倉還在執行就排隊，等到收盤仍沒輪到就不送出並警告；「再平倉剩餘部位」按一次就送出。
+- 改量（減量）結果不明後，同一筆委託先不能再改量（`src/lib/qty-change-guard.ts`，台股與美股共用、每個視窗都有效），到收到這筆的減量或刪單回報，或更新委託有結果為止（看到已取消量改變，或查詢在結果不明 5 秒後才開始）；刪單隨時可以。送出的是「要減掉多少」，用舊的剩餘量再算一次會減兩次。
 - 美股（複委託）：送單、刪單、改量在 `src/lib/us/us-api.ts`（`placeUsOrder`、`cancelUsOrder`、`reduceUsOrderQty`），不經過 `placeQuickOrder`；送出前的風控只檢查風控鎖（`src/lib/risk.ts` 的 `checkUsOrderAllowed`）。三個入口：
   - 下單面板（`src/components/us-ticket-body.tsx`）：按鈕要按兩下，第一下變成確認狀態，第二下才送出；「手動下單確認」開啟時，第二下之後再呼叫 `requestOrderConfirm`。
   - 閃電下單（`src/components/flash-order-us.tsx`）：點價送單要先啟用閃電；「手動下單確認」開啟時也呼叫 `requestOrderConfirm`。送出前一刻再檢查商品、帳戶、連動、環境與風控鎖有沒有變。點委託量會刪除這個價位、這一邊的委託，不必先啟用閃電，按一下就執行，沒有確認。

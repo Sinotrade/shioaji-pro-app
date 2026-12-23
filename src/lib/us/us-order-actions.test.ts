@@ -20,6 +20,7 @@ vi.mock('./us-trading-state', async () => {
 });
 
 import { cancelUsTrade, mergeMonotonic, placeReplacement, priceChangeProblem, reduceUsTrade, replacementOrder, UsCancelTooEarlyError, usReductionConfirmed } from './us-order-actions';
+import { settleQtyChange } from '../qty-change-guard';
 import type { AccountedUsTrade } from '../types/us';
 import type { ServerModeGuard } from '../server-info-store';
 
@@ -175,6 +176,21 @@ describe('reduceUsTrade', () => {
     it('maps the HTTP 400 -2054 rejection to the retry-later message', async () => {
         m.reduce.mockRejectedValue(Object.assign(new Error('400 此委託不存在 (-2054)'), { status: 400 }));
         await expect(reduceUsTrade(row(), 1)).rejects.toBeInstanceOf(UsCancelTooEarlyError);
+    });
+
+    it('an unknown result stays unknown for the caller and the account is read again', async () => {
+        m.reduce.mockRejectedValue(Object.assign(new Error('逾時'), { mutationOutcomeUnknown: true }));
+        await expect(reduceUsTrade(row(), 4)).rejects.toMatchObject({ mutationOutcomeUnknown: true });
+        expect(m.refresh).toHaveBeenCalledWith(H);
+        // the row is still the old one: a second press must not reduce twice
+        await expect(reduceUsTrade(row(), 4)).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(m.reduce).toHaveBeenCalledTimes(1);
+        settleQtyChange({ kind: 'order', id: 't1', opType: 'UpdateQty' });
+    });
+
+    it('a change that was not sent stays "not sent"', async () => {
+        m.reduce.mockRejectedValue(Object.assign(new Error('上一次改量的結果還沒確認'), { mutationNotStarted: true }));
+        await expect(reduceUsTrade(row(), 4)).rejects.toMatchObject({ mutationNotStarted: true });
     });
 
     it('refuses to reduce an order with nothing left', async () => {

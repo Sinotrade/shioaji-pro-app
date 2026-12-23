@@ -43,7 +43,7 @@ vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContrac
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: [],
     queries: { positions: { updatedAt: null, needsReconcile: false, error: null } } }) }));
-vi.mock('./shioaji', () => ({ fetchTrades: async () => (m as unknown as { trades?: unknown[] }).trades ?? [] }));
+vi.mock('./shioaji', () => ({ fetchTrades: vi.fn(async () => (m as unknown as { trades?: unknown[] }).trades ?? []) }));
 vi.mock('./protection-env', () => {
     const envBase = (env: string) => env.slice(0, env.lastIndexOf('|'));
     return {
@@ -446,6 +446,18 @@ describe('二擇一 (#226)', () => {
         expect(only().ocoLock).toBeUndefined();
     });
 
+    it('an exit filled in part and then ended does not read 全部成交, though it is listed as Filled', async () => {
+        await boot();
+        await pair('fill', 2);
+        await tick(48200);
+        await tick(48400);
+        const rec = engine.getExits()[0]!;
+        engine.applyExitTrade({ order: { id: rec.orderId, account: null, quantity: 2 }, status: { status: 'Filled', deal_quantity: 1, cancel_quantity: 1,
+            deals: [{ seq: 's1', quantity: 1, price: 48400, ts: 1 }] } } as never);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'incomplete', filled: 1 });
+        expect(engine.getExits()[0]!.detail).toContain('出場委託成交 1／2，其餘已取消，剩餘 1 待確認');
+    });
+
     it('成交後刪對應口數: fully filled removes the other side', async () => {
         await boot();
         await pair('fill', 2);
@@ -523,6 +535,18 @@ describe('the server gave no answer in time: the order may stand', () => {
         expect(engine.getExits()[0]!.status).toBe('filled');
         expect(engine.getTriggers()).toHaveLength(0);
         expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('the list is read once at each look, never right after the send', async () => {
+        const reads = vi.mocked((await import('./shioaji')).fetchTrades);
+        await pairWithoutId();
+        const before = reads.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[0]! - 10);
+        expect(reads.mock.calls.length).toBe(before);
+        list(late('new-id'));
+        await vi.advanceTimersByTimeAsync(20);
+        expect(reads.mock.calls.length).toBe(before + 1);
+        expect(engine.getExits()[0]).toMatchObject({ orderId: 'new-id', status: 'filled' });
     });
 
     it('no id in the answer: the one listed order with the same content settles it', async () => {

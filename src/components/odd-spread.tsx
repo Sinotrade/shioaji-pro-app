@@ -64,6 +64,7 @@ import { getApiBase } from '../lib/runtime';
 import { captureServerMode, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { getRiskSettings } from '../lib/risk';
+import { shownOrderNo } from '../lib/shared-order';
 import { notify, placeQuickOrder } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
@@ -390,7 +391,7 @@ export function OddSpreadView({
             const text = `${contract.code} ${side} @ ${fmtPrice(price)}：${sent.length > 0 ? `已送出 ${sent.join('、')}；` : ''}${failedPart}${notStarted ? '未送出' : '結果未確認（可能已送出）'}${rest}`;
             if (lockId) updateClickLock(lockId, text);
             else addClickLock(contract.code, captured, text);
-            if (!notStarted) reconcileAfterUnknownOutcome();
+            if (!notStarted) reconcileAfterUnknownOutcome(captured);
             notify({
                 kind: 'err',
                 title: sent.length > 0 ? '零股拆單只送出部分' : '點價委託結果未確認',
@@ -811,7 +812,7 @@ function ExecStatus({ rec, paused }: { rec: SpreadExecRecord; paused: boolean })
                                 {candidates.map(t => (
                                     <button key={t.order.id} className={styles.smallBtn} title='指定後以此委託追蹤成交'
                                         onClick={() => claimOrder(rec.id, x.key, t.order.id)}>
-                                        是 {t.order.ordno || t.order.seqno || t.order.id}
+                                        是 {shownOrderNo(t.order) || t.order.id}
                                     </button>
                                 ))}
                             </span>

@@ -42,7 +42,8 @@ import {
     US_ORDER_NOTICE,
     usPriceTypeBlockReason,
 } from '../lib/us/us-order-rules';
-import { observeUsTrade, refreshUsAccount } from '../lib/us/us-trading-state';
+import { observeUsTrade } from '../lib/us/us-trading-state';
+import { lookUpUsSend } from '../lib/us/us-unknown-send';
 import * as panel from './panel.css';
 import * as ticket from './order-ticket.css';
 import * as styles from './us-ticket.css';
@@ -173,11 +174,11 @@ export function UsTicketBody({
             onPlaced?.();
         } catch (e) {
             if (classifyOrderError(e) === 'unknown') {
-                // 委託可能已成立：不說失敗，更新委託一次
+                // 委託可能已成立：不說失敗，只更新委託
                 const notice = orderErrorNotice(`美股委託 ${code} `, e);
                 setFeedback({ kind: 'err', text: notice.body ?? notice.title });
                 notify(notice);
-                void refreshUsAccount(orderAccount).catch(() => undefined);
+                void lookUpUsSend(e, orderAccount);
                 return;
             }
             const text = usErrorText(e);

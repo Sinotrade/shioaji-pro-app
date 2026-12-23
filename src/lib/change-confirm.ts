@@ -36,7 +36,10 @@ export async function changeResult(before: Trade, change: MutationIntent, since:
         return false;
     };
     if (await watch()) return 'confirmed';
-    if (refusedChange(before, change, since)) return 'refused';
+    if (refusedChange(before, change, since)) {
+        void reconcileOrdersOnce().catch(() => undefined); // 清掉「改單結果待確認」
+        return 'refused';
+    }
     await reconcileOrdersOnce().catch(() => undefined);
     // 彈出視窗的更新由主視窗做，結果晚一點才到
     return await watch() ? 'confirmed' : refusedChange(before, change, since) ? 'refused' : 'unconfirmed';

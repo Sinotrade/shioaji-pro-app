@@ -10,7 +10,7 @@ import time
 import winreg
 from pathlib import Path
 
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 
 u, k, a = C.WinDLL("user32", use_last_error=True), C.WinDLL("kernel32", use_last_error=True), C.WinDLL("advapi32", use_last_error=True)
 os.environ.pop("PSModulePath", None)  # that of PowerShell 7 breaks Windows PowerShell
@@ -104,10 +104,12 @@ class User:
 class Me:
     """The runner's own account: always a full administrator."""
     name = "runner"
+    kept: list[subprocess.Popen] = []  # Popen closes the handle when it goes away
 
     def start(self, command):
         p = subprocess.Popen(command, cwd=T)
-        return Proc(W.HANDLE(int(p._handle)), p.pid) if not setattr(self, "_keep", p) else None
+        Me.kept.append(p)
+        return Proc(W.HANDLE(int(p._handle)), p.pid)
 
     def ps(self, script, name=""):
         return ps(script)
@@ -240,6 +242,14 @@ class Window:
     def button(self, id_):
         return u.GetDlgItem(self.h, id_)
 
+    def focus(self):
+        """Text (or class) of the control that has the keyboard focus."""
+        class Info(C.Structure):
+            _fields_ = [("size", W.DWORD), ("flags", W.DWORD), ("active", W.HWND), ("focus", W.HWND), ("rest", W.HWND * 4), ("caret", W.RECT)]
+        i = Info(size=C.sizeof(Info))
+        u.GetGUIThreadInfo(u.GetWindowThreadProcessId(self.h, None), C.byref(i))
+        return "folder" if cls(i.focus) == "Edit" else text(i.focus)
+
     def press_button(self, h):
         """A real mouse click: also proves that nothing covers the control."""
         self.front()
@@ -340,6 +350,17 @@ def set_resolution(width, height):
     d.size, d.fields, d.width, d.height = C.sizeof(DEVMODE), 0x180000, width, height
     say(f"resolution {width}x{height}: {u.ChangeDisplaySettingsW(C.byref(d), 0)}")
     time.sleep(3)
+
+
+def screen_for_200():
+    """Smallest offered screen on which Windows can offer 200% (at least 600 lines are left), or None."""
+    modes, d, i = set(), DEVMODE(), 0
+    d.size = C.sizeof(DEVMODE)
+    while u.EnumDisplaySettingsW(None, i, C.byref(d)):
+        modes.add((d.width, d.height))
+        i += 1
+    say(f"screens offered: {sorted(modes)}")
+    return min((m for m in modes if m[0] >= 1600 and m[1] >= 1200), default=None)
 
 
 def set_scale(percent):

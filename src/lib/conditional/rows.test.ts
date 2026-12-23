@@ -115,6 +115,7 @@ describe('projectRows', () => {
         expect(p.rows.every(r => r.attention)).toBe(true);
         expect(p.rows.find(r => r.id === 'confirm:c1')!.actions.confirm).toBe(true);
         expect(p.rows.find(r => r.id === 'exit:ex-1')!.actions.acknowledge).toBe(true);
+        for (const r of p.rows) expect(r.status.text).toContain('部位可能沒有保護');
         // acknowledged: gone
         expect(projectRows(sources({ exits: [{ ...exit, acknowledged: true }] })).rows).toHaveLength(0);
     });

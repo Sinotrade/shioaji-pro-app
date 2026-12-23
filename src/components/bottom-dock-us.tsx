@@ -132,7 +132,12 @@ export function UsOrderActions({ t }: { t: AccountedUsTrade }) {
             void usReductionConfirmed(t, n).then(ok => setMsg(now => now !== sent ? now
                 : ok ? { kind: 'ok', text: `已減量 ${n} 股` } : { kind: 'err', text: `未確認減量 ${n} 股，請看委託列` }));
         } catch (e) {
-            setMsg({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
+            const text = e instanceof Error ? e.message : String(e);
+            if (classifyOrderError(e) === 'unknown') {
+                setReducing(false);
+                setReduceQty('');
+                setMsg({ kind: 'err', text: `減量結果不確定，可能已減少 ${n} 股；請先更新委託再決定是否重送（${text}）` });
+            } else setMsg({ kind: 'err', text });
         } finally { setBusy(false); }
     };
 

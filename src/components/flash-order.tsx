@@ -49,10 +49,11 @@ import {
 } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { displayBook } from '../lib/display-book';
+import { beforeOpen, sessionPrices } from '../lib/session-price';
 import { flashOrderSummary, loadFlashOrderDefault, normalizeChartOrder, saveFlashOrderDefault } from '../lib/chart-order-settings';
 import { OrderSettingsButton } from './chart-order-popover';
 import { useBookLock } from '../hooks/use-book-lock';
-import { useSessionValues } from '../hooks/use-session-values';
+import { useLastOpen, useSessionValues } from '../hooks/use-session-values';
 import { sessionLimits, sessionReference } from '../lib/limit-state';
 import { useFlashFocusLock, type FlashFocus } from '../lib/flash-focus';
 import { useDisplayBook } from '../hooks/use-display-book';
@@ -531,7 +532,9 @@ function FlashOrderTw({
     /** 對應商品查詢中：面板保留（數量等狀態不重設），但不顯示舊合約、不能啟用或送出 */
     paused?: string;
 }) {
-    const { quote, snapshot: initialSnapshot, book: lotDisplay } = useDisplayBook(contract.code, snapshot, contract);
+    // 上一個時段的快照與成交不用：觸價方向、停損停利會照舊價算
+    const opened = useLastOpen(contract);
+    const { quote, snapshot: initialSnapshot, latest: latestSnapshot, book: lotDisplay } = useDisplayBook(contract.code, snapshot, contract, opened);
     // 真實月份個股期沒有最後交易日：無法判斷到期，跟查詢中一樣暫停（照選取、彈出視窗也一樣）
     const paused = pausedProp ?? (isStockFuture(contract) && !contract.target_code && expiryTime(contract) === null ? '個股期到期日無法確認，暫停送單' : undefined);
     const live = useTradingLive();
@@ -813,15 +816,13 @@ function FlashOrderTw({
     const [, force] = useReducer((c: number) => c + 1, 0);
 
     // 整股成交價：持倉損益估值與零股尚無成交前的梯形置中都用它
-    const lotLast = quote?.tick
-        ? Number(quote.tick.close)
-        : initialSnapshot?.close || contract.reference || null;
-    const last = odd
-        ? (oddTrade ? Number(oddTrade.close) : null)
-        : lotLast;
+    // initialSnapshot 只有這個時段的；還沒開盤（例如國定假日）時用手上最近的
+    const lotPrices = sessionPrices(quote, initialSnapshot ?? latestSnapshot, opened);
+    const lotLast = lotPrices.last ?? (contract.reference || null);
+    const priced = lotPrices.last !== null; // 不是參考價
+    const last = odd ? sessionPrices(oddQuote, undefined, opened).traded : lotLast;
     // 價差對照與觸價方向只用成交價（即時或快照），不拿參考價充數；試撮中用當天最後一筆真成交，沒有就沒有
-    const lotTrade = realTrade(quote);
-    const tradedLast = lotTrade ? Number(lotTrade.close) : quote?.tick ? null : initialSnapshot?.close || null;
+    const tradedLast = lotPrices.traded;
     const lastVol = odd
         ? (oddTrade?.volume ?? 0)
         : quote?.tick ? quote.tick.volume : 0;
@@ -1097,7 +1098,8 @@ function FlashOrderTw({
     // 點價買在賣價之上（賣在買價之下）會照最佳價成交：百分比停損停利用它換算才準
     // 只用即時五檔：快照一檔可能是舊的，照舊價換算還不如用點的價
     const bestRef = useRef<{ bid: number | null; ask: number | null }>({ bid: null, ask: null });
-    const liveBook = display?.source !== 'snapshot';
+    // 上一個時段的五檔也不算
+    const liveBook = display?.source !== 'snapshot' && !beforeOpen((odd ? oddQuote : quote)?.bidask, opened);
     bestRef.current = {
         bid: liveBook && display?.bids?.length ? Math.max(...display.bids.map(b => b.price)) : null,
         ask: liveBook && display?.asks?.length ? Math.min(...display.asks.map(a => a.price)) : null,
@@ -1205,7 +1207,7 @@ function FlashOrderTw({
         const since = tradingDayStart(Date.now() / 1000);
         const twoWay = futures && code !== null && hasTwoWayFills(trades, code, since);
         const fills = (mixed || twoWay) && code !== null && !reconcilePending ? collectFills(trades, code, since) : null;
-        const mark = lotLast !== null && lotLast > 0 ? lotLast : matches.find(p => p.last_price > 0)?.last_price ?? 0;
+        const mark = priced && lotLast !== null && lotLast > 0 ? lotLast : matches.find(p => p.last_price > 0)?.last_price ?? lotLast ?? 0;
         const fifo = fills ? fifoPosition(matches, fills, contract.multiplier ?? 0, mark) : null;
         const fifoOk = fifo !== null && !fifo.seeded;
         const rowAvg = qtySum > 0 ? cost / qtySum : 0;
@@ -1216,7 +1218,7 @@ function FlashOrderTw({
             && new Set(matches.map(p => p.direction)).size === 1
             && (market !== 'S' || matches.every(p => 'cond' in p && p.cond === 'Cash'));
         return { net, avg, avgKey: keyOf(roundToTick(contract, avg)), pnl, safeExit, mixed, twoWay, stale, fifo: fifoOk };
-    }, [positions, trades, contract, reconcilePending, lotLast]);
+    }, [positions, trades, contract, reconcilePending, lotLast, priced]);
 
     // #216 持倉換成下單單位（整股：張；零股：股；期貨：口），判斷進場／減倉／反手
     const heldRef = useRef({ held: 0, exitSafe: false, coverRoom: 0 });
@@ -1873,7 +1875,7 @@ function FlashOrderTw({
                 else if (notStarted) notify({ kind: 'err', title: '⚡ 平倉未成立（未送出或被券商拒絕）', body: error instanceof Error ? error.message : String(error) });
                 else {
                     notify({ kind: 'err', title: '⚡ 平倉未完整確認', body: `可能已有部分委託送出或結果未知，請手動核對委託，勿直接重送。${error instanceof Error ? error.message : String(error)}` });
-                    reconcileAfterUnknownOutcome();
+                    reconcileAfterUnknownOutcome(account);
                 }
                 // protections were ended but the close did not go out (or was refused): put them back
                 if (stop && (notStarted || accountChangedBeforeSend(error)) && stop.restore.length) {

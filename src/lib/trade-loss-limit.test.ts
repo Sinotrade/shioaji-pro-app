@@ -2,7 +2,7 @@
 // every manual path through placeQuickOrder (閃電下單, 圖表下單, 持倉 平倉／反手,
 // 股數平倉, Agent, 待確認觸價單) still sends a close of what is held; new
 // positions, reverses and anything unknown stay blocked.
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from './types/portfolio';
 import type { ContractBase } from './types/contract';
 
@@ -24,6 +24,12 @@ const { resetManualExitHolds } = await import('./conditional/exit-intent');
 const { reportDailyPnl, setRiskSettings } = await import('./risk');
 const { plainText } = await import('./privacy');
 const { beginServerInfoRequest, forgetServerInfo, observeServerInfo } = await import('./server-info-store');
+
+// "Today" is the Taipei day: noon, so that no run crosses midnight.
+const atNoon = () => vi.setSystemTime(new Date('2026-12-22T04:00:00Z'));
+atNoon();
+beforeEach(atNoon);
+afterAll(() => { vi.useRealTimers(); });
 
 const S = { account_type: 'S', broker_id: 'b', account_id: '1234567', signed: true, person_id: '', username: '' };
 const F = { ...S, account_type: 'F', account_id: '9804567' };
