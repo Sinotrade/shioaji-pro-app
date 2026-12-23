@@ -14,7 +14,7 @@ export type MutationOutcome = 'confirmed' | 'filled' | 'pending' | 'unknown';
  *  this cancel added nothing (reduced earlier, then the rest filled). */
 export function cancellationOutcome(trade: Trade): MutationOutcome {
     if (trade?.status?.status === 'Cancelled') return 'confirmed';
-    if (trade?.status?.status === 'Filled') return endedInPart(trade) && !filledFirst.has(trade) ? 'confirmed' : 'filled';
+    if (trade?.status?.status === 'Filled') return trade.status.cancel_quantity > 0 && endedInPart(trade) && !filledFirst.has(trade) ? 'confirmed' : 'filled';
     if (cancelledByQuantity(trade)) return 'confirmed';
     if (['Submitted', 'PreSubmitted', 'PendingSubmit', 'PartFilled'].includes(trade?.status?.status)) return 'pending';
     return 'unknown';
@@ -70,7 +70,7 @@ export function cancellationSummary(results: PromiseSettledResult<Trade>[], part
         else if (flag(result.reason, 'orderRefused')) { refused++; refusedReasons.add(reasonOf(result.reason)); }
         else { unknown++; unknownReasons.add(reasonOf(result.reason)); }
     }
-    const detail = (inPart ? `（${inPart} 筆部分成交，其餘已刪）` : '') + [...notes].map(([note, n]) => `（${n} 筆${note}）`).join('');
+    const detail = (inPart ? `（${inPart} 筆部分成交，其餘已取消）` : '') + [...notes].map(([note, n]) => `（${n} 筆${note}）`).join('');
     const parts = [`已確認取消 ${confirmed} 筆${detail}`];
     if (skipped) parts.push(`未刪單 ${skipped} 筆（${SHARED_ORDER_REASON}）`);
     if (filled) parts.push(`已全部成交、無可取消 ${filled} 筆`);

@@ -2,6 +2,7 @@
 // 畫面、通知與下單回饋一律用這裡的中文；英文原始狀態只留在診斷用的
 // title／技術資訊，不直接給使用者看。
 
+import { isOddLot } from './odd-lot';
 import type { OrderStatusName } from './types/order';
 
 // Inactive：SDK 在券商尚未回覆前給的佔位狀態（非同步送單的 Trade
@@ -27,15 +28,16 @@ type Quantity = number | string | null;
 interface PlacedRow {
     status?: { status?: string | null; status_code?: string | number | null; msg?: string | null;
         deal_quantity?: Quantity; cancel_quantity?: Quantity } | null;
-    order?: { id?: string | null; ordno?: string | null; quantity?: Quantity } | null;
+    order?: { id?: string | null; ordno?: string | null; quantity?: Quantity; order_lot?: string | null } | null;
 }
 
-/** 已結束的委託只成交一部分，其餘是刪單或減量：「成交 1／3，其餘已刪」；不是這種回 null。
+/** 已結束的委託只成交一部分：「成交 1／3，其餘已取消」；不是這種回 null。
+ * 其餘可能是刪單、減量，或交易所退回（市價單剩餘量，取消量是 0），分不出來，用同一句。
  * 委託查詢把它寫成 Filled（只表示沒有剩餘量），回報推算的則是 Cancelled，所以看數量。 */
 export function endedInPart({ status, order }: PlacedRow): string | null {
     if (status?.status !== 'Filled' && status?.status !== 'Cancelled') return null;
-    const [dealt, cancelled, quantity] = [status.deal_quantity, status.cancel_quantity, order?.quantity].map(n => Number(n ?? 0));
-    return dealt! > 0 && cancelled! > 0 && dealt! < quantity! ? `成交 ${dealt}／${quantity}，其餘已刪` : null;
+    const dealt = Number(status.deal_quantity ?? 0), quantity = Number(order?.quantity ?? 0);
+    return dealt > 0 && dealt < quantity ? `成交 ${dealt}／${quantity}${isOddLot(order?.order_lot) ? ' 股' : ''}，其餘已取消` : null;
 }
 
 /** 證券下單回應 PendingSubmit／"0"／書號 00000 有兩種：預約單，或已被風控擋下，
@@ -71,7 +73,7 @@ export function orderNumber(trade: { order?: { seqno?: string | null; id?: strin
 /** 「已委託 #003627」：送單回饋與通知用（沒有編號時只顯示狀態）。 */
 export function orderStatusWithNumber(trade: {
     status?: PlacedRow['status'];
-    order?: { seqno?: string | null; id?: string | null; ordno?: string | null; quantity?: Quantity } | null;
+    order?: { seqno?: string | null; id?: string | null; ordno?: string | null; quantity?: Quantity; order_lot?: string | null } | null;
 }): string {
     const no = orderNumber(trade);
     const label = tradeStatusLabel(trade);

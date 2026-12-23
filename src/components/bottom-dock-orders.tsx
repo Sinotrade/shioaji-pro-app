@@ -123,10 +123,10 @@ function avgFillPrice(t: Trade): number | null {
     return deals.reduce((s, d) => s + d.price * d.quantity, 0) / qty;
 }
 
-// 成交進度圈：PartFilled 部分填色、Filled 全填、其餘空圈
+// 成交進度圈：成交量占原始委託量，全部成交才是滿的
 function FillRing({ t }: { t: Trade }) {
     const st = t.status.status;
-    const total = Math.max(0, t.order.quantity - t.status.cancel_quantity);
+    const total = t.order.quantity;
     const pct = total > 0 ? Math.min(1, t.status.deal_quantity / total) : 0;
     const r = 5;
     const c = 2 * Math.PI * r;

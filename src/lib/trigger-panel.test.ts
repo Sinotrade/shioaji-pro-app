@@ -455,7 +455,7 @@ describe('二擇一 (#226)', () => {
         engine.applyExitTrade({ order: { id: rec.orderId, account: null, quantity: 2 }, status: { status: 'Filled', deal_quantity: 1, cancel_quantity: 1,
             deals: [{ seq: 's1', quantity: 1, price: 48400, ts: 1 }] } } as never);
         expect(engine.getExits()[0]).toMatchObject({ status: 'incomplete', filled: 1 });
-        expect(engine.getExits()[0]!.detail).toContain('出場委託成交 1／2，其餘已刪，剩餘 1 待確認');
+        expect(engine.getExits()[0]!.detail).toContain('出場委託成交 1／2，其餘已取消，剩餘 1 待確認');
     });
 
     it('成交後刪對應口數: fully filled removes the other side', async () => {
