@@ -345,6 +345,8 @@ async function throwApiError(res: Response, path?: string): Promise<never> {
             status: res.status,
             ...(errorCode ? { errorCode } : {}),
             ...(outcome === 'not-sent' ? { mutationNotStarted: true as const, orderNotConnected: true as const } : {}),
+            // 改價、改量、刪單被拒：原委託沒有改變，之後也沒有回報
+            ...(!outcome && res.status === 400 && /\/order\/(update_|cancel_)/.test(path ?? '') ? { orderRefused: true as const } : {}),
             // a new order refused: like a Failed answer, no order stands
             ...(!outcome && res.status === 400 && path?.includes('/order/place_') ? { mutationNotStarted: true as const, orderRefused: true as const } : {}),
         },

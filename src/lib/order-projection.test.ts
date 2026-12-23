@@ -49,7 +49,7 @@ describe('#561 ordinary and simulation reports', () => {
         // 有真的書號就是已委託；書號空白或 00000 才是預約中
         expect(describeOrderReport(reserved)).toMatchObject({ kind: 'ok', title: describeOrderReport(accepted).title });
         expect(describeOrderVoice(reserved)).toBe(describeOrderVoice(accepted));
-        for (const ordno of ['', '     ', '00000']) {
+        for (const ordno of ['', '     ', '00000', reserved.id]) {
             expect(describeOrderReport({ ...reserved, ordno })).toMatchObject({ kind: 'info', title: '委託預約中 TXF' });
             expect(describeOrderVoice({ ...reserved, ordno })).toContain('委託預約中');
         }
@@ -74,6 +74,21 @@ describe('#561 ordinary and simulation reports', () => {
         expect(JSON.stringify(message)).not.toMatch(/120|0 口/);
         expect(describeOrderVoice(reject)).toContain('交易所退單');
     });
+    it.each(['00000', '00', '', 'trade-1'])('an ordno of %j is not given yet: the real one is no other order', none => {
+        const rows = project([], order(future, 'New', { ordno: none }));
+        expect(positionFill(deal(future), [future], rows)?.quantity).toBe(1);
+        expect(project(rows, reject)[0]!.status.status).toBe('Cancelled');
+        expect(project(project(rows, reject), order(future, 'Cancel', {}, { cancel_quantity: 3 }))[0]!.status.cancel_quantity).toBe(3);
+        // once known, another one is refused
+        const known = project([], accepted);
+        expect(positionFill(deal(future, { ordno: 'ord-2' }), [future], known)).toBeNull();
+        expect(project(known, { ...reject, ordno: 'ord-2' })).toBeNull();
+    });
+    it.each(['00000', '00', '', 'trade-1'])('a report with an ordno of %j keeps the number already known', none => {
+        const rows = project([], order(future, 'New', { ordno: 'v000F' }));
+        expect(project(rows, order(future, 'UpdatePrice', { ordno: none }))[0]!.order.ordno).toBe('v000F');
+        expect(project(project([], order(future, 'New', { ordno: none })), order(future, 'UpdatePrice', { ordno: 'v000F' }))[0]!.order.ordno).toBe('v000F');
+    });
     it('ends on Reject, keeps fills including late ones, and counts only the matching Cancel', () => {
         const rows = project([], accepted);
         const closed = project(rows, reject);
@@ -86,7 +101,7 @@ describe('#561 ordinary and simulation reports', () => {
             expect(result[0]!.status.deals).toHaveLength(1);
         }
     });
-    it.each([['Cancel', '刪單失敗'], ['UpdatePrice', '改價失敗'], ['UpdateQty', '減量失敗']])('names the failed %s', (op, title) => {
+    it.each([['Cancel', '刪單被拒'], ['UpdatePrice', '改價被拒'], ['UpdateQty', '減量被拒']])('names the failed %s', (op, title) => {
         for (const code of ['9910', '88']) {
             const failed = order(future, op, {}, {}, {}, code);
             expect.soft(describeOrderReport(failed).title).toBe(`${title} TXF`);

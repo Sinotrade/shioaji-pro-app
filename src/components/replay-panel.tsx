@@ -11,6 +11,7 @@ import {
 } from 'lightweight-charts';
 import { Pause, Play, RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { checkQuoteQuota, EmptyAnswerError, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { fetchHistoryTicks } from '../lib/shioaji';
 import { getChartColors, useThemeSettings, baseMode } from '../lib/theme-store';
 import type { ContractInfo } from '../lib/types/contract';
@@ -60,11 +61,13 @@ export function ReplayPanel({ contract }: { contract: ContractInfo }) {
     const idxRef = useRef(0);
     const [loaded, setLoaded] = useState(false);
     const [empty, setEmpty] = useState(false);
+    const [emptyQuota, setEmptyQuota] = useState<string | null>(null); // 流量用完的說明（#650）
     const [playing, setPlaying] = useState(false);
     const [speedIdx, setSpeedIdx] = useState(1);
     const [cursor, setCursor] = useState(0);
     const [selectedDate, setSelectedDate] = useState('');  // '' = 今天（期權含夜盤）
     const [loadRevision, setLoadRevision] = useState(0);
+    useReloadAfterQuotaReset(emptyQuota, () => setLoadRevision((v) => v + 1));
     const [quantity, setQuantity] = useState(1);
     const [position, setPosition] = useState<ReplayPracticePosition | null>(null);
     const [trades, setTrades] = useState<ReplayPracticeTrade[]>(() => readReplayTrades());
@@ -115,6 +118,7 @@ export function ReplayPanel({ contract }: { contract: ContractInfo }) {
         let cancelled = false;
         setLoaded(false);
         setEmpty(false);
+        setEmptyQuota(null);
         setPlaying(false);
         idxRef.current = 0;
         setCursor(0);
@@ -133,9 +137,11 @@ export function ReplayPanel({ contract }: { contract: ContractInfo }) {
             contract.security_type === 'OPT';
         (async () => {
             const dates = replayFetchDates(selectedDate, isFop);
+            let answered = false;
             for (const d of dates) {
                 try {
                     const h = await fetchHistoryTicks(contract, d);
+                    answered = true;
                     if (h.datetime.length > 0) {
                         const ticks: ReplayTick[] = [];
                         for (let i = 0; i < h.datetime.length; i++) {
@@ -181,7 +187,10 @@ export function ReplayPanel({ contract }: { contract: ContractInfo }) {
                     // try next date
                 }
             }
-            if (!cancelled) setEmpty(true);
+            const quota = answered ? await checkQuoteQuota() : 'left';
+            if (cancelled) return;
+            setEmptyQuota(quota === 'left' ? null : quotaMessage(new EmptyAnswerError(quota)));
+            setEmpty(true);
         })();
         return () => {
             cancelled = true;
@@ -274,6 +283,7 @@ export function ReplayPanel({ contract }: { contract: ContractInfo }) {
             onReload={() => setLoadRevision((v) => v + 1)}
             loaded={loaded}
             empty={empty}
+            emptyQuota={emptyQuota}
             playing={playing}
             onTogglePlay={() => {
                 if (idx >= ticks.length) seek(0);
@@ -308,6 +318,8 @@ export interface ReplayPanelViewProps {
     onReload: () => void;
     loaded: boolean;
     empty: boolean;
+    /** 沒查到是因為流量用完（或流量查不到）：說明文字 */
+    emptyQuota?: string | null;
     playing: boolean;
     onTogglePlay: () => void;
     speedIdx: number;
@@ -399,7 +411,7 @@ export function ReplayPanelView(p: ReplayPanelViewProps) {
                 />
                 <span className={styles.status}>
                     {p.empty
-                        ? '無資料'
+                        ? p.emptyQuota ? '沒有取得資料' : '無資料'
                         : p.loaded
                           ? p.curPrice !== undefined && p.cursor > 0
                               ? `${fmtPrice(p.curPrice)} · ${fmtInt(p.cursor)}/${fmtInt(p.tickCount)}`
@@ -413,7 +425,7 @@ export function ReplayPanelView(p: ReplayPanelViewProps) {
                 <div ref={p.hostRef} className={styles.chartHost} />
                 {p.empty && (
                     <div className={`${dock.emptyState} ${styles.emptyOverlay}`} role='status'>
-                        {dateLabel} 無可回放的歷史成交，請在上方換日期
+                        {p.emptyQuota ?? `${dateLabel} 無可回放的歷史成交，請在上方換日期`}
                     </div>
                 )}
             </div>

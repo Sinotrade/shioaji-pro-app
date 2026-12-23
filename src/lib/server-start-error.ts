@@ -5,7 +5,7 @@
 // (SIDECAR_ERROR_MARKER + JSON) for an unusable bundled binary; everything
 // else is read from the sidecar's start log.
 
-import { diagnoseOutput } from './server-diagnostics';
+import { diagnoseOutput, LOGIN_LIMITED_RE, LOGIN_LIMITED_TEXT } from './server-diagnostics';
 
 /** Prefix of the native machine-readable error line (bundled_bin.rs). */
 export const SIDECAR_ERROR_MARKER = '@@sjpro-error ';
@@ -16,6 +16,7 @@ export type ServerStartError =
     | { kind: 'sidecar_missing'; binary: string; path: string; reason: BinaryProblem }
     | { kind: 'port_in_use'; port: number; lastLines: string[] }
     | { kind: 'sidecar_exited'; lastLines: string[] }
+    | { kind: 'login_limited'; lastLines: string[] }
     | { kind: 'auth_failed'; hint: string | null; lastLines: string[] }
     | { kind: 'account_setup'; message: string }
     | { kind: 'ca_cert'; hint: string | null; lastLines: string[] }
@@ -125,6 +126,7 @@ export function classifyServerStart(input: {
     const general = diagnoseOutput(fatal);
     const hintFor = (prefixes: string[]) => general && prefixes.some((p) => general.startsWith(p)) ? general : null;
     const authHint = hintFor(['API Key 不存在', '金鑰格式錯誤', '登入簽章逾時', '登入失敗']);
+    if (LOGIN_LIMITED_RE.test(fatal)) return { kind: 'login_limited', lastLines };
     if (SIGN_TIMEOUT_RE.test(fatal)) return { kind: 'auth_failed', hint: authHint, lastLines };
     if (NETWORK_RE.test(fatal)) {
         return { kind: 'network', timeout: /timed? ?out/i.test(fatal), hint: hintFor(['無法連線至永豐主機']), lastLines };
@@ -178,6 +180,13 @@ export function serverStartErrorCopy(error: ServerStartError): ServerStartErrorC
             return {
                 title: '伺服器啟動後立即結束',
                 body: '伺服器程式啟動後就結束了，尚未開始服務。請依下方記錄排除問題後重試。',
+                detail: error.lastLines,
+                detailLabel: '記錄最後幾行',
+            };
+        case 'login_limited':
+            return {
+                title: '請稍候再登入',
+                body: `${LOGIN_LIMITED_TEXT}。`,
                 detail: error.lastLines,
                 detailLabel: '記錄最後幾行',
             };

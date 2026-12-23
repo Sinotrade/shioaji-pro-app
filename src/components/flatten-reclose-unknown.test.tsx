@@ -31,7 +31,7 @@ vi.mock('./background-execution-setting', () => ({ BackgroundExecutionSetting: (
 vi.mock('./conditional-form', () => ({ Seg: () => null }));
 
 const { FlattenDialog } = await import('./conditional-dialogs');
-const { __resetFlattenLeftoversForTest, dismissFlattenLeftover, getFlattenLeftovers } = await import('../lib/conditional/flatten-leftovers');
+const { __resetFlattenLeftoversForTest, dismissFlattenLeftover, getFlattenLeftovers, settleFlattenLeftover } = await import('../lib/conditional/flatten-leftovers');
 const { projectRows } = await import('../lib/conditional/rows');
 
 const held = (code: string) => ({ account: S, code, action: 'Sell' as const, quantity: 1000, market: 'stock' as const });
@@ -127,4 +127,27 @@ it('a new 全平並取消 warns first and still works; not in another mode, and 
     await flatten(again);
     expect(m.execute).toHaveBeenCalledTimes(1);
     expect(text((await open()).root)).not.toContain(WARNING);
+});
+
+it('a close that waits for the 13:30 match is not sent again; the open result follows its end', async () => {
+    const close = { ...held('2317'), orders: [{ id: 'o1', unit: 1000 }], rests: true, auction: true };
+    m.execute.mockResolvedValueOnce(result({ sent: [held('2317')], remaining: [held('2317')], closes: [close] }));
+    const r = await open();
+    await flatten(r);
+    expect(text(r.root)).toContain('2317 的平倉委託還在等撮合');
+    expect(button(r, '再平倉剩餘部位')).toBeUndefined();
+    await act(async () => { settleFlattenLeftover(getFlattenLeftovers()[0]!.id, 1000); });
+    expect(text(r.root)).not.toContain('2317 仍有');
+    expect(button(r, '再平倉剩餘部位')).toBeUndefined();
+});
+
+it('ended unfilled: 再平倉 is offered again', async () => {
+    const close = { ...held('2317'), orders: [{ id: 'o1', unit: 1000 }], rests: true, auction: true };
+    m.execute.mockResolvedValueOnce(result({ sent: [held('2317')], remaining: [held('2317')], closes: [close] }));
+    const r = await open();
+    await flatten(r);
+    await act(async () => { settleFlattenLeftover(getFlattenLeftovers()[0]!.id, 0); });
+    m.execute.mockClear();
+    await click(r, '再平倉剩餘部位');
+    expect(sentCodes()).toEqual([['2317']]);
 });

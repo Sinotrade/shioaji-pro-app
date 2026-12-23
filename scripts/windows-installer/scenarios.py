@@ -22,14 +22,16 @@ UPDATE = "/P /R /UPDATE /ARGS"  # tauri-plugin-updater 2.10.1, passive mode
 ZH = {
     "me": "只有我", "all": "所有人", "install": "安裝", "update": "更新", "cancel": "取消", "retry": "重試",
     "desktop": "建立桌面捷徑", "login": "登入 Windows 時啟動", "open": "裝完後開啟", "open_up": "更新後開啟",
-    "default": "用預設位置", "close_app": "幫我關閉 App", "finished": "安裝完成", "running": "還在執行",
-    "still": "還沒關閉", "working": "正在", "now": "目前版本", "close": "關閉", "bad": "無法寫入", "path": "完整的資料夾",
+    "default": "用預設位置", "change": "變更", "close_app": "幫我關閉 App", "finished": "安裝完成", "running": "還在執行",
+    "still": "還沒關閉", "working": "正在", "now": "目前版本", "close": "關閉", "remove": "解除安裝", "removing": "正在解除安裝", "removed": "已解除安裝", "not_removed": "解除安裝沒有完成",
+    "data": "一併刪除設定和版面", "bad": "無法寫入", "path": "完整的資料夾",
 }
 EN = {
     "me": "Only me", "all": "All users", "install": "Install", "update": "Update", "cancel": "Cancel", "retry": "Retry",
     "desktop": "Desktop shortcut", "login": "Start when I sign in", "open": "Open when finished", "open_up": "Open when finished",
-    "default": "Use default", "close_app": "Close it for me", "finished": "Installed", "running": "still running",
-    "still": "still open", "working": "ing", "now": "New version", "close": "Close", "bad": "Can't write", "path": "full folder path",
+    "default": "Use default", "change": "Change", "close_app": "Close it for me", "finished": "Installed", "running": "still running",
+    "still": "still open", "working": "ing", "now": "New version", "close": "Close", "remove": "Uninstall", "removing": "Uninstalling", "removed": "Uninstalled", "not_removed": "Uninstall did not finish",
+    "data": "Also delete settings and layouts", "bad": "Can't write", "path": "full folder path",
 }
 
 
@@ -119,6 +121,28 @@ def pages(lang, percent):
     w.front()
     press(TAB, 2)
     w.grab(f"{n}-02-keyboard-focus")
+    order = []
+    for _ in range(8):
+        order.append(w.focus())
+        w.grab(f"{n}-23-focus-{len(order)}")
+        press(TAB)
+    want = [L["me"], "folder", L["change"], L["desktop"], L["login"], L["open"], L["install"], L["cancel"]]
+    check(order == want, f"Tab order {order}")
+    check(w.focus() == L["me"], f"Tab goes round to {w.focus()}")
+    for h, what in ((w.find(L["install"], "Button"), "install"), (w.find(L["cancel"], "Button"), "cancel")):
+        l, t, r_, b = rect(h)
+        u.SetCursorPos((l + r_) // 2, (t + b) // 2)
+        time.sleep(0.6)
+        w.grab(f"{n}-24-{what}-hover")
+        u.mouse_event(2, 0, 0, 0, 0)
+        time.sleep(0.4)
+        w.grab(f"{n}-25-{what}-pressed")
+        u.SetCursorPos(l - 200, t - 200)  # let go outside: no click
+        time.sleep(0.2)
+        u.mouse_event(4, 0, 0, 0, 0)
+        time.sleep(0.4)
+    check(p.code() is None and w.has(L["me"]), "a press that is let go outside does nothing")
+    send(w.h, 0x28, w.find(L["me"], "Button"), 1)  # WM_NEXTDLGCTL
     press(DOWN)
     check(w.checked(L["all"]), "arrow key moves to 'all users'")
     time.sleep(0.4)
@@ -152,6 +176,9 @@ def pages(lang, percent):
                 setups()[0].grab(f"{n}-05-progress-{i}")
             except Exception as e:
                 say(f"  progress screenshot: {e}")
+            if i == 0:
+                buttons = [text(h) for w in setups() if w.has(L["working"]) for h in w.controls() if cls(h) == "Button"]
+                check(not buttons, f"no button on the progress page, none could be pressed there (found {buttons})")
             time.sleep(0.6)
     w = window(L["finished"], 120)
     w.shot(f"{n}-06-finish")
@@ -196,6 +223,7 @@ def pages(lang, percent):
     time.sleep(3)
     stop_apps()
     expect_one(snapshot(who), NEW_VERSION, "me", me_dir(who))
+    uninstall_pages(who, lang, percent)
 
 
 # ---- the in-app updater ----------------------------------------------------
@@ -220,6 +248,31 @@ def update_me(version=None):
     check(s["run_user"] == "keep-me", "start at sign-in is unchanged")
     run(who, f'"{folder}\\uninstall.exe" /S')
     gone(who, "after update")
+    if version == OLD_VERSION:
+        say("-- updater arguments while the App is still running")
+        run(who, f"{release_file(version)} /S")
+        who.start(f'"{folder}\\{APP}"')
+        old = {p["pid"] for p in wait_for("old App", apps, 30) or []}
+        time.sleep(8)
+        check(bool(old), "the old App runs")
+        check(run(who, f"{NEW} {UPDATE}") == 0, "updater exit code 0")
+        found = app_opened(who)
+        check(found and not old & {p["pid"] for p in found}, "it is a new process")
+        stop_apps()
+        expect_one(snapshot(who), NEW_VERSION, "me", folder)
+        run(who, f'"{folder}\\uninstall.exe" /S')
+        gone(who, "after update of a running App")
+        say("-- the way back: an update with the stock installer over ours")
+        stock = next(T.glob("stock_*_setup.exe"))
+        run(who, f"{NEW} /S")
+        check(run(who, f'"{stock}" {UPDATE}') == 0, "stock installer exit code 0")
+        app_opened(who)
+        stop_apps()
+        s = snapshot(who)
+        expect_one(s, stock.name.split("_")[1], "me", folder)
+        kept(s)
+        run(who, f'"{folder}\\uninstall.exe" /S')
+        gone(who, "after the stock installer")
 
 
 def update_all_admin():
@@ -287,7 +340,7 @@ def wizard_all():
     w = window(L["finished"], 120)
     check(w.pid == p.pid, "finish page is back in the first copy")
     w.shot("zh-100-12-all-users-finish")
-    w.press_button(w.button(1))
+    w.click("開啟 Shioaji Pro")
     check(p.wait(20) == 0, f"exit code 0 (found {p.code()})")
     app_opened(who)
     stop_apps()
@@ -339,6 +392,114 @@ def silent():
     expect_one(snapshot(who), NEW_VERSION, "all", PF)
     run(Me(), f'"{PF}\\uninstall.exe" /S')
     gone(who, "administrator")
+    same_folder_again(who, r"C:\sjapps\My App")
+
+
+def same_folder_again(who, folder):
+    """/S after an uninstall uses the folder chosen before: the published installer does, and so does ours."""
+    for name, file, version in (("published", release_file(OLD_VERSION), OLD_VERSION), ("new", NEW, NEW_VERSION)):
+        say(f"-- {name} installer: /S without a folder after an uninstall from {folder}")
+        check(run(who, f"{file} /S") == 0, "exit code 0")
+        expect_one(snapshot(who), version, "me", folder)
+        found = sorted(x.name for x in Path(folder).iterdir()) if Path(folder).exists() else []
+        check({APP, "shioaji.exe", "mkcert.exe", "uninstall.exe"} <= set(found), f"every program is there: {found}")
+        check(not Path(me_dir(who)).exists(), "nothing in the usual folder")
+        run(who, f'"{folder}\\uninstall.exe" /S')
+        time.sleep(6)
+        check(not Path(folder).exists(), "folder removed")
+
+
+def uninstall_pages(who, lang, percent):
+    """The pages of the uninstaller, and what its check box really deletes."""
+    L, n, tick = ZH if lang == "zh" else EN, f"{lang}-{percent}", percent != 100
+    folder, home = me_dir(who), rf"C:\Users\{who.name}"
+    # These computers have an English Windows: without the switch it is English.
+    remove = f'"{folder}\\uninstall.exe"' + (" /SJLANG=1028" if lang == "zh" else "")
+    data = [Path(rf"{home}\AppData\{x}\com.sinotrade.shioaji-pro\installer-test-marker.txt") for x in ("Roaming", "Local")]
+    agent = Path(rf"{home}\.shioaji-pro\keep.txt")
+    who.ps(f"New-Item -ItemType Directory -Force '{agent.parent}' | Out-Null; Set-Content '{agent}' keep", "agent")
+
+    say("-- uninstall: cancel")
+    who.start(remove)
+    w = window(L["data"])
+    check(not w.checked(L["data"]), "the box is off at first")
+    check(w.has(folder) and w.has(L["me"]), "folder and account are shown")
+    w.shot(f"{n}-40-uninstall")
+    inside(w, L["remove"])
+    order = []
+    w.front()
+    press(TAB, 2)
+    for _ in range(3):
+        order.append(w.focus())
+        press(TAB)
+    check(order == [L["data"], L["remove"], L["cancel"]], f"Tab order {order}")
+    w.grab(f"{n}-41-uninstall-focus")
+    press(ESC)
+    time.sleep(2)
+    check(not setups() and Path(folder, APP).exists(), "Esc closes it, nothing was removed")
+
+    if percent == 100:
+        say("-- uninstall: the App is open and stays open")
+        who.start(f'"{folder}\\{APP}"')
+        app_opened(who)
+        time.sleep(5)
+        who.start(remove)
+        window(L["data"]).click(L["remove"])
+        ask = wait_for("question about the App", lambda: next(((w, h) for w in setups() for h in w.controls()
+                       if cls(h) == "Button" and text(h).replace("&", "") == "Cancel" and not w.has(L["data"])), None), 30)
+        if check(bool(ask), "asks before it closes the App"):
+            ask[0].press_button(ask[1])
+            w = window(L["not_removed"])
+            if check(bool(w), "the window says that it did not finish"):
+                w.shot(f"{n}-42-uninstall-failed")
+                w.click(L["close"])
+                time.sleep(2)
+            check(not setups() and Path(folder, APP).exists() and bool(apps()), "Close ends it, the App is untouched")
+        stop_apps()
+
+    say(f"-- uninstall: {'with' if tick else 'without'} the data")
+    who.start(remove)
+    w = window(L["data"])
+    if tick:
+        w.click(L["data"])
+        check(w.checked(L["data"]), "the box can be ticked")
+        w.shot(f"{n}-43-uninstall-ticked")
+    w.front()
+    u.PostMessageW(w.find(L["remove"], "Button"), 0xF5, 0, 0)  # BM_CLICK: the next page is only there for a moment
+    end, seen = time.time() + 5, False
+    while time.time() < end and not seen:
+        seen = any(x.has(L["removing"]) for x in setups())
+        if seen:
+            w.grab(f"{n}-44-uninstall-progress")
+    say(f"  progress page seen: {seen}")
+    w = window(L["removed"], 60)
+    if not check(bool(w), "last page"):
+        return
+    check(w.has(folder) and not w.has("還有檔案") and not w.has("Some files"), f"says where it was removed {w.texts()}")
+    w.shot(f"{n}-45-uninstalled")
+    inside(w, L["close"])
+    if tick:
+        press(ESC)
+    else:
+        w.click(L["close"])
+    time.sleep(3)
+    check(not setups(), f"{'Esc' if tick else 'Close'} ends the uninstaller")
+    s = snapshot(who)
+    check(not s["apps"] and not s["exes"] and not s["links"] and not Path(folder).exists(), "entry, files and shortcuts are gone")
+    check([x.exists() for x in data] == [not tick] * 2, f"data folders are {'deleted' if tick else 'kept'} {[str(x) for x in data if x.exists()]}")
+    check(agent.exists(), ".shioaji-pro is kept")
+
+
+def inactive(w, name):
+    """For the record: the colour of the title bar while another window is in use."""
+    w.front()
+    u.keybd_event(0x87, 0, 0, 0)
+    u.keybd_event(0x87, 0, 2, 0)
+    u.SetForegroundWindow(u.GetShellWindow())
+    time.sleep(1)
+    w.grab(name)
+    with Image.open(OUT / f"{name}.png") as picture:
+        say(f"  in front: {u.GetForegroundWindow() == w.h}, title bar {picture.getpixel((picture.width // 2, 12))}")
 
 
 # ---- an .msi install is replaced ------------------------------------------
@@ -371,12 +532,20 @@ def from_msi():
     check(code not in (0, None), f"stops with an error (exit {code})")
     expect_one(snapshot(who), OLD_VERSION, "all", PF)
     say("-- silent, but the disk is full")
-    filler = Path(r"C:\sjfiller")
-    size = shutil.disk_usage("C:\\").free - 30 * 2**20
-    subprocess.run(["fsutil", "file", "createnew", str(filler), str(size)], stdout=subprocess.DEVNULL, check=True)
-    say(f"  free: {shutil.disk_usage('C:' + chr(92)).free // 2**20} MB")
+    # Windows may free space of its own when the disk gets full: fill that as well, until it stays full.
+    free, fillers, calm = lambda: shutil.disk_usage("C:\\").free // 2**20, [], 0
+    while calm < 5 and len(fillers) < 20:
+        if free() > 40:
+            fillers.append(Path(rf"C:\sjfiller{len(fillers)}"))
+            subprocess.run(["fsutil", "file", "createnew", str(fillers[-1]), str((free() - 30) * 2**20)], stdout=subprocess.DEVNULL, check=True)
+            calm = 0
+        time.sleep(2)
+        calm += 1
+    before = free()
     code = run(Me(), f"{NEW} /S")
-    filler.unlink()
+    say(f"  free before: {before} MB, after: {free()} MB, files to fill the disk: {len(fillers)}")
+    for filler in fillers:
+        filler.unlink()
     check(code not in (0, None), f"stops before the .msi copy is removed (exit {code})")
     expect_one(snapshot(who), OLD_VERSION, "all", PF)
     say("-- silent, as administrator")
@@ -402,24 +571,20 @@ def two_copies():
     check(len(after["apps"]) == len(s["apps"]) and len(after["exes"]) == len(s["exes"]), f"no further copy (exit {code})")
 
 
-# ---- looks: high contrast, no dark button theme ----------------------------
+# ---- looks: high contrast, other display scales ----------------------------
+def inside(w, label):
+    """The button `label` can be seen completely."""
+    h = next(h for h in w.controls() if cls(h) == "Button" and text(h) == label)
+    r, area = rect(h), W.RECT()
+    u.GetClientRect(w.h, C.byref(area))
+    corner = W.POINT(0, 0)
+    u.ClientToScreen(w.h, C.byref(corner))
+    check(r[0] >= corner.x and r[1] >= corner.y and r[2] <= corner.x + area.right and r[3] <= corner.y + area.bottom, f"button {label} is inside the window")
+
+
 def looks():
     who = User("sjtest", admin=False)
     marker(who)
-    nodark = f'"{T}\\no-dark-theme-setup.exe"'
-    p = who.start(f"{nodark} /SJLANG=1028")
-    w = window(ZH["me"])
-    w.shot("zh-100-15-no-dark-theme")
-    w.click(ZH["open"])
-    w.click(ZH["install"])
-    if check(window(ZH["finished"], 60), "installs without the dark button theme"):
-        setups()[-1].shot("zh-100-19-no-dark-theme-finish")
-    press(ESC)
-    p.wait(10)
-    trace = Path(rf"C:\Users\{who.name}\AppData\Local\Temp\sj-trace.txt")
-    say(trace.read_text(errors="replace") if trace.exists() else "no trace")
-    run(who, f'"{me_dir(who)}\\uninstall.exe" /S')
-    time.sleep(5)
     p = who.start(f"{NEW} /SJLANG=2052")
     check(window(ZH["me"]), "Simplified Chinese Windows gets Chinese")
     press(ESC)
@@ -429,6 +594,45 @@ def looks():
     setups()[0].front()
     press(ESC)
     p.wait(10)
+    say("-- the other display scales")
+    run(who, f"{release_file(OLD_VERSION)} /S")
+    for percent, size in ((125, (1920, 1080)), (175, (1920, 1080)), (200, screen_for_200())):
+        if not size:
+            say(f"NOT TESTED {percent}%: this computer offers no screen that is large enough")
+            continue
+        set_resolution(*size)
+        if not check(set_scale(percent), f"display scale is {percent}%"):
+            continue
+        check(not setups(), "no window is left from before")
+        p = who.start(f"{NEW} /SJLANG=1028")
+        w = window(ZH["now"])
+        w.shot(f"zh-{percent}-08-update")
+        inside(w, ZH["update"])
+        w.click(ZH["cancel"])
+        check(p.wait(10) is not None and not setups(), "closed")
+        p = Me().start(f"{NEW} /CurrentUser /SJLANG=1028")
+        w = window(ZH["me"])
+        w.shot(f"zh-{percent}-01-options")
+        inside(w, ZH["install"])
+        w.set_text(w.edit(), "x")
+        w.shot(f"zh-{percent}-04-error")
+        w.click(ZH["cancel"])
+        check(p.wait(10) is not None and not setups(), "closed")
+    say("-- the display scale changes while the window is open")
+    set_resolution(1920, 1080)
+    for first, then in ((100, 175), (175, 100)):
+        check(set_scale(first), f"display scale is {first}%")
+        p = Me().start(f"{NEW} /CurrentUser /SJLANG=1028")
+        w = window(ZH["me"])
+        before = [(h, rect(h)[2] - rect(h)[0], rect(h)[3] - rect(h)[1]) for h in w.controls()]
+        check(set_scale(then), f"display scale is {then}%")
+        w.shot(f"zh-{first}-to-{then}-31-options")
+        inside(w, ZH["install"])
+        check(before == [(h, rect(h)[2] - rect(h)[0], rect(h)[3] - rect(h)[1]) for h in w.controls()], "every control keeps its size")
+        w.click(ZH["cancel"])
+        check(p.wait(10) is not None and not setups(), "closed")
+    set_scale(100)
+    set_resolution(1024, 768)
     high_contrast(True)
     me = Me()
     for lang, L in (("zh", ZH), ("en", EN)):
@@ -442,7 +646,44 @@ def looks():
         w.shot(f"{lang}-100-18-high-contrast-error")
         press(ESC)
         p.wait(10)
+    run(me, f"{release_file(OLD_VERSION)} /S /CurrentUser")
+    p = me.start(f"{NEW} /SJLANG=1028")
+    w = window(ZH["now"])
+    w.shot("zh-100-29-high-contrast-update")
+    w.click(ZH["open_up"])
+    w.click(ZH["update"])
+    if check(window("更新完成", 60), "updates in high contrast"):
+        setups()[-1].shot("zh-100-30-high-contrast-finish")
+    press(ESC)
+    p.wait(10)
+    folder = rf"{os.environ['LOCALAPPDATA']}\Programs\{PRODUCT}"
+    me.start(f'"{folder}\\uninstall.exe" /SJLANG=1028')
+    w = window(ZH["data"])
+    w.shot("zh-100-46-high-contrast-uninstall")
+    w.click(ZH["remove"])
+    if check(window(ZH["removed"], 60), "uninstalls in high contrast"):
+        setups()[-1].shot("zh-100-47-high-contrast-uninstalled")
+    press(ESC)
+    time.sleep(2)
     high_contrast(False)
+    say("-- the uninstaller at the other display scales")
+    run(me, f"{NEW} /S /CurrentUser")
+    set_resolution(1920, 1080)
+    for percent in (100, 125, 175):
+        check(set_scale(percent), f"display scale is {percent}%")
+        for lang, L, lcid in (("zh", ZH, 1028), ("en", EN, 1033)):
+            me.start(f'"{folder}\\uninstall.exe" /SJLANG={lcid}')
+            w = window(L["data"])
+            inside(w, L["remove"])
+            if percent == 100:
+                inactive(w, f"{lang}-100-48-another-window-in-use")
+            else:
+                w.shot(f"{lang}-{percent}-40-uninstall")
+            w.click(L["cancel"])
+            time.sleep(2)
+            check(not setups(), "closed")
+    set_scale(100)
+    run(me, f'"{folder}\\uninstall.exe" /S')
 
 
 # ---- all users in an own folder: nobody else may change the App -------------
@@ -575,13 +816,9 @@ def msi_restart():
         if running:  # started but not going on: Windows can move the file, not delete it
             holder = subprocess.Popen([f"{PF}\\mkcert.exe"], creationflags=4)
         else:
-            code = ("import ctypes,time;k=ctypes.windll.kernel32;k.CreateFileW.restype=ctypes.c_void_p;"
-                    f"print(k.CreateFileW(r'{PF}\\mkcert.exe',0x80000000,1,None,3,0,None),flush=True);time.sleep(120)")
-            holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
-                                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
-            say(f"  handle {holder.stdout.readline().strip()}")
+            holder = lock(f"{PF}\\mkcert.exe")
         trace.unlink(missing_ok=True)
-        result = run(Me(), f'"{T}\\no-dark-theme-setup.exe" /S')
+        result = run(Me(), f'"{T}\\trace-setup.exe" /S')
         lines = trace.read_text(errors="replace").splitlines() if trace.exists() else []
         removal = next((x for x in lines if x.startswith("msiexec")), "msiexec not run")
         say(f"  {removal}, holder still running: {holder.poll() is None}")
@@ -600,6 +837,194 @@ def msi_restart():
         if running:
             run(Me(), f'"{PF}\\uninstall.exe" /S')
             time.sleep(6)
+
+    say("-- again without a restart")
+    check(run(Me(), f"{NEW} /S") not in (0, None), "still stops")
+    check(not Path(PF, APP).exists(), "nothing was installed")
+
+    say("-- a list of our own: what stops the setup and what does not")
+    before = pending_list()
+    shutil.rmtree(PF, ignore_errors=True)
+    Path(PF, "plugins").mkdir(parents=True)
+    prefix = "\\??\\"
+    for entries, ok, name in (
+            ([prefix + rf"{PF}\plugins\old.dll", ""], False, "a file in a subfolder to delete"),
+            ([prefix + r"C:\x.tmp", "", prefix + r"C:\y.tmp", "!" + prefix + rf"{PF}\mkcert.exe"], False, "a file to replace, last on the list"),
+            ([prefix + rf"{PF}\plugins", "", prefix + rf"{PF} 2\a.dll", "", prefix + r"C:\Config.Msi\a.rbf", ""], True, "a folder, a similar name and other programs"),
+            ([], True, "no list")):
+        pending_list(entries)
+        code = run(Me(), f"{NEW} /S")
+        check((code == 0) == ok and Path(PF, APP).exists() == ok, f"{name}: {'installs' if ok else 'stops'} (exit {code})")
+        if ok:
+            run(Me(), f'"{PF}\\uninstall.exe" /S')
+            time.sleep(6)
+            shutil.rmtree(PF, ignore_errors=True)
+    pending_list([x for i in range(0, len(before) - 1, 2) for x in before[i:i + 2] if PF.lower() not in "".join(before[i:i + 2]).lower()])
+
+    say("-- any file that is left counts, not only programs")
+    # A shortcut is removed in another way; whatever Windows Installer does with
+    # it, setup may only go on when nothing in the folder is on the list.
+    for kind in (".json", ".lnk"):
+        pending_list([])
+        run(Me(), f'msiexec.exe /i {release_file(OLD_VERSION, "msi")} /qn /norestart')
+        file = next((x for x in Path(PF).rglob(f"*{kind}")), None)
+        if not check(file is not None, f"the .msi has a {kind} file"):
+            continue
+        holder = lock(file)
+        trace.unlink(missing_ok=True)
+        code = run(Me(), f'"{T}\\trace-setup.exe" /S')
+        lines = trace.read_text(errors="replace").splitlines() if trace.exists() else []
+        removal = next((x for x in lines if x.startswith("msiexec")), "msiexec not run")
+        doomed = [x for x in pending_list() if PF.lower() in x.lower()]
+        say(f"  {file.name}: {removal}, exit {code}, still there: {file.exists()}, holder still running: {holder.poll() is None}, on the list: {doomed}")
+        if kind == ".json":
+            check("3010" in removal and code not in (0, None) and not Path(PF, APP).exists(), "stops, nothing was installed")
+        else:
+            check(code not in (0, None) or not doomed, "goes on only when the restart deletes nothing here")
+        holder.terminate()
+        holder.wait()
+        clean_up()
+    update_pending()
+    locked_file()
+    pending_list([])
+    clean_up()
+    msi_folder()
+
+
+def lock(file):
+    """Another program that has the file open and lets nobody delete or move it."""
+    code = ("import ctypes,time;k=ctypes.windll.kernel32;k.CreateFileW.restype=ctypes.c_void_p;"
+            f"print(k.CreateFileW(r'{file}',0x80000000,1,None,3,0,None),flush=True);time.sleep(120)")
+    holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+    say(f"  handle {holder.stdout.readline().strip()}")
+    return holder
+
+
+def pending_list(new=None):
+    """Files that Windows deletes or renames at the next restart; new = replace the list."""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager", 0, winreg.KEY_ALL_ACCESS) as key:
+        if new is None:
+            try:
+                return winreg.QueryValueEx(key, "PendingFileRenameOperations")[0]
+            except FileNotFoundError:
+                return []
+        try:
+            winreg.DeleteValue(key, "PendingFileRenameOperations")
+        except FileNotFoundError:
+            pass
+        if new:  # winreg cannot write the empty strings of a deletion
+            import ctypes
+            data = ("\0".join(new) + "\0\0").encode("utf-16-le")
+            check(ctypes.windll.advapi32.RegSetValueExW(ctypes.c_void_p(int(key)), "PendingFileRenameOperations", 0, 7, data, len(data)) == 0, "list written")
+
+
+def update_pending():
+    """In-app update while Windows still has files to delete at the next restart."""
+    say("-- in-app update: a file of the App is on the list")
+    me = Me()
+    folder = rf"{os.environ['LOCALAPPDATA']}\Programs\{PRODUCT}"
+    prefix = "\\??\\"
+    check(run(me, f"{release_file(OLD_VERSION)} /S /CurrentUser") == 0, "old version")
+    size = Path(folder, APP).stat().st_size
+    for lang, said in ((1028, "請重新開機後再安裝一次"), (1033, "Restart the PC, then install again")):
+        pending_list([prefix + rf"{folder}\mkcert.exe", ""])
+        p = me.start(f"{NEW} /SJLANG={lang} {UPDATE}")
+        w = window(said, 40)
+        check(bool(w), f"the window tells the user what to do ({lang})")
+        for x in [w] if w else setups():
+            x.shot(f"{'zh' if lang == 1028 else 'en'}-100-22-update-restart-first")
+            check(x.has(said), "and stays open")
+        check(Path(folder, APP).stat().st_size == size, "the old version is untouched")
+        press(ESC)
+        check(p.wait(15) not in (0, None), "can be closed, ends with an error")
+    say("-- in-app update: only other programs are on the list")
+    pending_list([prefix + r"C:\Program Files\Other\a.dll", "", prefix + rf"{folder}2\mkcert.exe", "", "*1" + prefix + r"C:\Config.Msi\a.rbf", ""])
+    check(run(me, f"{NEW} {UPDATE}") == 0, "updates")
+    check(ps(rf"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}').DisplayVersion") == NEW_VERSION, "new version is registered")
+    wait_for("App opened", apps, 20)
+    stop_apps()
+    pending_list([])
+    run(me, f'"{folder}\\uninstall.exe" /S')
+    time.sleep(6)
+
+
+def locked_file():
+    """A file of the App that another program has open: stop, or free it and go on."""
+    say("-- in-app update: a file is locked")
+    me = Me()
+    folder = rf"{os.environ['LOCALAPPDATA']}\Programs\{PRODUCT}"
+    check(run(me, f"{release_file(OLD_VERSION)} /S /CurrentUser") == 0, "old version")
+
+    def question():
+        for w in setups():
+            for h in w.controls():
+                if cls(h) == "Button" and text(h).replace("&", "") == "Retry":
+                    return w
+    for give_up in (True, False):
+        holder = lock(rf"{folder}\mkcert.exe")
+        p = me.start(f"{NEW} /SJLANG=1028 {UPDATE}")
+        w = wait_for("question", question, 40)
+        if not check(bool(w), "Windows' question about the file"):
+            dump()
+            holder.terminate()
+            return
+        w.shot(f"zh-100-{'26-file-locked' if give_up else '28-file-locked-again'}")
+        if give_up:
+            w.press_button(next(h for h in w.controls() if text(h).replace("&", "") == "Abort"))
+            time.sleep(1)
+            x = window("安裝沒有完成", 10)
+            if check(bool(x), "the window says that it did not finish"):
+                x.shot("zh-100-27-failed")
+                check(x.has("無法寫入 mkcert.exe"), f"and names the file {x.texts()}")
+                x.click("關閉")
+            check(p.wait(15) not in (0, None), "can be closed, ends with an error")
+            holder.terminate()
+            holder.wait()
+        else:
+            holder.terminate()
+            holder.wait()
+            w.press_button(next(h for h in w.controls() if text(h).replace("&", "") == "Retry"))
+            check(p.wait(60) == 0, "goes on after 'retry'")
+    wait_for("App opened", apps, 20)
+    stop_apps()
+    check(ps(rf"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}').DisplayVersion") == NEW_VERSION, "new version is registered")
+    say("-- uninstall: a file is locked")
+    holder = lock(rf"{folder}\mkcert.exe")
+    me.start(f'"{folder}\\uninstall.exe" /SJLANG=1028')
+    window(ZH["data"]).click(ZH["remove"])
+    w = window(ZH["removed"], 60)
+    if check(bool(w), "last page"):
+        check(Path(folder, "mkcert.exe").exists() and w.has(f"還有檔案留在 {folder}"), f"says that files are left {w.texts()}")
+        w.shot("zh-100-49-uninstall-files-left")
+        w.click(ZH["close"])
+    holder.terminate()
+    holder.wait()
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def msi_folder():
+    """The folder that the .msi noted is only used when the App is there."""
+    msi = f'msiexec.exe /i {release_file(OLD_VERSION, "msi")} /qn /norestart'
+    own = r"C:\sjmsi\Shioaji Pro"
+    say("-- a wrong note")
+    run(Me(), msi)
+    Path(r"C:\sjwrong").mkdir(exist_ok=True)
+    note = rf"'HKCU:\SOFTWARE\sinotrade\{PRODUCT}'"
+    check(ps(f"(Get-ItemProperty {note}).InstallDir").rstrip("\\") == PF, "the .msi noted its folder")
+    ps(rf"Set-ItemProperty {note} InstallDir 'C:\sjwrong'")
+    check(run(Me(), f"{NEW} /S") == 0, "installed")
+    check(Path(PF, APP).exists() and not os.listdir(r"C:\sjwrong"), "in Program Files, not in the noted folder")
+    run(Me(), f'"{PF}\\uninstall.exe" /S')
+    time.sleep(6)
+    say("-- an .msi copy in an own folder stays there")
+    run(Me(), f'{msi} INSTALLDIR="{own}"')
+    check(Path(own, APP).exists(), "the .msi uses the own folder")
+    check(run(Me(), f"{NEW} /S") == 0, "installed")
+    check(Path(own, APP).exists() and not Path(PF, APP).exists(), "same folder as before")
+    run(Me(), f'"{own}\\uninstall.exe" /S')
+    time.sleep(6)
 
 
 SCENARIOS = {

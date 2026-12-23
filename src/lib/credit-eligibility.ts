@@ -57,8 +57,9 @@ export function loadCreditEnquire(contract: ContractKey, opts?: { fresh?: boolea
     if (hit) return hit;
     const p = apiPost<CreditEnquire[]>('/api/v1/data/credit_enquire', {
         contracts: [{ security_type: contract.security_type, exchange: contract.exchange, code: contract.code }],
-    // 只採用這一檔的回覆：沒有對應的列＝無法確認（不拿別檔的 0 來擋）
-    }).then(rows => (Array.isArray(rows) ? rows.find(r => r?.stock_id === contract.code) : undefined));
+    // 只採用這一檔的總計列（system＝ALL），不看地區列也不加總：沒有總計列＝無法確認
+    // （不拿別檔或某一區的 0 來擋）
+    }).then(rows => (Array.isArray(rows) ? rows.find(r => r?.stock_id === contract.code && r.system === 'ALL') : undefined));
     cache.set(key, p);
     p.catch(() => { if (cache.get(key) === p) cache.delete(key); });
     // 重新查到的結果通知畫面（例如點擊時重查發現額度已恢復）

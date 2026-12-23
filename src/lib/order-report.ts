@@ -10,6 +10,7 @@
 // normalizeOrderEvent unwraps that (and tolerates legacy flat payloads) into
 // a discriminated union every consumer can rely on.
 
+import { isRefusalReport } from './order-refusal';
 import { hasOrderNo } from './order-status-label';
 import type { Action } from './types/order';
 import { fmtInt, fmtPrice } from './utils/format';
@@ -94,11 +95,11 @@ export function isExchangeReturn(r: OrderReport): boolean {
 export function orderFailureTitle(r: OrderReport): string {
     if (r.market !== 'us') {
         if (isExchangeReturn(r)) return '交易所退單';
-        if (r.opType === 'Cancel') return '刪單失敗';
-        if (r.opType === 'UpdatePrice') return '改價失敗';
-        if (r.opType === 'UpdateQty') return '減量失敗';
+        if (r.opType === 'Cancel') return '刪單被拒';
+        if (r.opType === 'UpdatePrice') return '改價被拒';
+        if (r.opType === 'UpdateQty') return '減量被拒';
     }
-    return '委託失敗';
+    return r.opType === 'New' && r.failed && !isRefusalReport(r) ? '委託結果未確認' : '委託失敗';
 }
 
 type Rec = Record<string, unknown>;
@@ -312,7 +313,7 @@ function orderMeta(r: OrderReport): string {
     const spec = r.market === 'us'
         ? ['美股', r.timeInForce, r.priceType && !['LMT', 'MKT'].includes(r.priceType) ? r.priceType : ''].filter(Boolean).join(' ')
         : [r.orderType, cond].filter(Boolean).join(' ');
-    return [spec, r.ordno ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
+    return [spec, hasOrderNo(r.ordno, r.id) ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
         .filter(Boolean)
         .join(' ｜ ');
 }
@@ -329,7 +330,7 @@ export function describeOrderReport(r: OrderEventReport, remaining?: number): Re
         ]
             .filter(Boolean)
             .join(' ');
-        const meta = [r.ordno ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
+        const meta = [hasOrderNo(r.ordno, r.tradeId) ? `委託書號 ${r.ordno}` : '', timeText(r.ts)]
             .filter(Boolean)
             .join(' ｜ ');
         return {
@@ -402,7 +403,7 @@ export function describeOrderReport(r: OrderEventReport, remaining?: number): Re
     }
 
     const meta = orderMeta(r);
-    const reserved = isFuturesReservation(r) && !hasOrderNo(r.ordno);
+    const reserved = isFuturesReservation(r) && !hasOrderNo(r.ordno, r.id);
     return {
         kind: reserved ? 'info' : 'ok',
         title: `${reserved ? '委託預約中' : OP_TITLE[r.opType] ?? '委託回報'} ${r.code}`,

@@ -8,6 +8,7 @@ export function serverStartErrorIcon(error: ServerStartError): LucideIcon {
         case 'sidecar_missing': return FileX2;
         case 'port_in_use': return Plug;
         case 'sidecar_exited': return SquareTerminal;
+        case 'login_limited': return Timer;
         case 'auth_failed': return KeyRound;
         case 'account_setup': return UserRoundCog;
         case 'ca_cert': return ShieldAlert;

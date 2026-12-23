@@ -41,13 +41,15 @@ const renderOdd = async () => {
 };
 
 beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-22T13:29:00+08:00')); // 行情那天
     m.odd = undefined; m.protectPrice = undefined;
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 });
-afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => view?.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it('開盤前的試撮：不當成交價、不置中、不當觸價參考，沒有「最近撮合」，標「試撮」', async () => {
     m.odd = { tick: tick(120, '08:45:05.000000', true), bidask: book('08:45:05.000000', true), lastDir: 0, seq: 2, flashSeq: 0 };

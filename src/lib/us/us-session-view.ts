@@ -95,6 +95,13 @@ export interface UsMainLine {
     prevClose?: boolean;
 }
 
+/** 清單小走勢圖的基準線：主行漲跌所對的參考價，線的顏色才和列上的漲跌一致（標「昨收」時就是昨收，平盤色） */
+export function usLineReference(main: UsMainLine | null | undefined): number | undefined {
+    if (!main) return undefined;
+    if (main.chg !== undefined) return main.price - main.chg;
+    return main.prevClose ? main.price : undefined;
+}
+
 export type UsExtSession = 'PreMarket' | 'AfterHours' | 'Overnight';
 
 export interface UsExtLine {

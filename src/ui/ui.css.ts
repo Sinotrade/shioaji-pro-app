@@ -1,7 +1,7 @@
 // src/ui/ui.css.ts — src/ui 元件自己的樣式（shadcn/ui new-york 的外觀、交易終端的密度；
 // 分段按鈕用 components/controls.css.ts 的 segment，下拉選單的按鈕用 controls.css.ts 的 selectButton）
 
-import { createVar, globalStyle, keyframes, style } from '@vanilla-extract/css';
+import { createVar, fallbackVar, globalStyle, keyframes, style } from '@vanilla-extract/css';
 import * as controls from '../components/controls.css';
 import { REDUCED_MOTION, TOUCH } from '../lib/breakpoints';
 import { concentric } from '../lib/radius';
@@ -465,6 +465,27 @@ export const editorTabButton = style({
     },
     // 觸控時分頁本身至少 44×44（只有短名稱、沒有圖示時也一樣）
     '@media': { [TOUCH]: { minWidth: '44px', minHeight: '44px', justifyContent: 'center' } },
+});
+
+// 改名中：分頁維持開始改名時的寬度（元件寫在 style），太短的標題至少 10rem 才打得下字；
+// 分頁列比這還窄時不超過分頁列（editorTabRoom 由元件量），游標才不會跑到看不到的地方
+export const editorTabRoom = createVar();
+globalStyle(`${editorTab}[data-renaming]`, {
+    minWidth: `min(10rem, ${fallbackVar(editorTabRoom, '10rem')})`,
+    maxWidth: `min(13rem, ${fallbackVar(editorTabRoom, '13rem')})`,
+});
+
+export const editorTabRename = style({
+    selectors: {
+        // 疊在 controls.css.ts 的 input 上：字和分頁標題一樣，焦點外框畫在裡面（分頁列會捲動，畫在外面會被切掉）
+        [`${editorTab} &`]: {
+            flex: 1,
+            minWidth: 0,
+            marginRight: vars.space[3],
+            padding: `0 ${vars.space[2]}`,
+        },
+        [`${editorTab} &:focus-visible`]: { boxShadow: `inset 0 0 0 1px ${vars.color.accent}` },
+    },
 });
 
 export const editorTabIcon = style({ display: 'inline-flex', flexShrink: 0 });

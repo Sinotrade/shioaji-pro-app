@@ -1,4 +1,5 @@
-import { isSharedOrder, SharedOrderError } from './shared-order';
+import { bookNo, hasBookNo, isSharedOrder, otherBookNo, SharedOrderError } from './shared-order';
+import { sameTradingDay } from './conditional/session';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
 import { getApiBase, isTauri } from './runtime';
@@ -7,15 +8,18 @@ import { isAgentHarnessEnabled } from './agent-harness-state';
 import { isMainWindow } from './main-window-commands';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { noteMutationIntent } from './mutation-intent';
+import { guardQtyChange } from './qty-change-guard';
 import { isOddLot, ODD_LOT_NO_PRICE_UPDATE, stockOrderProblem } from './odd-lot';
 import { noLimitOrderProblem } from './no-limit';
 import { warrantOrderProblem } from './warrant-rules';
 import { futuresOrderProblem } from './order-conditions';
 import { markConfirmedCancellation, observeTradeMutation, onTradeMutation, type CancelWait } from './trade-mutations';
-import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
+import { createCancelBatch, isCancelUnconfirmed, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
+import { unbookedKind } from './order-status-label';
 import { isResultUnknown, rememberSent, resultUnknownError, withUnknownResult, type SentOrder } from './order-refusal';
+import { reconcileAfterUnknownOutcome } from './order-outcome';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
 import { beginServerInfoRequest, captureServerMode, knownServerInfo, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
@@ -23,6 +27,7 @@ import { beginServerInfoRequest, captureServerMode, knownServerInfo, observeServ
 
 import { accountFor, getAccountState } from './account-store';
 import { apiDelete, apiGet, apiGetWithStatus, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
+import { confirmedAnswer, sameMembers, sameStored, stillListed, WatchlistWriteError } from './watchlist-confirm';
 import { isExpiredMember } from './watchlist-expired';
 import {
     registerCapabilitySubscription,
@@ -1036,7 +1041,12 @@ export function sendOrderMutation<T>(
         assertAccountCurrent();
         opts?.beforeDispatch?.();
     };
-    return apiPost<T>(path, body, { ...opts, beforeDispatch });
+    return apiPost<T>(path, body, { ...opts, beforeDispatch }).catch((e: unknown) => { throw withSentFrom(e, account); });
+}
+/** An error says which account it was sent from: after an unknown result only
+ * that one is read again. */
+function withSentFrom(e: unknown, account: Account | undefined): unknown {
+    return account && e && typeof e === 'object' ? Object.assign(e, { sentFrom: account }) : e;
 }
 
 // R1/R2 continuous-month aliases are data-only — orders must target the
@@ -1069,6 +1079,16 @@ function ensureAccepted<
     return t;
 }
 
+// 被風控擋下的證券委託可能和預約單回一樣的欄位，只差在 msg（unbookedKind）。
+// 不是預約單的文字就不當成已送出：照「結果不確定」處理，顯示原因、更新委託一次。
+// 委託列已先記下，回報或更新委託會決定它的狀態。
+function ensureStockOutcome(trade: Trade): Trade {
+    if (unbookedKind(trade) === 'unconfirmed') {
+        throw resultUnknownError(trade);
+    }
+    return trade;
+}
+
 const sentOrder = (code: string, { action, price, quantity, price_type, custom_field, order_lot, order_cond }: FuturesOrderReq & Partial<Pick<StockOrderReq, 'order_lot' | 'order_cond'>>
     | StockOrderReq): SentOrder => ({ at: Date.now(), code, action, price, quantity, price_type, custom_field, order_lot, order_cond });
 
@@ -1076,7 +1096,7 @@ const sentOrder = (code: string, { action, price, quantity, price_type, custom_f
  * later report or 更新委託 corrects the same row. */
 const answeredTrade = (account: Account | undefined) => (trade: Trade): Trade => {
     if (isResultUnknown(trade, true) && trade.order?.id) observeTradeResponse(withUnknownResult(trade, true), account);
-    return ensureAccepted(trade);
+    try { return ensureAccepted(trade); } catch (e) { throw withSentFrom(e, account); }
 };
 
 // `account` routes the order to an explicit account (split orders / 分倉);
@@ -1106,8 +1126,8 @@ export function placeStockOrder(
         stock_order: { ...order, account: selected },
     }, selected, opts).then(answeredTrade(selected)).then(trade => {
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
-        noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
-        return observeTradeResponse(trade, selected);
+        noteStockOrderConditions(selected, { id: trade.order?.id, seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
+        return ensureStockOutcome(observeTradeResponse(trade, selected));
     })).finally(requestDone);
 }
 
@@ -1122,7 +1142,9 @@ export function placeFuturesOrder(
     const problem = futuresOrderProblem(order);
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('F');
-    return rememberSent(sentOrder(orderableKey(contract).code, order), sendOrderMutation<Trade>('/api/v1/order/place_order', {
+    // Production lists futures and options without custom_field: a tag cannot
+    // tell a 鋪單 order from a 觸價單 order with the same content.
+    return rememberSent(sentOrder(orderableKey(contract).code, { ...order, custom_field: undefined }), sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
         futures_order: { ...order, account: selected },
     }, selected, opts).then(answeredTrade(selected)).then(trade => observeTradeResponse(trade, selected)));
@@ -1168,6 +1190,23 @@ async function tracedMutation(kind: OrderTraceKind, tradeId: string, run: (trace
         { cancel: kind === 'cancel' || kind === 'cancel_verified', wait }));
 }
 
+const DAY_S = 86400;
+/** When an order was placed. A futures list row keeps only the time of day and
+ * takes the date of the query (UTC), so a night order read after 08:00 is
+ * dated a day late, i.e. in the future: take that day off again. (A row kept
+ * on screen until that time the next evening is no longer in the future: then
+ * only the seqno, the terms and the minute tell it from a new order.) */
+function placedAt(ts: number | undefined, futures: boolean): number {
+    if (!ts || !Number.isFinite(ts)) return 0;
+    return futures && ts > Date.now() / 1000 + 60 ? ts - DAY_S : ts;
+}
+/** Same trading day and same time of day (within a minute). Stocks change day at 14:30, futures at 15:00. */
+function samePlacement(a: number, b: number, futures: boolean): boolean {
+    const apart = Math.abs(a - b) % DAY_S;
+    const shift = futures ? 0 : 1800;
+    return Math.min(apart, DAY_S - apart) <= 60 && sameTradingDay((a + shift) * 1000, (b + shift) * 1000);
+}
+
 async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | null = null): Promise<{ base: string; tradeId: string; trade: Trade; account: Account; tradingState: typeof import('./trading-state') }> {
     const base = getApiBase();
     const query = createAccountQuery();
@@ -1191,8 +1230,8 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
     traceTrade(trace, trade, trade.account ?? trade.order.account ?? account);
     traceSet(trace, { reconcile: { ran: false } });
     if (hasOrdersBaseline()) return { base, tradeId, trade, account: account!, tradingState };
-    const seqno = trade.order.seqno?.trim();
-    const ordno = trade.order.ordno?.trim();
+    const seqno = hasBookNo(trade.order.seqno) ? trade.order.seqno!.trim() : '';
+    const ordno = bookNo(trade.order);
     if (!seqno && !ordno) refuse('伺服器委託基準未建立且委託缺少序號，請先手動更新委託；未送出改刪單');
     // The read only has to find trade_ids on the current sidecar instance, so
     // any authoritative read of this account started after the baseline was
@@ -1205,14 +1244,29 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
         catch (error) { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { mutationNotStarted: true }); }
     };
     const code = (t: Trade) => t.contract.target_code || t.contract.code;
+    // Our order has no number of its own yet: a seqno alone may be another
+    // order's, so the terms, the trading day and the time must agree too. The
+    // same id proves no more than the seqno it is made of; a row with another
+    // id must also have our price type and, for stocks, credit condition.
+    const sameUnnumbered = (r: Trade) => {
+        const sameId = r.order.id === trade.order.id;
+        const [ours, theirs] = [trade, r].map(t => placedAt(t.status.order_ts, futures));
+        return r.order.quantity === trade.order.quantity
+            && (futures || r.order.order_lot === trade.order.order_lot)
+            && (sameId || (r.order.price_type === trade.order.price_type && (futures || r.order.order_cond === trade.order.order_cond)))
+            && !!ours && !!theirs && samePlacement(ours, theirs, futures);
+    };
     const resolveId = (rows: Trade[]) => {
         query.assertCurrent();
-        const candidates = rows.filter(r => (!r.order.account || (r.order.account.broker_id === account!.broker_id && r.order.account.account_id === account!.account_id))
+        let candidates = rows.filter(r => (!r.order.account || (r.order.account.broker_id === account!.broker_id && r.order.account.account_id === account!.account_id))
             && ((seqno && r.order.seqno === seqno) || (ordno && r.order.ordno === ordno)));
         if (candidates.some(t => isSharedOrder({ order: t.order, account: account! }))) throw new SharedOrderError();
+        if (!ordno && candidates.some(r => r.order.id === trade.order.id)) candidates = candidates.filter(r => r.order.id === trade.order.id);
         const found = candidates[0];
         if (candidates.length !== 1 || !found
-            || (seqno && found.order.seqno && found.order.seqno !== seqno) || (ordno && found.order.ordno && found.order.ordno !== ordno)
+            // ours has its number: a row without one is not proven to be ours
+            || (ordno ? !bookNo(found.order) : !sameUnnumbered(found))
+            || (seqno && found.order.seqno && found.order.seqno !== seqno) || otherBookNo(found.order, ordno)
             || found.order.action !== trade.order.action || code(found) !== code(trade)
             || remainingWorkingOrderQuantity(found) <= 0 || !found.order.id) return null;
         return found;
@@ -1227,7 +1281,7 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
             resolved_trade_id_changed: !!found && found.order.id !== tradeId,
             person_id_present_after: !!after?.person_id } });
     }
-    if (!found) refuse('伺服器重新對帳後找不到可操作的同筆委託，未送出改刪單');
+    if (!found) refuse('伺服器重新對帳後無法確定是同一筆委託，未送出改刪單；請更新委託，核對後再操作');
     return { base, tradeId: found!.order.id, trade, account: account!, tradingState };
 }
 
@@ -1281,6 +1335,7 @@ export function cancelVerifiedOrder(
         if (!tradeId) refuse('缺少委託編號，未送出刪單');
         const type = account.account_type as 'S' | 'F';
         const query = createAccountQuery();
+        const sentAt = Date.now();
         await sendOrderMutation<Trade>('/api/v1/order/cancel_order', { trade_id: tradeId }, account, {
             onResponse: traceResponse(trace, opts?.onResponse),
             beforeDispatch: () => {
@@ -1303,9 +1358,9 @@ export function cancelVerifiedOrder(
             },
             readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh, ...(opts?.readTimeoutMs ? { waitWarrants: false } : {}) })),
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
-        }, { readTimeoutMs: opts?.readTimeoutMs });
+        }, { readTimeoutMs: opts?.readTimeoutMs }).catch(cancelRefused({ ...row, account }, sentAt));
         query.assertCurrent();
-        return markConfirmedCancellation({ ...trade, account });
+        return markConfirmedCancellation({ ...trade, account }, row);
     });
 }
 
@@ -1322,6 +1377,14 @@ export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeS
     return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse, waitForUpdate }).finally(() => onSettled?.())));
 }
 
+/** 回讀沒有確認取消：收過這次刪單被拒絕的回報，就說被拒絕與原因，不說未確認。 */
+const cancelRefused = (row: Trade & { account: Account }, sentAt: number) => async (error: unknown): Promise<never> => {
+    const reason = isCancelUnconfirmed(error)
+        ? await import('./order-op-report').then(({ refusalSince }) => refusalSince(row, 'Cancel', sentAt)).catch(() => undefined) : undefined;
+    if (reason !== undefined) reconcileAfterUnknownOutcome(); // 清掉「刪單結果待確認」
+    throw reason === undefined ? error : Object.assign(new Error(reason), { orderRefused: true as const, cause: error });
+};
+
 function observeCancel(
     tradeId: string,
     opts: { agentInitiated?: boolean; agentCallId?: string; agentAuto?: boolean; onResponse?: (res: Response) => void },
@@ -1336,6 +1399,7 @@ function observeCancel(
         const { account } = target;
         const { cancelCacheTrusted, locallyCancelled } = target.tradingState;
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
+        const sentAt = Date.now();
         await sendOrderMutation<Trade>(
             '/api/v1/order/cancel_order',
             { trade_id: target.tradeId },
@@ -1366,13 +1430,13 @@ function observeCancel(
             readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh })),
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
             batch,
-        });
+        }).catch(cancelRefused({ ...target.trade, account }, sentAt));
         query.assertCurrent();
         // A trade_id re-resolved after a sidecar restart is the same order the
         // caller named; report it under the caller's id so the App's row and
         // the Agent's order_id match. Status and quantities are the broker's.
         const confirmed = target.tradeId === tradeId ? trade : { ...trade, order: { ...trade.order, id: tradeId } };
-        return markConfirmedCancellation({ ...confirmed, account });
+        return markConfirmedCancellation({ ...confirmed, account }, before);
     }, wait);
 }
 
@@ -1446,11 +1510,13 @@ export function updateOrderQty(tradeId: string, quantity: number) {
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_qty');
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
-        noteMutationIntent(tradeId, { kind: 'qty', quantity });
-        return sendOrderMutation<Trade>('/api/v1/order/update_qty', {
-        trade_id: target.tradeId,
-        quantity,
-    }, target.account, { onResponse: traceResponse(trace) }); });
+        return guardQtyChange(target.account, tradeId, target.trade.status.cancel_quantity, () => {
+            noteMutationIntent(tradeId, { kind: 'qty', quantity });
+            return sendOrderMutation<Trade>('/api/v1/order/update_qty', {
+                trade_id: target.tradeId,
+                quantity,
+            }, target.account, { onResponse: traceResponse(trace) });
+        }); });
 }
 
 // Explicit account selector — omitted resolves the store's selected account.
@@ -1988,57 +2054,126 @@ export function fetchWatchlists() {
     return apiGet<ServerWatchlist[]>('/api/v1/watchlist');
 }
 
-export function createWatchlist(
-    name: string,
-    contracts: ContractBase[],
-) {
-    return apiPost<ServerWatchlist>('/api/v1/watchlist', {
-        name,
-        contracts: contracts.map(watchlistContractKey),
+const watchlistPath = (id: string) => `/api/v1/watchlist/${id}`;
+
+/**
+ * 清單寫入沒收到回應（斷線、逾時、5xx）：可能已經寫入，只是不知道結果。
+ * 4xx 與確定沒送出的（送出前擋下、NotConnected）照原樣丟出，那些沒有寫入。
+ */
+function answered<T>(write: Promise<T>): Promise<T> {
+    return write.catch((error: unknown) => {
+        const { status, mutationNotStarted, errorCode } = (error ?? {}) as { status?: unknown; mutationNotStarted?: unknown; errorCode?: unknown };
+        if (mutationNotStarted === true || (typeof status === 'number' && status >= 400 && status < 500) ||
+            errorCode === 'NotConnected' || String((error as Error | null)?.message).includes('NotConnected')) throw error;
+        throw new WatchlistWriteError('unconfirmed', '沒有收到伺服器的結果');
     });
 }
 
-export function syncWatchlist(id: string, contracts: ContractBase[]) {
-    return apiPut<ServerWatchlist>(`/api/v1/watchlist/${id}`, {
-        contracts: contracts.map(watchlistContractKey),
+/** 新清單的 id 由伺服器給：不能是空的，內容要和送出的一樣 */
+async function postWatchlist(name: string, contracts: (ServerWatchlistContract | ReturnType<typeof watchlistContractKey>)[]): Promise<ServerWatchlist> {
+    const created = await answered(apiPost<ServerWatchlist>('/api/v1/watchlist', { name, contracts })).catch((error: unknown) => {
+        // 同名清單已存在：伺服器拒絕，原有的清單沒有變
+        if ((error as { status?: unknown } | null)?.status === 400 && String((error as Error).message).includes('名稱已存在')) {
+            throw new WatchlistWriteError('duplicate', `已有名為「${name}」的清單`);
+        }
+        throw error;
     });
+    return confirmedAnswer(created, created?.id, (saved) => sameStored(saved, contracts));
 }
 
-export function addWatchlistContracts(id: string, contracts: ContractBase[]) {
-    return apiPost<ServerWatchlist>(`/api/v1/watchlist/${id}/contracts`, {
-        contracts: contracts.map(watchlistContractKey),
-    });
+export async function createWatchlist(name: string, contracts: ContractBase[]) {
+    return postWatchlist(name, contracts.map(watchlistContractKey));
 }
 
-export function removeWatchlistContracts(id: string, contracts: ContractBase[]) {
-    return apiDelete<ServerWatchlist>(`/api/v1/watchlist/${id}/contracts`, {
-        contracts: contracts.map(watchlistContractKey),
-    });
+export async function syncWatchlist(id: string, contracts: ContractBase[]) {
+    const sent = contracts.map(watchlistContractKey);
+    return confirmedAnswer(await answered(apiPut<ServerWatchlist>(watchlistPath(id), { contracts: sent })), id,
+        (saved) => sameMembers(saved, sent));
 }
 
-export function deleteWatchlist(id: string) {
-    return apiDelete<unknown>(`/api/v1/watchlist/${id}`);
+/** 回應裡可能只有一部分：是否都加入由呼叫端核對 */
+export async function addWatchlistContracts(id: string, contracts: ContractBase[]) {
+    const sent = contracts.map(watchlistContractKey);
+    return confirmedAnswer(await answered(apiPost<ServerWatchlist>(`${watchlistPath(id)}/contracts`, { contracts: sent })), id);
 }
+
+/** 對不到的商品伺服器不會報錯，只能從回應的內容看出還在不在 */
+export async function removeWatchlistContracts(id: string, contracts: ContractBase[]) {
+    const sent = contracts.map(watchlistContractKey);
+    return confirmedAnswer(await answered(apiDelete<ServerWatchlist>(`${watchlistPath(id)}/contracts`, { contracts: sent })), id, (left) => !contracts.some((contract) => stillListed(left, contract)));
+}
+
+/** 回應的 id 不對（清單不存在或伺服器出錯都是 200、id 空白）就重讀，確定不在了才算刪除 */
+export async function deleteWatchlist(id: string): Promise<void> {
+    const answer = await answered(apiDelete<ServerWatchlist | null>(watchlistPath(id)));
+    if (answer?.id === id) return;
+    const lists = await fetchWatchlists().catch(() => []);
+    // 讀到空的可能是伺服器出錯，不能證明已刪除
+    if (!lists.length || lists.some((list) => list.id === id)) {
+        throw new WatchlistWriteError('unconfirmed', '伺服器沒有確認清單已刪除');
+    }
+}
+
+const RENAME_READS = 3;
+const RENAME_READ_GAP_MS = 500;
 
 // the server has no rename endpoint (PUT ignores `name`) — recreate the
 // list under the new name with the same contracts, then drop the old id.
 // Contracts are already in wire format so they round-trip untouched.
+// The old list is deleted only after a fresh read shows the new one complete
+// and the old one unchanged since `seen` (the server copy this rename is based
+// on); otherwise both stay. A doubtful new list is never cleaned up here.
 // Once the new list exists, a failed delete of the old id is reported as
 // `oldDeleted: false` rather than thrown: throwing would leave a duplicate
 // whose name blocks the retry. Never roll back by deleting the new list.
 export async function renameWatchlist(
     list: ServerWatchlist,
     name: string,
-): Promise<ServerWatchlist & { oldDeleted: boolean }> {
-    const created = await apiPost<ServerWatchlist>('/api/v1/watchlist', {
-        name,
-        contracts: list.contracts,
-    });
-    const drop = () => apiDelete<unknown>(`/api/v1/watchlist/${list.id}`);
-    // 404 on the retry means the first delete did go through.
-    const oldDeleted = await drop().catch(drop).then(
-        () => true,
-        (error: unknown) => (error as { status?: unknown } | null)?.status === 404,
-    );
-    return { ...created, oldDeleted };
+    seen: ServerWatchlist = list,
+    /** 上一次用這個名稱改名已送出建立、但沒能確認：伺服器上有完整的那一份就接著做完 */
+    resume = false,
+): Promise<ServerWatchlist & { oldDeleted: boolean; oldChanged?: true }> {
+    const before = await fetchWatchlists();
+    // 空的回應可能是伺服器出錯，還沒寫入任何東西就停
+    if (!before.length) throw new Error('讀不到伺服器上的清單');
+    const taken = before.find((other) => other.id !== list.id && other.name === name);
+    const resumed = resume && taken && sameStored(taken.contracts, list.contracts) ? taken : undefined;
+    if (taken && !resumed) {
+        throw new WatchlistWriteError('duplicate', `已有名為「${name}」的清單`);
+    }
+    const old = before.find((other) => other.id === list.id);
+    if (!old || !sameMembers(old.contracts, seen.contracts)) {
+        throw new WatchlistWriteError('changed', '清單剛在其他地方變更');
+    }
+    const id = resumed?.id ?? (await postWatchlist(name, list.contracts)).id;
+    if (id === list.id) throw new WatchlistWriteError('unconfirmed', '新清單和原清單是同一份');
+    /** 新清單完整時回傳它與原清單（已不在＝undefined）；無法證明就回 null */
+    const compare = async () => {
+        const lists = await fetchWatchlists().catch(() => []);
+        const created = lists.find((other) => other.id === id);
+        return created && created.name === name && sameStored(created.contracts, list.contracts)
+            ? { created, still: lists.find((other) => other.id === list.id) } : null;
+    };
+    let now = await compare();
+    for (let read = 1; !now && read < RENAME_READS; read++) {
+        await new Promise((resolve) => setTimeout(resolve, RENAME_READ_GAP_MS));
+        now = await compare();
+    }
+    if (!now) throw new WatchlistWriteError('unconfirmed', '無法確認新清單的內容');
+    const { created } = now;
+    // 每次送出刪除前都重新比對：第一次失敗之後，原清單可能又被別處改過
+    for (let attempt = 1; now; attempt++) {
+        if (!now.still) return { ...now.created, oldDeleted: true };
+        if (!sameMembers(now.still.contracts, seen.contracts)) return { ...now.created, oldDeleted: false, oldChanged: true };
+        try {
+            await deleteWatchlist(list.id);
+            return { ...now.created, oldDeleted: true };
+        } catch (error) {
+            // 404 means an earlier delete did go through.
+            if ((error as { status?: unknown } | null)?.status === 404) return { ...now.created, oldDeleted: true };
+            if (attempt === 2) break;
+            now = await compare();
+        }
+    }
+    return { ...created, oldDeleted: false };
 }

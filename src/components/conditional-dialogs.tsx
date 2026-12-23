@@ -10,7 +10,7 @@ import type { AccountRef } from '../lib/bracket-core';
 import { accountTag, type CondRow } from '../lib/conditional/rows';
 import { closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
 import { flattenSummary, remainingText, runFlatten } from '../lib/conditional/runtime';
-import { isCloseUnknown, useFlattenLeftovers } from '../lib/conditional/flatten-leftovers';
+import { currentRemaining, isCloseUnknown, isCloseWaiting, useFlattenLeftovers } from '../lib/conditional/flatten-leftovers';
 import { inStockClosingAuction, remainingScopes } from '../lib/conditional/flatten-text';
 import { currentProtectionEnv } from '../lib/protection-env';
 import { captureServerMode } from '../lib/server-info-store';
@@ -213,17 +213,21 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     // #661 a close without an answer may stand: 再平倉 leaves it out until it is checked
     useFlattenLeftovers();
     const codes = (list: readonly { code: string }[]) => [...new Set(list.map(o => o.code))].join('、');
-    const unchecked = (result?.remaining ?? []).filter(o => isCloseUnknown(o, runEnv.current));
+    // a close sent into the 13:30 match ends after this result was shown
+    const remaining = currentRemaining(result?.remaining ?? [], runEnv.current);
+    const unchecked = remaining.filter(o => isCloseUnknown(o, runEnv.current));
+    const waiting = remaining.filter(o => isCloseWaiting(o, runEnv.current));
     const uncheckedCloses = closes.filter(o => isCloseUnknown(o, currentProtectionEnv()));
     const retryRemaining = () => {
-        if (!result?.remaining.length || !settled()) return;
+        if (!result || !settled()) return;
         // only where it ran: another server / mode never gets these closes
         if (runEnv.current !== currentProtectionEnv()) {
             setError('伺服器或模擬／正式模式已和全平時不同，未再平倉；請重新開啟全平並取消預覽');
             return;
         }
-        const left = result.remaining.filter(o => isCloseUnknown(o, runEnv.current));
-        const again = result.remaining.filter(o => !left.includes(o));
+        const now = currentRemaining(result.remaining, runEnv.current);
+        const left = now.filter(o => isCloseUnknown(o, runEnv.current) || isCloseWaiting(o, runEnv.current));
+        const again = now.filter(o => !left.includes(o));
         if (!again.length) return;
         setBusy(true);
         setError(null);
@@ -246,7 +250,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
             footer={result ? (
                 <>
                     <span className={styles.grow} />
-                    {result.remaining.length > unchecked.length && (
+                    {remaining.length > unchecked.length + waiting.length && (
                         <button type='button' className={styles.button.dangerSolid} disabled={busy} onClick={retryRemaining}
                             title='重新查詢委託與持倉後，平倉剩餘部位'>
                             {busy ? '處理中…' : '再平倉剩餘部位'}
@@ -273,8 +277,9 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                     <span>
                         {/* 未平倉的部位只在下面那行寫一次 */}
                         {reveal(flattenSummary({ ...result, remaining: [] }))}
-                        {result.remaining.length > 0 && <><br /><b className={styles.tone.err}>{reveal(remainingText(result).join('；'))}</b>（已列入需要你處理）</>}
+                        {remaining.length > 0 && <><br /><b className={styles.tone.err}>{reveal(remainingText({ remaining }).join('；'))}</b>（已列入需要你處理）</>}
                         {unchecked.length > 0 && <><br /><b className={styles.tone.warn}>{codes(unchecked)} 前一張平倉結果不明，請先核對委託</b>（在條件單面板按「我已核對」後才能再平倉）</>}
+                        {waiting.length > 0 && <><br /><span className={styles.tone.warn}>{codes(waiting)} 的平倉委託還在等撮合，結束前不能再平倉</span></>}
                     </span>
                 </div>
             ) : loading ? (

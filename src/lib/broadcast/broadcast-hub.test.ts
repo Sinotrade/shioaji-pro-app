@@ -1228,6 +1228,20 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         await flush();
     });
 
+    it('預約單的書號都是 00000，不沿用別張單的名稱', async () => {
+        const settings = await import('./broadcast-settings');
+        settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
+        await flush();
+        mocks.speak.mockClear();
+        for (const [code, name] of [['2603', '長榮'], ['2330', '']])
+            for (const cb of mocks.orderListeners)
+                cb({ kind: 'order', market: 'stock', opType: 'New', opCode: '00', failed: false, code, name, action: 'Buy',
+                    price: 262, quantity: 1, ordno: '00000', ocType: '', orderLot: 'Common', cancelQuantity: 0, modifiedPrice: 0 });
+        await flush();
+        const said = mocks.speak.mock.calls.map(c => String(c[0]));
+        expect(said.filter(s => s.includes('長榮'))).toHaveLength(1);
+    });
+
     it('股票播報用合約名稱，成交句靠 ordno 備忘（期貨仍念代號）', async () => {
         // 實測依據 2026-12-07 10:15 的 trace：股票回報 name=（空）、cache=長榮；
         // 成交回報沒有 name 欄位 → 只能沿用同一筆委託的名稱。

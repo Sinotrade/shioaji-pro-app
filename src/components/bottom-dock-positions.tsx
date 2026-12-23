@@ -372,7 +372,7 @@ export function PositionsPane({
                 title: mode2 === 'close' ? (notSent ? '平倉未成立（未送出或被券商拒絕）' : '平倉未完整確認') : (notSent ? '反手未成立（未送出或被券商拒絕）' : '反手未完整確認'),
                 body: notSent ? (e instanceof Error ? e.message : String(e)) : `可能已有部分委託送出或結果未知，請手動核對，勿直接重送。${e instanceof Error ? e.message : String(e)}`,
             });
-            if (!notSent) reconcileAfterUnknownOutcome();
+            if (!notSent) reconcileAfterUnknownOutcome(p.account);
         } finally {
             setBusyCode(null);
         }
@@ -385,6 +385,7 @@ export function PositionsPane({
         setBusy({ done: 0, total: targets.length });
         let ok = 0;
         let notSent = 0;
+        const unknownIn = new Set<AccountedPosition['account']>();
         let firstErr = '';
         const serverMode = captureServerMode();
         const watches = targets.map(watchRow);
@@ -394,6 +395,7 @@ export function PositionsPane({
                 ok++;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;
+                else unknownIn.add(p.account);
                 if (!firstErr) {
                     firstErr = isNoTradePermissionError(e)
                         ? `${p.code}: ${NO_TRADE_PERMISSION_TEXT}`
@@ -411,7 +413,7 @@ export function PositionsPane({
             title: ok === 0 && unknown === 0 ? '批次平倉未成立（未送出或被券商拒絕）' : '批次平倉請核對委託',
             body: `已送出 ${ok} 筆 / 未成立 ${notSent} 筆 / 未完整確認 ${unknown} 筆${unknown ? '；可能部分送出，勿直接重送' : ''}${firstErr ? `｜${firstErr}` : ''}`,
         });
-        if (unknown > 0) reconcileAfterUnknownOutcome();
+        for (const account of unknownIn) reconcileAfterUnknownOutcome(account);
         onChanged();
     };
 
@@ -606,7 +608,7 @@ export function PositionsPane({
                             <td className={styles.td}>
                                 <span className={styles.codeWithToggle}>
                                     {detail && <DetailToggle open={open} what='庫存明細' onToggle={() => toggleDetail(rowKey)} />}
-                                    <span className={styles.codeWithToggleCode}>{p.code}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
+                                    <span className={styles.codeWithToggleCode}>{p.code}{(p.reconcileReason || p.doubtful) && <small title={p.reconcileReason ?? '持倉可能還沒扣掉剛才的成交'}> 待對帳</small>}</span>
                                 </span>
                             </td>
                             {sz === 'wide' && (
@@ -769,7 +771,7 @@ export function PositionsPane({
                             <span onClick={(e) => e.stopPropagation()}>
                                 {selectionCell(p)}
                             </span>
-                            <span className={styles.cardCode}>{p.code}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
+                            <span className={styles.cardCode}>{p.code}{(p.reconcileReason || p.doubtful) && <small title={p.reconcileReason ?? '持倉可能還沒扣掉剛才的成交'}> 待對帳</small>}</span>
                             <span className={styles.cardName}>
                                 {names[p.code] ?? ''}
                             </span>

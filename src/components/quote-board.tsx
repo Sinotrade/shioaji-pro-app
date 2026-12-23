@@ -50,6 +50,7 @@ import { hasPriceLimits, limitsSameDay, limitStateOf, quoteReference } from '../
 import { useSessionValues } from '../hooks/use-session-values';
 import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { focusSector } from '../lib/sector-sync';
+import { confirmEmpty, noTimes, quotaMessage } from '../lib/quote-quota';
 import { fetchKbars, fetchSnapshots } from '../lib/shioaji';
 import { SECTOR_LABELS } from '../lib/stock-index';
 import {
@@ -303,7 +304,7 @@ export function QuoteBoard({
                 PREVIOUS_AMOUNT_RETRY_MS,
                 undefined,
                 isTransientError,
-            ).then((k) => {
+            ).then((k) => confirmEmpty(Promise.resolve(k), noTimes)).then((k) => {
                 const ohl = nightSessionOhl(k, nightWin!);
                 // 只看夜盤時段內的 K 判斷凌晨尾段有沒有缺（findKbarGap 有密度門檻，冷門合約不會誤判）
                 // 不含 05:00 後的收盤定盤寬限：那幾根會被 findKbarGap 歸到當天日盤自成一組，收盤後被誤判成缺尾段
@@ -335,7 +336,7 @@ export function QuoteBoard({
               ? '開盤為前一交易日 15:00 夜盤開盤；夜盤資料尚未齊全，高低與量可能不完整'
               : '開盤為前一交易日 15:00 夜盤開盤，高低與量含夜盤'
           : nightQuery.error
-            ? '夜盤資料取得失敗，開高低與量為日盤'
+            ? `${quotaMessage(nightQuery.error) ?? '夜盤資料取得失敗'}，開高低與量為日盤`
             : nightQuery.updatedAt !== null ? '夜盤時段沒有成交，開高低與量為日盤' : undefined;
     // 量的提示：全盤補到夜盤（或補不到）時和「開」用同一句註記；僅日盤、沒有夜盤的商品不寫
     const volNote = sessionNote;
