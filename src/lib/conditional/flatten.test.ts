@@ -313,6 +313,9 @@ describe('executeFlatten', () => {
             orders: [{ id: 'lots', unit: 1000 }, { id: 'odd', unit: 1 }] })]);
         placed('mkt');
         expect((await sell('2026-10-08T02:00:00Z', 1000)).r.closes).toEqual([expect.objectContaining({ rests: false, auction: false, orders: [{ id: 'mkt', unit: 1000 }] })]);
+        // S3 an odd remainder in the book does not take 再平倉 from the whole lots
+        placed('lots', 'odd');
+        expect((await sell('2026-10-08T02:00:00Z', 2300)).r.closes).toEqual([expect.objectContaining({ rests: false, auction: false })]);
         // an answer without an id cannot be followed
         m.place.mockResolvedValueOnce({ order: {} } as never);
         expect((await sell(AUCTION, 1000)).r.closes).toBeUndefined();

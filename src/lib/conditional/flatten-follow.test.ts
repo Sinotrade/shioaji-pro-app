@@ -134,3 +134,86 @@ it('an IOC close is not waited for: 再平倉 stays, and its result sets the res
     report(row('1216', 3, 1, 'Cancelled'));
     expect(getFlattenLeftovers()[0]!.order.quantity).toBe(2000);
 });
+
+// ---- review of 9a633533 ----
+
+it.each([
+    ['part of the fill is already in it', held('1216', 1000)],
+    ['the other side', { ...held('1216', 2000), action: 'Buy' as const }],
+    ['not read', { ...held('1216', 2000), unconfirmed: true }],
+])('S1 the position read back is not the whole close (%s): kept, to be checked', async (_why, back) => {
+    for (const over of [{}, { rests: false, auction: false }]) {
+        __resetFlattenLeftoversForTest();
+        m.trades = [];
+        await record([close('1216', 2000, over)], [back]);
+        report(row('1216', 2, 2, 'Filled'));
+        expect(view()[0]!.status.text).toContain('請到持倉核對');
+        expect(view()[0]!.actions.retry).toBe(true);
+    }
+});
+
+it('S1 the read-back shows what the order left: that is the rest', async () => {
+    await record([close('1216', 8000, { rests: false, auction: false })], [held('1216', 7000)]);
+    report(row('1216', 8, 1, 'Cancelled'));
+    expect(getFlattenLeftovers()[0]!.order).toMatchObject({ quantity: 7000 });
+    expect(view()[0]!.status.text).toContain('仍有 7 張 未平倉');
+});
+
+it('S1 futures too', async () => {
+    const F = { account_type: 'F' as const, broker_id: 'b', account_id: 'f' };
+    const o = { account: F, code: 'TXFJ6', action: 'Sell' as const, quantity: 2, market: 'futures' as const };
+    recordFlattenLeftovers([o], [{ ...o, quantity: 1 }], ENV, Date.now(), [], [{ ...o, orders: [{ id: 'f1', unit: 1 }], rests: false, auction: false }]);
+    followFlattenCloses();
+    await vi.advanceTimersByTimeAsync(0);
+    report({ ...row('TXFJ6', 2, 2, 'Filled'), order: { id: 'f1', action: 'Sell', quantity: 2, account: F } });
+    expect(view()[0]!.status.text).toContain('請到持倉核對');
+});
+
+it('S2 never listed as ended after 13:30: the wait ends after the last read, with the real rest', async () => {
+    m.read.mockResolvedValue([row('1216', 3, 1, 'PartFilled')]);
+    await record([close('1216', 3000)], [held('1216', 3000)]);
+    vi.setSystemTime(new Date('2026-12-23T13:27:16+08:00'));
+    await vi.advanceTimersByTimeAsync(5 * 60_000); // 13:32
+    expect(view()[0]!.actions.retry).toBe(false);
+    await vi.advanceTimersByTimeAsync(5 * 60_000); // 13:37
+    expect(view()[0]!.status.text).toContain('仍有 2 張 未平倉');
+    expect(view()[0]!.actions.retry).toBe(true);
+    expect(isCloseWaiting(held('1216', 3000), ENV)).toBe(false);
+    report(row('1216', 3, 3, 'Filled')); // known after all
+    expect(getFlattenLeftovers()).toEqual([]);
+});
+
+it('S2 every read fails, or the mode was changed: to be checked, 再平倉 again', async () => {
+    for (const env of [ENV, 'srv|production']) {
+        vi.setSystemTime(new Date('2026-12-23T13:27:16+08:00'));
+        __resetFlattenLeftoversForTest();
+        m.env = ENV;
+        await record([close('1216', 3000)], [held('1216', 3000)]);
+        m.env = env;
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        m.env = ENV;
+        expect(view()[0]!.status.text).toContain('請到持倉核對');
+        expect(view()[0]!.actions.retry).toBe(true);
+    }
+});
+
+it('S2 a computer asleep over the close: no wait on the next trading day', async () => {
+    await record([close('1216', 3000)], [held('1216', 3000)]);
+    vi.setSystemTime(new Date('2026-12-24T09:00:00+08:00')); // no timer ran yet
+    expect(view()[0]!.actions.retry).toBe(true);
+    expect(isCloseWaiting(held('1216', 3000), ENV)).toBe(false);
+});
+
+it('a limit that rests outside the closing auction waits while it is listed as working, not when it was never found', async () => {
+    vi.setSystemTime(new Date('2026-12-23T10:00:00+08:00'));
+    m.read.mockResolvedValue([row('1216', 3, 0, 'Submitted')]);
+    await record([close('1216', 3000, { auction: false })], [held('1216', 3000)]);
+    await vi.advanceTimersByTimeAsync(3600_000);
+    expect(view()[0]!.actions.retry).toBe(false);
+    vi.setSystemTime(new Date('2026-12-23T10:00:00+08:00'));
+    __resetFlattenLeftoversForTest();
+    m.read.mockReset().mockResolvedValue([]);
+    await record([close('1216', 3000, { auction: false })], [held('1216', 3000)]);
+    await vi.advanceTimersByTimeAsync(3600_000);
+    expect(view()[0]!.actions.retry).toBe(true);
+});

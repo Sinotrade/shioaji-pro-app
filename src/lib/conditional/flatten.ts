@@ -137,7 +137,8 @@ export interface FlattenHooks {
 export interface FlattenClose extends FlattenOrder {
     /** `unit`: shares (contracts) of one unit of the order */
     orders: { id: string; unit: number }[];
-    /** at least one stays in the market until it is matched */
+    /** waits for a match: the whole lots, in the closing call auction the odd
+     * remainder too (at other times 再平倉 deletes and replaces that one) */
     rests: boolean;
     /** sent into the closing call auction: matched at 13:30 */
     auction: boolean;
@@ -704,7 +705,7 @@ type SentClose = Pick<FlattenClose, 'orders' | 'rests' | 'auction'>;
 /** `last`: the last price in the position row just read (0: not known). */
 async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerModeGuard, beforeSend: () => void, last: number): Promise<SentClose> {
     const sent: SentClose = { orders: [], rests: false, auction: false };
-    const note = (trade: Trade | null | undefined, unit: number, rests: boolean) => {
+    const note = (trade: Trade | null | undefined, unit: number, rests = inStockClosingAuction()) => {
         sent.orders.push({ id: trade?.order?.id ?? '', unit });
         if (rests) sent.rests = true;
         if (rests && inStockClosingAuction()) sent.auction = true;
@@ -750,7 +751,7 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
         const limit = await price();
         if (limit === null) throw Object.assign(new Error(`零股 ${odd} 股需要漲跌停價，未送出`), { mutationNotStarted: true, ...partial });
         try {
-            note(await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode, beforeSend }), 1, true);
+            note(await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode, beforeSend }), 1);
         } catch (e) {
             throw Object.assign(e instanceof Error ? e : new Error(String(e)), partial);
         }
