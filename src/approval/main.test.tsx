@@ -63,6 +63,23 @@ describe('Agent 核可視窗：刪改單（A-03）', () => {
         expect(html).not.toContain('報價已變動');
     });
 
+    it.each(['     ', '00000', 'a1b2c3d4'])('預約單還沒有書號（%j）時顯示序號', (ordno) => {
+        const base = APPROVAL_FIXTURES.cancel!;
+        const payload = base.payload as { order: object };
+        const request = { ...base, payload: { ...payload, order: { ...payload.order, ordno } } };
+        expect(summarizeApproval(request as ApprovalRequest)).toMatchObject({ orderNo: null, seqno: '000123' });
+        const html = text(render(request as ApprovalRequest));
+        expect(html).toContain('委託序號 000123');
+        expect(html).not.toContain('委託書號');
+    });
+
+    it('書號和序號都是全 0：兩個都不顯示', () => {
+        const base = APPROVAL_FIXTURES.cancel!;
+        const payload = base.payload as { order: object };
+        const html = text(render({ ...base, payload: { ...payload, order: { ...payload.order, ordno: '00000', seqno: '000000' } } } as ApprovalRequest));
+        expect(html).not.toMatch(/委託書號|委託序號/);
+    });
+
     it('舊版 native payload（無 operation 欄）仍是刪單卡，剩餘量由狀態推算', () => {
         const summary = summarizeApproval(APPROVAL_FIXTURES['cancel-legacy']!);
         expect(summary).toMatchObject({ kind: 'modify', operation: 'cancel_order', remaining: 2 });

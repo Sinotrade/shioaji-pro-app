@@ -44,6 +44,16 @@ describe('twDealRows', () => {
     });
 });
 
+it('leaves the book number empty while the order has none', () => {
+    const deals = [{ seq: 'd1', price: 100, quantity: 1, ts: 1_789_200_000 }];
+    const ordnoOf = (ordno: string) => {
+        const t = trade({ deals });
+        t.order.ordno = ordno;
+        return twDealRows([{ t, market: 'S', account: null }])[0]!.ordno;
+    };
+    expect(['     ', '00000', '', 'X0001'].map(ordnoOf)).toEqual(['', '', '', 'X0001']);
+});
+
 describe('futures name fallback (#542)', () => {
     // 期貨委託回來的 contract 沒帶 name
     const fut = (code: string, deals: Trade['status']['deals'] = [{ seq: 'f1', price: 39433, quantity: 1, ts: 1_789_200_000 }]) => {

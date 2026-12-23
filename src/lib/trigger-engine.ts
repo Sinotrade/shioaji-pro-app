@@ -113,6 +113,7 @@ import { PCT_PRICE_LOCKED } from './flash-trigger';
 import { getConditionalSettings } from './conditional/settings';
 import { sendExitProblemSystemNotification, sendPriceAlertSystemNotification } from './system-notification';
 import { getApiBase } from './runtime';
+import { bookNo } from './shared-order';
 import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
 import { notify, placeQuickOrder } from './trade';
@@ -2261,7 +2262,8 @@ function stalePrice(t: TriggerOrder): { reason: RestoreReason; text: string } | 
 
 /** An exit as the user finds it in the order list. */
 function exitName(e: ExitRecord): string {
-    const ordno = e.orderId ? getTradingState().trades?.find(t => t.order.id === e.orderId && isExitRow(t, e))?.order.ordno : undefined;
+    const row = e.orderId ? getTradingState().trades?.find(t => t.order.id === e.orderId && isExitRow(t, e)) : undefined;
+    const ordno = row && bookNo(row.order);
     return `${e.kind === 'take' ? '停利' : '停損'}${e.action === 'Buy' ? '買' : '賣'} ${e.quantity} ${e.market === 'stock' ? stockQtyUnit(e.orderLot) : '口'}，`
         + (ordno ? `委託書號 ${ordno}` : e.orderId ? '已送出' : e.status === 'unknown' ? '送出結果不明' : '送出中、還沒有回應');
 }

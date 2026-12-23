@@ -1042,6 +1042,16 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
         await tick('TMFR1', 22800);
         expect(last(WAITING)).toContain('停損賣 5 口，委託書號 yA123');
     });
+
+    it('the wait notice names no number while the order has none', async () => {
+        m.trades = [];
+        await firstFired();
+        const r = row('Submitted', 0, 0);
+        m.trades = [{ ...r, order: { ...r.order, ordno: '     ' } }];
+        m.notify.mockClear();
+        await tick('TMFR1', 22800);
+        expect(last(WAITING)).toContain('停損賣 5 口，已送出');
+    });
 });
 
 describe('a futures stop placed as 平倉 (flash panel): closes only what is held, like a chart stop', () => {
