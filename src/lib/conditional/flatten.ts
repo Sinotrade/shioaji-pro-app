@@ -29,7 +29,7 @@ import type { AccountedPosition, Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 
-import { accountKey, cashShares, dealtLots, fillKey, heldByFills, productOf } from './position-reads';
+import { accountKey, cashShares, dealtLots, detailedLots, fillKey, heldByFills, productOf } from './position-reads';
 import { DEAL_SHOWN_MS, noteStockRead } from '../stock-holdings';
 
 export { closeHowText, quantityText } from './flatten-text';
@@ -380,7 +380,7 @@ function recentFills(trades: Trade[], scope: FlattenScope, account: Account): Ma
         if (!inScope(scope, account as AccountRef, code) || !cashShares(t, 1) || !dealtLots(t)) continue;
         const { ids, last } = recent.get(code) ?? { ids: [], last: 0 };
         recent.set(code, { ids: [...ids, `${t.order.id}:${dealtLots(t)}`].sort(),
-            last: (t.status.deals ?? []).reduce((a, d) => Math.max(a, d.ts * 1000), last) });
+            last: detailedLots(t) < dealtLots(t) ? Date.now() : (t.status.deals ?? []).reduce((a, d) => Math.max(a, d.ts * 1000), last) });
     }
     return recent;
 }
@@ -601,7 +601,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
                         open ||= Math.abs(n) < Math.abs(by.total!) && i < 2;
                     } else if (by.sure !== n) {
                         unsure.add(code);
-                        open ||= Date.now() - recent.last > DEAL_SHOWN_MS && Date.now() - started < SECOND_READ_MS;
+                        open ||= n > 0 && Date.now() - recent.last > DEAL_SHOWN_MS && Date.now() - started < SECOND_READ_MS;
                     }
                 }
                 if (!open) break;
