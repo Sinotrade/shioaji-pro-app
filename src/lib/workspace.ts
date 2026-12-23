@@ -642,11 +642,11 @@ export const BLOCK_META: Record<
     },
     postwatch: {
         label: '名人發文',
-        description: '勾選要追蹤的名人，偵測到他們在臉書、Threads、IG、X 的新貼文就列出來、送進通知中心，並在右上角跳氣泡（面板沒開也會跳）；只轉原文與連結。要開本機偵測程式（contrib/post-watch）',
-        category: 'market',
+        description: '自己整理要追蹤的人和他們的頁面網址，一鍵用瀏覽器開啟；看到想問的貼文，貼上後交給 AI Agent 解讀。不會自動讀取任何網站',
+        category: 'tools',
         pinnable: false,
         singleton: true,
-        defaultSize: { w: 6, h: 18, minW: 4, minH: 8 },
+        defaultSize: { w: 6, h: 16, minW: 4, minH: 8 },
     },
 };
 

@@ -154,8 +154,6 @@ export default defineConfig(({ mode, command }) => {
                 '/api': env.VITE_API_TARGET ?? isolatedApi ?? 'http://127.0.0.1:21322',
                 // 美股帳務能力判斷讀 sidecar 的 /openapi.json（dev 才需要 proxy）
                 '/openapi.json': env.VITE_API_TARGET ?? isolatedApi ?? 'http://127.0.0.1:21322',
-                // 名人發文面板（contrib/post-watch）：本機偵測程式的 API；偵測程式要自己另外開
-                '/postwatch': env.VITE_POSTWATCH_TARGET ?? 'http://127.0.0.1:21348',
             },
         },
         preview: { host: '127.0.0.1' },
