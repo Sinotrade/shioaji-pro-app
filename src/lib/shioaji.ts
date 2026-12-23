@@ -2054,7 +2054,7 @@ export function fetchWatchlists() {
 const watchlistPath = (id: string) => `/api/v1/watchlist/${id}`;
 
 /** 新清單的 id 由伺服器給：不能是空的，內容要和送出的一樣 */
-async function postWatchlist(name: string, contracts: ServerWatchlistContract[]): Promise<ServerWatchlist> {
+async function postWatchlist(name: string, contracts: (ServerWatchlistContract | ReturnType<typeof watchlistContractKey>)[]): Promise<ServerWatchlist> {
     const created = await apiPost<ServerWatchlist>('/api/v1/watchlist', { name, contracts }).catch((error: unknown) => {
         // 同名清單已存在：伺服器拒絕，原有的清單沒有變
         if ((error as { status?: unknown } | null)?.status === 400 && String((error as Error).message).includes('名稱已存在')) {
