@@ -533,6 +533,17 @@ export function fetchLastTicks(
     });
 }
 
+/** 某個交易日裡一段時鐘時間（HH:MM:SS，台北）的逐筆；開始不能晚於結束 */
+export function fetchTicksRange(contract: ContractBase, date: string, start: string, end: string) {
+    return apiPost<HistoryTicks>('/api/v1/data/ticks', {
+        contract: marketDataContract(contract),
+        date,
+        query_type: 'RangeTime',
+        time_start: start,
+        time_end: end,
+    });
+}
+
 export function fetchScanner(
     scannerType: ScannerType,
     count = 30,
