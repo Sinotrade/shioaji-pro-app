@@ -210,9 +210,9 @@ describe('read-back after sending (2330 QA 10/12)', () => {
 
     it('an IOC market sell that filled only partly: the rest is reported per product, in 張＋股', async () => {
         let reads = 0;
-        // before: 8 張 + 6 股; after the sends: 7 張 still held (IOC cancelled the rest)
+        // before (read twice): 8 張 + 6 股; after the sends: 7 張 still held (IOC cancelled the rest)
         m.positions.mockImplementation(async (a: Account) => a !== S ? []
-            : [{ id: 1, code: '2330', direction: 'Buy', quantity: reads++ === 0 ? 8006 : 7000, cond: 'Cash' }]);
+            : [{ id: 1, code: '2330', direction: 'Buy', quantity: reads++ < 2 ? 8006 : 7000, cond: 'Cash' }]);
         const waits: number[] = [];
         const r = await executeFlatten({ type: 'account', account: { account_type: 'S', broker_id: 'bs', account_id: 's1' } },
             { stopConditional, sleep: async ms => { waits.push(ms); } });
@@ -255,7 +255,7 @@ describe('read-back after sending (2330 QA 10/12)', () => {
     it('stocks: whole lots sent, the odd remainder failed: counted as sent in part and read back (review)', async () => {
         let reads = 0;
         m.positions.mockImplementation(async (a: Account) => a !== S ? []
-            : [{ id: 1, code: '2330', direction: 'Buy', quantity: reads++ === 0 ? 8006 : 6, cond: 'Cash' }]);
+            : [{ id: 1, code: '2330', direction: 'Buy', quantity: reads++ < 2 ? 8006 : 6, cond: 'Cash' }]);
         m.place.mockImplementation(async (_c: unknown, _a: unknown, _p: unknown, _q: unknown, opts: { orderLot?: string }) => {
             if (opts.orderLot === 'IntradayOdd') throw new Error('timeout');
             return { order: { id: 'x' }, status: { status: 'PendingSubmit' } };
@@ -496,7 +496,8 @@ describe('flatten hardening', () => {
 
     it('a position read that never answers ends after 10 s and sends nothing', async () => {
         m.positions.mockImplementation(hung);
-        const r = await within(20_000, executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional }));
+        // 3 s for the stock read before the cancels, then 10 s per account
+        const r = await within(23_000, executeFlatten({ type: 'all' }, { sleep: noWait, stopConditional }));
         expect(r!.notSent.join()).toContain('期貨帳戶持倉查詢失敗，未平倉：查詢逾時');
         expect(r!.unsettled).toBeUndefined();
         expect(m.place).not.toHaveBeenCalled();
@@ -541,7 +542,8 @@ describe('flatten hardening', () => {
         await executeFlatten({ type: 'all' }, { sleep, stopConditional });
         const waited = how === 'report' || how === 'read-back';
         expect(sleep.mock.calls[0]).toEqual(waited ? [2000] : [1500]);
-        if (waited) expect(sleep.mock.invocationCallOrder[0]).toBeLessThan(m.positions.mock.invocationCallOrder[0]!);
+        const read = m.positions.mock.calls.findIndex(([a]) => a === F);
+        if (waited) expect(sleep.mock.invocationCallOrder[0]).toBeLessThan(m.positions.mock.invocationCallOrder[read]!);
     });
 
     it.each(['missing', 'cannot trade'])('account %s: says nothing was closed, the conditional orders stay', async how => {
@@ -609,7 +611,7 @@ describe('flatten hardening', () => {
         const sent: number[] = [];
         dispatch(sent, q => { if (q === 300) closed = true; });
         let reads = 0;
-        m.positions.mockImplementation(async () => [{ id: 1, code: '2330', direction: 'Buy', quantity: reads++ ? 300 : 2300, cond: 'Cash' }]);
+        m.positions.mockImplementation(async () => [{ id: 1, code: '2330', direction: 'Buy', quantity: reads++ < 2 ? 2300 : 300, cond: 'Cash' }]);
         const r = await executeFlatten(stock, { sleep: noWait, stopConditional, closed: () => closed });
         expect(sent).toEqual([2]);
         expect(r.sent).toMatchObject([{ code: '2330', quantity: 2000 }]);
@@ -663,8 +665,9 @@ describe('a stock order deleted after a partial fill is listed as Filled', () =>
         expect(sleep.mock.calls.filter(([ms]) => ms === 1000)).toEqual([]);
     });
 
-    it('nothing held, a buy fills during the delete, the position shows it after 5 s: closed', async () => {
+    it.each(['Filled', 'Cancelled'])('nothing held, a buy fills during the delete (listed as %s), the position shows it after 5 s: closed', async status => {
         setup(3, { dealt: 0, cancelled: 0 }, { dealt: 1, cancelled: 2 });
+        m.cancel.mockResolvedValue([{ status: 'fulfilled', value: row(3, status, { dealt: 1, cancelled: 2 }) }]);
         hold(ms => ms >= 5000 ? 1000 : 0);
         expect(await run()).toMatchObject({ notSent: [] });
         expect(placed()).toEqual([['Sell', 1, 'Common']]);
@@ -716,6 +719,24 @@ describe('a stock order deleted after a partial fill is listed as Filled', () =>
         hold(() => 3000);
         expect((await run()).notSent).toEqual([]);
         expect(placed()).toEqual([['Sell', 3, 'Common']]);
+    });
+
+    it('a sale between the position read and the listing is not counted twice', async () => {
+        setup(3, { dealt: 2, cancelled: 0 }, { dealt: 2, cancelled: 1 }, { action: 'Sell' });
+        m.trades.mockImplementation(async (a: Account) => a.account_id === 's1' ? [row(3, 'PartFilled', { dealt: 2, cancelled: 0 }, { action: 'Sell' }, 0)] : []);
+        let reads = 0;
+        hold(() => ++reads === 1 ? 3000 : 1000);
+        const r = await run();
+        expect(m.order.indexOf('positions:s1')).toBeLessThan(m.order.indexOf('trades:s1'));
+        expect(r.notSent).toEqual([]);
+        expect(placed()).toEqual([['Sell', 1, 'Common']]);
+    });
+
+    it.each([[9, true], [12, false]])('a fill %i s old by this clock, which may be 5 s off: waited for %s', async (age, waited) => {
+        m.trades.mockImplementation(async (a: Account) => a.account_id === 's1' ? [row(1, 'Filled', { dealt: 1, cancelled: 0 }, {}, age)] : []);
+        hold(ms => ms >= 1000 ? 1000 : 0);
+        await run();
+        expect(placed()).toEqual(waited ? [['Sell', 1, 'Common']] : []);
     });
 
     it('an odd lot counts in shares', async () => {

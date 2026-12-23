@@ -224,12 +224,14 @@ type Observation = { fills: Set<string>; late: Set<string>; blocked: Set<string>
 
 /** A stock position shows a fill at most this long after it (5.3 s measured at the open). */
 const STOCK_LAG_MS = 6000;
+/** The clock of this computer may be off by this much. */
+const CLOCK_ERROR_MS = 5000;
 /** Longest wait for the stock positions read before the cancels. */
 const BASELINE_TIMEOUT_MS = 3000;
 
 /** Shares filled that the position may lag: `during` the cancels (not in the
- * read before them) and `recent` ones, listed before that read, which may be in
- * it or not. From `until` on (ms) a read is taken as it is. */
+ * read before them) and `recent` ones, listed right after that read, which may
+ * be in it or not. From `until` on (ms) a read is taken as it is. */
 type Doubt = { during: Fills; recent: Fills; until: number };
 type Fills = { bought: number; sold: number };
 const net = (f: Fills) => f.bought - f.sold;
@@ -247,14 +249,15 @@ function noteStock(watch: Observation, t: Trade, account: Account, fill: { share
     watch.stock.set(key, d);
 }
 
-/** Notes the listed fills of the last seconds, and those listed without their detail. */
-function noteListed(watch: Observation, t: Trade, account: Account) {
+/** Notes the listed fills that a position read at `readAt` may not show, and those listed without their detail. */
+function noteListed(watch: Observation, t: Trade, account: Account, readAt: number) {
     let detailed = 0;
     for (const d of t.status.deals ?? []) {
         detailed += d.quantity;
-        // seconds or ms; a clock ahead of this one (simulation) counts as just now
-        const age = Math.max(0, watch.now() - (d.ts > 1e12 ? d.ts : d.ts * 1000));
-        if (age < STOCK_LAG_MS) noteStock(watch, t, account, { shares: sharesOf(t, d.quantity), age, listed: true });
+        // seconds or ms; the latest it may have been, a clock ahead of this one (simulation) is just now
+        const at = Math.min(watch.now(), (d.ts > 1e12 ? d.ts : d.ts * 1000) + CLOCK_ERROR_MS);
+        const age = watch.now() - at;
+        if (at > readAt - STOCK_LAG_MS) noteStock(watch, t, account, { shares: sharesOf(t, d.quantity), age, listed: true });
     }
     noteStock(watch, t, account, { shares: sharesOf(t, t.status.deal_quantity - detailed), age: 0, listed: true });
 }
@@ -339,12 +342,12 @@ async function cancelForFlatten(t: Trade, account: Account, sameServer: ServerMo
             });
         } });
         if (account.account_type === 'F' && row.status.deal_quantity > status.deal_quantity) watch.partial = true;
+        if (account.account_type === 'S') noteStock(watch, t, account, { shares: sharesOf(t, row.status.deal_quantity - status.deal_quantity), age: 0 });
         if (off && row.status.status === 'Filled' && row.status.deal_quantity > 0
             && row.status.deal_quantity + row.status.cancel_quantity === order.quantity) gone = ended = true;
         // the read-back is the authority on a cancel, whatever else was answered
         if (!gone && row.status.status === 'Cancelled') return 'cancelled';
         if (row.status.status === 'Cancelled') ended = true;
-        if (account.account_type === 'S') noteStock(watch, t, account, { shares: sharesOf(t, row.status.deal_quantity - status.deal_quantity), age: 0 });
         // Filled only says nothing is left: a delete after a partial fill is listed so too (stocks)
         if (!gone && row.status.status === 'Filled' && row.order.id === order.id && !otherBookNo(order, row.order.ordno)
             && row.order.quantity === order.quantity && row.status.cancel_quantity > 0
@@ -422,12 +425,19 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
     let slept = 0;
     const pause = (ms: number) => { slept += ms; return (hooks.sleep ?? sleep)(ms); };
     watch.now = () => Math.max(Date.now(), started + slept);
-    /** stock accounts: shares held right before the cancels */
+    /** stock accounts: shares held right before the listing */
     const held = new Map<Account, Map<string, number>>();
     // 2. cancel working orders, per account, and wait for each answer
     const { blocked } = watch;
     for (const account of accounts) {
         const type = account.account_type as 'S' | 'F';
+        const readAt = watch.now();
+        if (type === 'S') {
+            // A later read may not show what fills from here on: it is compared with
+            // this one. Before the listing, so that no fill counted since is in it.
+            const rows = await readWithin(query.read(type, account, a => fetchPositions(type, a, BASELINE_TIMEOUT_MS)), BASELINE_TIMEOUT_MS).catch(() => null);
+            if (rows) held.set(account, heldShares(planFlatten(rows.map(p => ({ ...p, account })), scope)));
+        }
         let trades: Trade[];
         try {
             trades = await readWithin(query.read(type, account, current => fetchTrades(type, current, { refresh: true, waitWarrants: false })), FLATTEN_LISTING_TIMEOUT_MS);
@@ -440,12 +450,7 @@ async function flatten(scope: FlattenScope, hooks: FlattenHooks, watch: Observat
         if (ordersMayBePartial(owned, scope)) result.ordersMayBePartial = true;
         const working = workingInScope(owned, scope).filter(t => !unsettled(account, t.contract.target_code || t.contract.code));
         if (type === 'S') {
-            for (const t of owned) if (inScope(scope, account as AccountRef, t.contract.target_code || t.contract.code)) noteListed(watch, t, account);
-            // a later read may not show what fills from here on: it is compared with this one
-            if (working.length || watch.stock.size) {
-                const rows = await readWithin(query.read(type, account, a => fetchPositions(type, a, BASELINE_TIMEOUT_MS)), BASELINE_TIMEOUT_MS).catch(() => null);
-                if (rows) held.set(account, heldShares(planFlatten(rows.map(p => ({ ...p, account })), scope)));
-            }
+            for (const t of owned) if (inScope(scope, account as AccountRef, t.contract.target_code || t.contract.code)) noteListed(watch, t, account, readAt);
         }
         if (!working.length) continue;
         if (halted()) return result;
