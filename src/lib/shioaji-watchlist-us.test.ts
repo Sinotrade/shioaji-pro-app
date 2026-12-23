@@ -32,12 +32,13 @@ it('add sends region US and the real exchange for a US contract', async () => {
 it('remove and sync keep the US region', async () => {
     await removeWatchlistContracts('w', [aapl]);
     expect(mocks.del.mock.calls[0]![1]).toEqual({ contracts: [expect.objectContaining({ region: 'US', exchange: 'NASDAQ', code: 'AAPL' })] });
+    mocks.put.mockImplementation(async (_: string, body: { contracts: unknown[] }) => ({ id: 'w', name: 'W', contracts: body.contracts }));
     await syncWatchlist('w', [aapl, tw]);
     expect(mocks.put.mock.calls[0]![1].contracts.map((c: { region: string; code: string }) => `${c.region}:${c.code}`))
         .toEqual(['US:AAPL', 'TW:2330']);
 });
 
-it('refuses a US contract without an exchange', () => {
-    expect(() => addWatchlistContracts('w', [toUsContractInfo('ZZZ')])).toThrow('交易所');
+it('refuses a US contract without an exchange', async () => {
+    await expect(addWatchlistContracts('w', [toUsContractInfo('ZZZ')])).rejects.toThrow('交易所');
     expect(mocks.post).not.toHaveBeenCalled();
 });

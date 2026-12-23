@@ -26,6 +26,7 @@ import { beginServerInfoRequest, captureServerMode, knownServerInfo, observeServ
 
 import { accountFor, getAccountState } from './account-store';
 import { apiDelete, apiGet, apiGetWithStatus, apiPost, apiPut, shouldProxyAgentHarnessMutation } from './api';
+import { confirmedAnswer, sameMembers, stillListed, WatchlistWriteError } from './watchlist-confirm';
 import { isExpiredMember } from './watchlist-expired';
 import {
     registerCapabilitySubscription,
@@ -2050,57 +2051,100 @@ export function fetchWatchlists() {
     return apiGet<ServerWatchlist[]>('/api/v1/watchlist');
 }
 
-export function createWatchlist(
-    name: string,
-    contracts: ContractBase[],
-) {
-    return apiPost<ServerWatchlist>('/api/v1/watchlist', {
-        name,
-        contracts: contracts.map(watchlistContractKey),
+const watchlistPath = (id: string) => `/api/v1/watchlist/${id}`;
+
+/** 新清單的 id 由伺服器給：不能是空的，內容要和送出的一樣 */
+async function postWatchlist(name: string, contracts: ServerWatchlistContract[]): Promise<ServerWatchlist> {
+    const created = await apiPost<ServerWatchlist>('/api/v1/watchlist', { name, contracts }).catch((error: unknown) => {
+        // 同名清單已存在：伺服器拒絕，原有的清單沒有變
+        if ((error as { status?: unknown } | null)?.status === 400 && String((error as Error).message).includes('名稱已存在')) {
+            throw new WatchlistWriteError('duplicate', `已有名為「${name}」的清單`);
+        }
+        throw error;
     });
+    return confirmedAnswer(created, created?.id, (saved) => sameMembers(saved, contracts));
 }
 
-export function syncWatchlist(id: string, contracts: ContractBase[]) {
-    return apiPut<ServerWatchlist>(`/api/v1/watchlist/${id}`, {
-        contracts: contracts.map(watchlistContractKey),
-    });
+export async function createWatchlist(name: string, contracts: ContractBase[]) {
+    return postWatchlist(name, contracts.map(watchlistContractKey));
 }
 
-export function addWatchlistContracts(id: string, contracts: ContractBase[]) {
-    return apiPost<ServerWatchlist>(`/api/v1/watchlist/${id}/contracts`, {
-        contracts: contracts.map(watchlistContractKey),
-    });
+export async function syncWatchlist(id: string, contracts: ContractBase[]) {
+    const sent = contracts.map(watchlistContractKey);
+    return confirmedAnswer(await apiPut<ServerWatchlist>(watchlistPath(id), { contracts: sent }), id,
+        (saved) => sameMembers(saved, sent));
 }
 
-export function removeWatchlistContracts(id: string, contracts: ContractBase[]) {
-    return apiDelete<ServerWatchlist>(`/api/v1/watchlist/${id}/contracts`, {
+/** 回應裡可能只有一部分：是否都加入由呼叫端核對 */
+export async function addWatchlistContracts(id: string, contracts: ContractBase[]) {
+    return confirmedAnswer(await apiPost<ServerWatchlist>(`${watchlistPath(id)}/contracts`, {
         contracts: contracts.map(watchlistContractKey),
-    });
+    }), id);
 }
 
-export function deleteWatchlist(id: string) {
-    return apiDelete<unknown>(`/api/v1/watchlist/${id}`);
+/** 對不到的商品伺服器不會報錯，只能從回應的內容看出還在不在 */
+export async function removeWatchlistContracts(id: string, contracts: ContractBase[]) {
+    return confirmedAnswer(await apiDelete<ServerWatchlist>(`${watchlistPath(id)}/contracts`, {
+        contracts: contracts.map(watchlistContractKey),
+    }), id, (left) => !contracts.some((contract) => stillListed(left, contract)));
 }
+
+/** 回應的 id 不對（清單不存在或伺服器出錯都是 200、id 空白）就重讀，確定不在了才算刪除 */
+export async function deleteWatchlist(id: string): Promise<void> {
+    const answer = await apiDelete<ServerWatchlist | null>(watchlistPath(id));
+    if (answer?.id === id) return;
+    const lists = await fetchWatchlists();
+    // 讀到空的可能是伺服器出錯，不能證明已刪除
+    if (!lists.length || lists.some((list) => list.id === id)) {
+        throw new WatchlistWriteError('unconfirmed', '伺服器沒有確認清單已刪除');
+    }
+}
+
+const RENAME_READS = 3;
+const RENAME_READ_GAP_MS = 500;
 
 // the server has no rename endpoint (PUT ignores `name`) — recreate the
 // list under the new name with the same contracts, then drop the old id.
 // Contracts are already in wire format so they round-trip untouched.
+// The old list is deleted only after a fresh read shows the new one complete
+// and the old one unchanged since `seen` (the server copy this rename is based
+// on); otherwise both stay. A doubtful new list is never cleaned up here.
 // Once the new list exists, a failed delete of the old id is reported as
 // `oldDeleted: false` rather than thrown: throwing would leave a duplicate
 // whose name blocks the retry. Never roll back by deleting the new list.
 export async function renameWatchlist(
     list: ServerWatchlist,
     name: string,
-): Promise<ServerWatchlist & { oldDeleted: boolean }> {
-    const created = await apiPost<ServerWatchlist>('/api/v1/watchlist', {
-        name,
-        contracts: list.contracts,
-    });
-    const drop = () => apiDelete<unknown>(`/api/v1/watchlist/${list.id}`);
-    // 404 on the retry means the first delete did go through.
-    const oldDeleted = await drop().catch(drop).then(
-        () => true,
-        (error: unknown) => (error as { status?: unknown } | null)?.status === 404,
-    );
-    return { ...created, oldDeleted };
+    seen: ServerWatchlist = list,
+): Promise<ServerWatchlist & { oldDeleted: boolean; oldChanged?: true }> {
+    const before = await fetchWatchlists();
+    // 空的回應可能是伺服器出錯，還沒寫入任何東西就停
+    if (!before.length) throw new Error('讀不到伺服器上的清單');
+    if (before.some((other) => other.id !== list.id && other.name === name)) {
+        throw new WatchlistWriteError('duplicate', `已有名為「${name}」的清單`);
+    }
+    const old = before.find((other) => other.id === list.id);
+    if (!old || !sameMembers(old.contracts, seen.contracts)) {
+        throw new WatchlistWriteError('changed', '清單剛在其他地方變更');
+    }
+    const { id } = await postWatchlist(name, list.contracts);
+    if (id === list.id) throw new WatchlistWriteError('unconfirmed', '新清單和原清單是同一份');
+    for (let read = 1; ; read++) {
+        const lists = await fetchWatchlists().catch(() => []);
+        const created = lists.find((other) => other.id === id);
+        if (created && created.name === name && sameMembers(created.contracts, list.contracts)) {
+            const still = lists.find((other) => other.id === list.id);
+            if (!still) return { ...created, oldDeleted: true };
+            if (!sameMembers(still.contracts, seen.contracts)) return { ...created, oldDeleted: false, oldChanged: true };
+            const drop = () => deleteWatchlist(list.id);
+            // 404 on the retry means the first delete did go through.
+            const oldDeleted = await drop().catch(drop).then(
+                () => true,
+                (error: unknown) => (error as { status?: unknown } | null)?.status === 404,
+            );
+            return { ...created, oldDeleted };
+        }
+        if (read === RENAME_READS) throw new WatchlistWriteError('unconfirmed', '無法確認新清單的內容');
+        await new Promise((resolve) => setTimeout(resolve, RENAME_READ_GAP_MS));
+    }
 }

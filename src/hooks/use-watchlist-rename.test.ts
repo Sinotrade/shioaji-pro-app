@@ -1,10 +1,11 @@
 // renameWatchlist = POST the new list, then DELETE the old id (no rename endpoint).
 import { beforeEach, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ post: vi.fn(), del: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), del: vi.fn() }));
 vi.mock('../lib/runtime', () => ({ getApiBase: () => 'http://127.0.0.1:21323', isTauri: false }));
 vi.mock('../lib/api', async (original) => ({
     ...await original<object>(),
+    apiGet: mocks.get,
     apiPost: mocks.post,
     apiDelete: mocks.del,
 }));
@@ -14,8 +15,9 @@ const old = { id: 'old', name: '舊名', contracts: [{ code: '2330', security_ty
 const created = { ...old, id: 'new', name: '新名' };
 
 beforeEach(() => {
+    mocks.get.mockReset().mockResolvedValue([old, created]).mockResolvedValueOnce([old]);
     mocks.post.mockReset().mockResolvedValue(created);
-    mocks.del.mockReset().mockResolvedValue(undefined);
+    mocks.del.mockReset().mockResolvedValue(old);
 });
 
 it('recreates the list under the new name and deletes the old id', async () => {

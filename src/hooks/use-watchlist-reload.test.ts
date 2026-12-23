@@ -85,6 +85,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => { root?.unmount(); });
     root = undefined;
+    vi.useRealTimers();
     vi.unstubAllGlobals();
 });
 
@@ -325,7 +326,7 @@ it('keeps a renamed list selectable when its old list stays and the next read is
     expect(state.activeListId).toBe('新名');
     expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second', '新名']);
     await act(async () => { expect(await state.renameCurrentList('再改')).toBe(true); });
-    expect(mocks.rename).toHaveBeenLastCalledWith(expect.objectContaining({ id: '新名' }), '再改');
+    expect(mocks.rename).toHaveBeenLastCalledWith(expect.objectContaining({ id: '新名' }), '再改', expect.anything());
     expect(state.serverLists.map((l) => l.id)).toEqual(['first', 'second', '新名', '再改']);
     await act(async () => { await state.deleteCurrentList(); });
     expect(mocks.del).toHaveBeenCalledWith('再改');
@@ -406,12 +407,14 @@ it('deletes a created list no read has shown once the server says it is already 
 });
 
 it('seeds the default list from the main window only, never from the tray or a popout', async () => {
+    vi.useFakeTimers();
     server = [];
     mocks.create.mockImplementation(async (name: string, contracts: { code: string }[]) => {
         server = [list('seeded', name, contracts.map((c) => c.code))];
     });
     vi.stubGlobal('window', Object.assign(new EventTarget(), { location: { search: '?popout=traypanel' } }));
     await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(mocks.create).not.toHaveBeenCalled();
     expect(state).toMatchObject({ loading: false, loadError: false, activeListId: '' });
     // 主視窗之後才建好清單：托盤顯示時重讀（retryLoad）就拿到
@@ -422,9 +425,11 @@ it('seeds the default list from the main window only, never from the tray or a p
     expect(mocks.create).not.toHaveBeenCalled();
 
     await act(async () => { root?.unmount(); });
+    data.clear();
     server = [];
     vi.stubGlobal('window', new EventTarget());
     await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(mocks.create.mock.calls.map(([name]) => name)).toEqual(['我的自選']);
     expect(state.activeListId).toBe('seeded');
     expect(codes()).toEqual(['2330', '2317', '2454', '2603', '0050', 'TXFR1']);

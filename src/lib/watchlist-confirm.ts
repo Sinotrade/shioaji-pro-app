@@ -1,0 +1,43 @@
+// 自選清單的寫入要看回應才算數：伺服器出錯時可能回 200、清單 id 空白、內容空白，
+// 不能把它當成「清單空了」或「寫好了」。
+
+import type { ServerWatchlist, ServerWatchlistContract } from './shioaji';
+
+/**
+ * duplicate：同名清單已存在，沒有寫入；changed：清單剛在別處變更，沒有寫入；
+ * unconfirmed：送出了，但回應或重讀無法證明已完成
+ */
+export type WatchlistDoubt = 'duplicate' | 'changed' | 'unconfirmed';
+
+export class WatchlistWriteError extends Error {
+    constructor(readonly reason: WatchlistDoubt, message: string) {
+        super(message);
+        this.name = 'WatchlistWriteError';
+    }
+}
+export const watchlistDoubt = (error: unknown): WatchlistDoubt | null =>
+    error instanceof WatchlistWriteError ? error.reason : null;
+
+type Member = Pick<ServerWatchlistContract, 'code'> & { security_type?: string | null; region?: string | null };
+
+/** 同一檔：美股與台股分開；同代碼的股票與指數分開，但舊清單可能沒有存型別 */
+export function sameMember(a: Member, b: Member): boolean {
+    return a.code === b.code && (a.region === 'US') === (b.region === 'US') &&
+        (!a.security_type || !b.security_type || a.security_type === b.security_type);
+}
+export const sameMembers = (a: readonly Member[], b: readonly Member[]): boolean =>
+    a.length === b.length && a.every((member, i) => sameMember(member, b[i]!));
+
+/** 移除後還在：型別不同就不會被移除，也不會報錯，所以同代碼都算；只有股票與指數是不同的兩檔 */
+export const stillListed = (members: readonly Member[], removed: Member): boolean =>
+    members.some((member) => member.code === removed.code && (member.region === 'US') === (removed.region === 'US') &&
+        (sameMember(member, removed) || (member.security_type === 'IND') === (removed.security_type === 'IND')));
+
+/** 回應必須是這份清單；`check` 比對內容 */
+export function confirmedAnswer(answer: ServerWatchlist | null | undefined, id: string,
+    check: (contracts: ServerWatchlistContract[]) => boolean = () => true): ServerWatchlist {
+    if (!answer?.id || answer.id !== id || !Array.isArray(answer.contracts) || !check(answer.contracts)) {
+        throw new WatchlistWriteError('unconfirmed', '伺服器沒有確認這次的清單變更');
+    }
+    return answer;
+}

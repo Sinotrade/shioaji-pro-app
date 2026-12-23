@@ -796,8 +796,10 @@ it('ends loading and exposes retry after migration sync fails during list switch
 it('does not create a truncated server list when legacy migration cannot resolve every contract', async () => {
     data.set('sj-pro-watchlist', JSON.stringify([{ code: 'C', type: 'STK' }]));
     mocks.fetchLists.mockResolvedValue([]);
+    vi.useFakeTimers();
     mocks.resolve.mockRejectedValueOnce(new Error('broker unavailable'));
     await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(state).toMatchObject({ loading: false, loadError: true });
     expect(mocks.create).not.toHaveBeenCalled();
     expect(data.get('sj-pro-watchlist')).toContain('C');
