@@ -600,7 +600,7 @@ export function PositionsPane({
                             <td className={styles.td}>
                                 <span className={styles.codeWithToggle}>
                                     {detail && <DetailToggle open={open} what='庫存明細' onToggle={() => toggleDetail(rowKey)} />}
-                                    <span className={styles.codeWithToggleCode}>{p.code}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
+                                    <span className={styles.codeWithToggleCode}>{p.code}{(p.reconcileReason || p.doubtful) && <small title={p.reconcileReason ?? '持倉可能還沒扣掉剛才的成交'}> 待對帳</small>}</span>
                                 </span>
                             </td>
                             {sz === 'wide' && (
@@ -763,7 +763,7 @@ export function PositionsPane({
                             <span onClick={(e) => e.stopPropagation()}>
                                 {selectionCell(p)}
                             </span>
-                            <span className={styles.cardCode}>{p.code}{p.reconcileReason && <small title={p.reconcileReason}> 待對帳</small>}</span>
+                            <span className={styles.cardCode}>{p.code}{(p.reconcileReason || p.doubtful) && <small title={p.reconcileReason ?? '持倉可能還沒扣掉剛才的成交'}> 待對帳</small>}</span>
                             <span className={styles.cardName}>
                                 {names[p.code] ?? ''}
                             </span>

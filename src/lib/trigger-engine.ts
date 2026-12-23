@@ -120,6 +120,7 @@ import { notify, placeQuickOrder } from './trade';
 import { getTradingState, positionReadsOf, refreshTradingState, subscribeTradingState } from './trading-state';
 import { confirmedGone } from './position-gone';
 import { unshownFuturesDeals } from './position-ledger';
+import { sharesAsRead } from './stock-holdings';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
 import { beyondWidenedLimits } from './limit-state';
@@ -1908,8 +1909,8 @@ function reservedShares(key: string): number {
 
 /** Known position that `action` would close — shares for stocks, contracts
  * for futures — or null when the shared position view is not a confirmed
- * snapshot. */
-function closablePosition(account: AccountRef, orderCode: string, action: Action): number | null {
+ * snapshot. `unit`: shares of one unit of the order. */
+function closablePosition(account: AccountRef, orderCode: string, action: Action, unit = 1): number | null {
     const state = getTradingState();
     const q = state.queries?.positions;
     if (!q || q.updatedAt === null) return null;
@@ -1918,7 +1919,13 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
     if (q.needsReconcile && !(q.reasons?.length && q.reasons.every(reason => reason === 'cost-estimate'))) return null;
     // a confirmed snapshot can still be older than a deal the broker reported
     const left = account.account_type === 'F' ? futuresLeft(account, orderCode, action) : null;
-    return left?.unshown ? left.quantity : shownPosition(account, orderCode, action);
+    if (left?.unshown) return left.quantity;
+    if (account.account_type !== 'S') return shownPosition(account, orderCode, action);
+    // a sell counts shares in doubt too: a stop must not leave them unprotected.
+    // Buying back too much would go through: only what is certain.
+    const sure = shownPosition(account, orderCode, action) - (action === 'Buy' ? doubtfulShares(account, orderCode, action) : 0);
+    // nor is one left out because of the App's own count
+    return sure >= unit || action === 'Buy' ? sure : Math.max(sure, sharesAsRead(account, orderCode));
 }
 
 /** What the card of a 待確認 exit says about its position — text only: what
@@ -1955,17 +1962,23 @@ function subscribePosition(l: () => void) {
     return () => off.forEach(f => f());
 }
 
+/** Shares of those rows that may be gone already. */
+const doubtfulShares = (account: AccountRef, orderCode: string, action: Action) =>
+    closedRows(account, orderCode, action).reduce((s, p) => s + (p.doubtful ?? 0), 0);
+
 /** The quantity of the rows `action` would close, confirmed or not. */
 function shownPosition(account: AccountRef, orderCode: string, action: Action): number {
+    // stock positions are held in shares
+    return closedRows(account, orderCode, action).reduce((s, p) => s + p.quantity, 0);
+}
+function closedRows(account: AccountRef, orderCode: string, action: Action) {
     const state = getTradingState();
     const direction = action === 'Sell' ? 'Buy' : 'Sell';
-    const rows = state.positions.filter(p => p.account && p.account.account_type === account.account_type
+    return state.positions.filter(p => p.account && p.account.account_type === account.account_type
         && p.account.broker_id === account.broker_id && p.account.account_id === account.account_id
         && p.code === orderCode && p.direction === direction
         // bracket stock exits are Cash sells: margin/short rows are not closable by them
         && (account.account_type !== 'S' || !('cond' in p) || !p.cond || p.cond === 'Cash'));
-    // stock positions are held in shares
-    return rows.reduce((s, p) => s + p.quantity, 0);
 }
 
 /** Position reasons under which the last snapshot and the deals since still tell what is held. */
@@ -2460,9 +2473,10 @@ function recheckWaits() {
  *   a stop — so they are never reduced here, only annotated;
  * - stock bracket exits are Cash sells that could otherwise open a day-trade
  *   short: capped by the confirmed Cash position minus reserved exits, and
- *   refused while the position is unknown and another exit is unresolved. */
+ *   refused while the position is unknown and another exit is unresolved.
+ *   `unsure`: of a short, what may be covered already (a buy too many opens). */
 export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' | 'closeOnly' | 'account' | 'orderLot'> & Partial<Pick<TriggerOrder, 'octype' | 'role' | 'time' | 'kind'>>, reserved: number,
-    closable: number | null): { quantity: number; detail?: string } {
+    closable: number | null, unsure = 0): { quantity: number; detail?: string } {
     if (!t.bracketId && !t.closeOnly && !isCoverExit(t)) return { quantity: t.quantity };
     if (t.account?.account_type === 'F' && !t.bracketId && closable !== null) {
         // a chart stop / take closes only what is held now (a Cover beyond
@@ -2479,7 +2493,9 @@ export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' 
     }
     if (closable !== null) {
         const free = Math.max(0, closable - reserved);
-        if (free <= 0) return { quantity: 0, detail: '現股持倉已被其他出場委託保留或已無部位，未送出' };
+        if (free <= 0) return { quantity: 0, detail: unsure > 0
+            ? `現股空方部位有 ${secretMoney(`${unsure} ${stockQtyUnit(t.orderLot)}`)}可能已經回補，買多了會成立，未送出；請核對持倉後自行處理`
+            : '現股持倉已被其他出場委託保留或已無部位，未送出' };
         if (free < t.quantity) {
             const unit = stockQtyUnit(t.orderLot);
             return { quantity: free, detail: `可賣出現股僅 ${secretMoney(`${free} ${unit}`)}，其餘 ${secretMoney(`${t.quantity - free} ${unit}`)}未保護` };
@@ -2585,7 +2601,8 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
         // open reasons, an estimated cost included: never refused as an entry
         if (getTradingState().queries?.positions?.needsReconcile) return false;
         const held = closablePosition(t.account, t.orderCode, 'Sell');
-        return held !== null && held - shares(earlier) < own;
+        // shares only the App's own count took off do not make it an entry
+        return held !== null && Math.max(held, sharesAsRead(t.account, t.orderCode)) - shares(earlier) < own;
     }
     const state = getTradingState();
     const q = state.queries?.orders;
@@ -2622,7 +2639,7 @@ function planFor(t: TriggerOrder, user = false) {
     // capped by what is still to cover from the order reports
     if (t.closeOnly && !t.bracketId && t.account?.account_type === 'S' && t.action === 'Buy') return chartCoverPlan(t, user);
     const reserveKey = reserveKeyFor(t);
-    const position = t.bracketId || t.closeOnly || isCoverExit(t) ? closablePosition(t.account!, t.orderCode!, t.action)
+    const position = t.bracketId || t.closeOnly || isCoverExit(t) ? closablePosition(t.account!, t.orderCode!, t.action, isOddLot(t.orderLot) ? 1 : SHARES_PER_LOT)
         ?? (t.bracketId ? null : atMost(t)) : null;
     const closable = position === null ? null : Math.max(0, position - unshownUnder(reserveKey, position));
     if (t.account?.account_type !== 'S') return planExitQuantity(t, user ? 0 : isCoverExit(t) ? reservingExits(t).reduce((s, e) => s + e.quantity - e.filled, 0) : reservedQuantity(reserveKey), closable);
@@ -2631,7 +2648,8 @@ function planFor(t: TriggerOrder, user = false) {
     const resShares = user ? 0 : reservedShares(reserveKey);
     const reserved = isOddLot(t.orderLot) ? resShares : Math.ceil(resShares / SHARES_PER_LOT);
     return planExitQuantity(t, reserved,
-        closable === null ? null : reserved + sharesToUnits(Math.max(0, closable - resShares), t.orderLot));
+        closable === null ? null : reserved + sharesToUnits(Math.max(0, closable - resShares), t.orderLot),
+        t.action === 'Buy' ? sharesToUnits(doubtfulShares(t.account, t.orderCode!, 'Buy'), t.orderLot) : 0);
 }
 
 /** A chart 回補 when it fires: today's 當沖先賣 still to cover (the order
