@@ -15,7 +15,9 @@ import { remainingWorkingOrderQuantity } from '../working-order-quantity';
 import { unbookedKind } from '../order-status-label';
 import { accountCoverRoom } from '../flash-order-totals';
 import { isOddLot, SHARES_PER_LOT } from '../odd-lot';
-import { getTradingState, subscribeTradingState, type TradingState } from '../trading-state';
+import { getTradingState, reconcileOrdersOnce, retryPositions, subscribeTradingState, type TradingState } from '../trading-state';
+import { setCloseDoubts } from '../close-doubt';
+import { sessionOver } from './session';
 import type { AccountedTrade, Action, FuturesOCType, StockOrderCond, StockOrderLot } from '../types/order';
 
 export interface PanelOrderShape {
@@ -125,31 +127,50 @@ interface ExitHold { id: string; key: string; units: number; per: number
     held: number; shown: number
     orderId: string | null; sent: boolean; until: number
     /** its order was still open when last looked at (the odd-lot limit may rest all day) */
-    open?: boolean }
+    open?: boolean
+    /** sent at, and its fills when they last changed: this computer's clock (an order row's
+     * time may be a day off, and is another clock) */
+    at: number; deals: number; dealsAt?: number
+    /** without an order id: orders and positions were read again since */
+    checked?: boolean }
 let holds: ExitHold[] = [];
 const HOLD_PENDING_MS = 120_000;
 const HOLD_SENT_MS = 60_000;
 const holdKey = (a: AccountKey, code: string, action: Action) => `${a.account_type}|${a.broker_id}|${a.account_id}|${code}|${action}`;
 
 const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('sj-close-holds') : null;
-channel?.addEventListener('message', ({ data }: MessageEvent<{ id?: unknown; hold?: ExitHold | null; ask?: boolean }>) => {
+channel?.addEventListener('message', ({ data }: MessageEvent<{ id?: unknown; hold?: ExitHold | null; ask?: boolean; lift?: string[] }>) => {
     // a window just opened: tell it what is out
     if (data?.ask) { for (const h of holds) channel.postMessage({ id: h.id, hold: h }); return; }
+    if (data?.lift) { for (const id of data.lift) lifted.add(id); syncDoubts(); return; }
     if (typeof data?.id !== 'string') return;
     const known = holds.find(h => h.id === data.id);
     // this window's own count of what the positions already show stays
     putHold(data.id, data.hold && known ? { ...data.hold, held: known.held, shown: known.shown } : data.hold ?? null);
 });
 channel?.postMessage({ ask: true });
+/** A window that just loaded this waits for what the others have out. */
+export const holdsReady: Promise<void> = channel ? new Promise(r => setTimeout(r, 150)) : Promise.resolve();
 import.meta.hot?.dispose(() => channel?.close());
 /** Closes ever sent per account + product, seen in this window. */
-const sentCount = new Map<string, number>();
+const sentLog = new Map<string, { id: string; key: string; orderId: string | null; per: number; shown: number }[]>();
 const productOf = (key: string) => key.slice(0, key.lastIndexOf('|'));
-export const closesSent = (a: AccountKey, code: string): number => sentCount.get(productOf(holdKey(a, code, 'Buy'))) ?? 0;
+export const closesSent = (a: AccountKey, code: string): number => sentLog.get(productOf(holdKey(a, code, 'Buy')))?.length ?? 0;
+/** Units those sent after the first `from` closed on this side, by their fills. */
+export const closedSince = (a: AccountKey, code: string, action: Action, from: number, state: TradingState = getTradingState()): number =>
+    (sentLog.get(productOf(holdKey(a, code, 'Buy'))) ?? []).slice(from).filter(x => x.key === holdKey(a, code, action))
+        .reduce((n, x) => n + Math.max(x.shown, (state.trades.find(t => t.order.id === x.orderId)?.status.deal_quantity ?? 0) * x.per), 0);
+function logHold(h: ExitHold) {
+    const list = sentLog.get(productOf(h.key)) ?? [];
+    const seen = list.find(x => x.id === h.id);
+    if (seen) { seen.orderId = h.orderId; seen.shown = Math.max(seen.shown, h.shown); }
+    else sentLog.set(productOf(h.key), [...list, { id: h.id, key: h.key, orderId: h.orderId, per: h.per, shown: h.shown }]);
+}
 function putHold(id: string, hold: ExitHold | null, tell = false) {
-    if (hold && !holds.some(h => h.id === id)) sentCount.set(productOf(hold.key), (sentCount.get(productOf(hold.key)) ?? 0) + 1);
+    if (hold) logHold(hold);
     holds = [...holds.filter(h => h.id !== id), ...(hold ? [hold] : [])];
     if (hold) watchPositions();
+    syncDoubts();
     if (tell) try { channel?.postMessage({ id, hold }); } catch { /* a closed channel cannot fail an order */ }
 }
 
@@ -176,10 +197,13 @@ function signedHeld(state: TradingState, key: string): number {
 function settleShown(state: TradingState, nowMs: number) {
     const next = holds.map(h => {
         const t = h.orderId ? state.trades.find(x => x.order.id === h.orderId) : undefined;
-        const open = !!t && closeRemaining(t, nowMs) > 0;
+        if (t && t.status.deal_quantity !== h.deals) h = { ...h, deals: t.status.deal_quantity, dealsAt: nowMs };
+        const open = !!t && closeRemaining(t, nowMs, h) > 0;
         // open, or just ended: its fills still have to reach the positions
         return { ...h, open, until: open || h.open ? Math.max(h.until, nowMs + HOLD_SENT_MS) : h.until };
-    }).filter(h => h.until > nowMs);
+    }).filter(h => h.until > nowMs
+        // a day order ends with its session, also when its end was never reported
+        && !sessionOver(h.at, nowMs, h.key.startsWith('F|') ? 'futures' : 'stock', true));
     for (const key of new Set(next.map(h => h.key))) {
         const held = signedHeld(state, key);
         const mine = next.filter(h => h.key === key);
@@ -199,7 +223,9 @@ function settleShown(state: TradingState, nowMs: number) {
             }
         }
     }
+    for (const h of next) logHold(h);
     holds = next.filter(h => h.open || h.shown < h.units);
+    syncDoubts();
 }
 
 function liveHolds(state: TradingState, a: AccountKey, code: string, action: Action, nowMs: number): ExitHold[] {
@@ -213,7 +239,7 @@ function liveHolds(state: TradingState, a: AccountKey, code: string, action: Act
 function heldUnits(h: ExitHold, state: TradingState, nowMs: number): number {
     const t = h.orderId ? state.trades.find(x => x.order.id === h.orderId) : undefined;
     if (!t) return h.units - h.shown;
-    return closeRemaining(t, nowMs) * h.per + Math.max(0, t.status.deal_quantity * h.per - h.shown);
+    return closeRemaining(t, nowMs, h) * h.per + Math.max(0, t.status.deal_quantity * h.per - h.shown);
 }
 
 /** An IOC／FOK order never rests: one the exchange ended keeps 部分成交 (or
@@ -222,10 +248,13 @@ function heldUnits(h: ExitHold, state: TradingState, nowMs: number): number {
  * up to a minute to fill. 結果未確認 stays until it is settled. */
 const IOC_FILLED_MS = 10_000;
 const IOC_OPEN_MS = 120_000;
-function closeRemaining(t: AccountedTrade, nowMs: number): number {
+/** `own`: when this App sent it and saw its last fill; without it the order's
+ * own times are all there is (only for orders nothing is held against). */
+function closeRemaining(t: AccountedTrade, nowMs: number, own?: { at: number; dealsAt?: number }): number {
     const left = remainingWorkingOrderQuantity(t);
     if (!left || (t.order.order_type !== 'IOC' && t.order.order_type !== 'FOK')
         || t.status.status === 'Inactive' || unbookedKind(t) === 'unconfirmed') return left;
+    if (own) return nowMs - (own.dealsAt ?? own.at) > (own.dealsAt ? IOC_FILLED_MS : IOC_OPEN_MS) ? 0 : left;
     const deals = (t.status.deals ?? []).map(d => d.ts).filter(Number.isFinite);
     const at = deals.length ? Math.max(...deals) : t.status.order_ts;
     return at && nowMs - at * 1000 > (deals.length ? IOC_FILLED_MS : IOC_OPEN_MS) ? 0 : left;
@@ -241,17 +270,80 @@ export function holdManualExit(o: ManualOrderShape, state: TradingState = getTra
     const key = holdKey(a, o.orderCode, o.action);
     const id = `${nowMs}-${Math.random()}`; // randomUUID needs a secure page
     putHold(id, { id, key, units: o.quantity * per, per, held: signedHeld(state, key), shown: 0,
-        orderId: null, sent: false, until: nowMs + HOLD_PENDING_MS }, true);
+        orderId: null, sent: false, until: nowMs + HOLD_PENDING_MS, at: nowMs, deals: 0 }, true);
     return (orderId) => {
         const h = holds.find(x => x.id === id);
         if (orderId === null || !h) { putHold(id, null, true); return; }
         // without an id nothing in the list can end it: kept longer
         putHold(id, { ...h, orderId: orderId ?? null, sent: true, until: Date.now() + (orderId ? HOLD_SENT_MS : HOLD_PENDING_MS) }, true);
+        if (!orderId) readAgain(a, [id]);
     };
 }
 
-/** A stop／take exit a protection sent (window or background engine). */
-export interface SentExit { account: AccountKey; orderCode: string; action: Action; units: number; orderId?: string; unknown?: boolean }
+// ---- a close whose result nobody can tell ----
+//
+// Its answer was lost, the window sending it went away, or a protection's
+// exit is in no list. Orders and positions are read once more; after that the
+// user may say 我已核對 and close again. 反 keeps waiting for a result.
+
+/** A send still unanswered this long after may have lost its window. */
+const UNANSWERED_MS = 15_000;
+const READ_AGAIN_MS = 8_000;
+const lifted = new Set<string>();
+const reading = new Set<string>();
+/** protection exits: read again since, by the product they close */
+const checkedExits = new Map<string, string>();
+
+function syncDoubts() {
+    setCloseDoubts(new Set([...holds.filter(h => !h.orderId && h.checked).map(h => h.key),
+        ...[...checkedExits].filter(([id]) => !lifted.has(id)).map(([, key]) => key)]));
+}
+
+/** Read orders and positions again for these, once each. */
+export function readAgain(a: AccountKey, ids: readonly string[], exitKey?: string) {
+    const todo = ids.filter(id => !reading.has(id));
+    if (!todo.length) return;
+    todo.forEach(id => reading.add(id));
+    void (async () => {
+        const at = () => getTradingState().queries?.positions?.updatedAt;
+        const before = at();
+        let stop = false;
+        const read = async () => {
+            await Promise.allSettled([(async () => reconcileOrdersOnce(a as Parameters<typeof reconcileOrdersOnce>[0]))(), (async () => retryPositions())()]);
+            // another window reads for this one: wait for its answer
+            while (!stop && at() === before) await new Promise(r => setTimeout(r, 250));
+        };
+        // a read that does not answer must not lock anyone in either
+        await Promise.race([read().catch(() => undefined), new Promise<void>(r => setTimeout(() => { stop = true; r(); }, READ_AGAIN_MS))]);
+        for (const id of todo) {
+            const h = holds.find(x => x.id === id);
+            if (h) putHold(id, { ...h, checked: true }, true);
+            else if (exitKey) checkedExits.set(id, exitKey);
+        }
+        syncDoubts();
+    })();
+}
+
+/** The user checked these: they no longer count, in any window. */
+export function liftDoubts(ids: readonly string[]) {
+    for (const id of ids) {
+        if (holds.some(h => h.id === id)) putHold(id, null, true);
+        else lifted.add(id);
+        checkedExits.delete(id);
+    }
+    try { channel?.postMessage({ lift: [...ids] }); } catch { /* the others keep it until it ends */ }
+    syncDoubts();
+}
+
+/** 全平: other closes of this account that are still on their way. */
+export function closesPending(a: AccountKey, state: TradingState = getTradingState(), nowMs = Date.now()): number {
+    settleShown(state, nowMs);
+    const key = holdKey(a, '', 'Buy').slice(0, -'|Buy'.length);
+    return holds.filter(h => h.key.startsWith(key)).reduce((n, h) => n + heldUnits(h, state, nowMs), 0);
+}
+
+/** A stop／take exit a protection sent (window or background engine). `at`: sent (or last changed) at. */
+export interface SentExit { id: string; at: number; account: AccountKey; orderCode: string; action: Action; units: number; orderId?: string; unknown?: boolean }
 
 export interface ClosesOut {
     /** shares (stocks) or contracts of this side the App itself already sent to close */
@@ -260,8 +352,10 @@ export interface ClosesOut {
     protection: number;
     /** any of them has an unknown result */
     unknown: boolean;
-    /** an own close that rests as a limit order (the odd-lot part): it can be cancelled */
+    /** an own close, or a protection's exit, that rests as a limit order: it can be cancelled */
     order?: AccountedTrade;
+    /** closes no list shows and no answer settled; `ready`: the user may lift them now */
+    doubt?: { ids: string[]; ready: boolean };
     /** other working orders of this side (ladder, ticket…): never held against a close */
     resting: number;
 }
@@ -277,26 +371,30 @@ export function closesOut(a: AccountKey, code: string, action: Action, exits: re
     const own = new Set([...mine.flatMap(h => h.orderId ? [h.orderId] : []), ...(except ? [except] : [])]);
     const rows = state.trades.filter(t => (t.account ? sameAccount(t.account, a) : sameAccount(t.order.account, a))
         && (t.contract.target_code || t.contract.code) === code && t.order.action === action);
-    const unitsOf = (t: AccountedTrade) => closeRemaining(t, nowMs)
+    const unitsOf = (t: AccountedTrade, sent?: { at: number }) => closeRemaining(t, nowMs, sent)
         * (a.account_type === 'S' && !isOddLot(t.order.order_lot as StockOrderLot | undefined) ? SHARES_PER_LOT : 1);
     const unsettled = (t: AccountedTrade) => t.status.status === 'Inactive' || unbookedKind(t) === 'unconfirmed';
     // a protection's exit: by its order once that is listed
-    const fired = exits.filter(e => sameAccount(e.account, a) && e.orderCode === code && e.action === action && !(e.orderId && own.has(e.orderId)))
-        .map(e => { const row = e.orderId ? rows.find(t => t.order.id === e.orderId) : undefined; return { ...e, units: row ? unitsOf(row) : e.units }; });
-    const ownRows = rows.filter(t => own.has(t.order.id) && t.order.id !== except && closeRemaining(t, nowMs) > 0);
+    const fired = exits.filter(e => sameAccount(e.account, a) && e.orderCode === code && e.action === action && !lifted.has(e.id) && !(e.orderId && own.has(e.orderId)))
+        .map(e => { const row = e.orderId ? rows.find(t => t.order.id === e.orderId) : undefined; return { ...e, row, units: row ? unitsOf(row, e) : e.units }; });
+    const ownRows = rows.filter(t => own.has(t.order.id) && t.order.id !== except && closeRemaining(t, nowMs, mine.find(h => h.orderId === t.order.id)) > 0);
     const counted = new Set([...own, ...fired.flatMap(e => e.orderId ? [e.orderId] : [])]);
     // could still open the other way (or be refused for lack of shares) when filled after the close
     const resting = rows.filter(t => !counted.has(t.order.id)
         && (a.account_type !== 'S' || ((!t.order.order_cond || t.order.order_cond === 'Cash') && !t.order.daytrade_short)))
         .reduce((n, t) => n + unitsOf(t), 0);
     const protection = fired.reduce((n, e) => n + e.units, 0);
+    const unread = [...mine.filter(h => !h.orderId && (h.sent || nowMs - h.at > UNANSWERED_MS)).map(h => ({ id: h.id, checked: !!h.checked })),
+        ...fired.filter(e => !e.row && e.units > 0 && nowMs - e.at > UNANSWERED_MS).map(e => ({ id: e.id, checked: checkedExits.has(e.id) }))];
+    const rests = (t: AccountedTrade) => t.order.order_type !== 'IOC' && t.order.order_type !== 'FOK' && !unsettled(t);
     return { units: mine.reduce((n, h) => n + heldUnits(h, state, nowMs), 0) + protection, protection, resting,
-        unknown: mine.some(h => h.sent && !h.orderId) || fired.some(e => e.unknown && e.units > 0) || ownRows.some(unsettled),
-        order: ownRows.find(t => t.order.order_type !== 'IOC' && t.order.order_type !== 'FOK' && !unsettled(t)) };
+        unknown: fired.some(e => e.unknown && e.units > 0) || ownRows.some(unsettled),
+        ...(unread.length ? { doubt: { ids: unread.map(x => x.id), ready: unread.every(x => x.checked) } } : {}),
+        order: ownRows.find(rests) ?? fired.flatMap(e => (e.row && e.units > 0 && rests(e.row) ? [e.row] : []))[0] };
 }
 
 /** Test hook: forget every hold. */
-export function resetManualExitHolds() { holds = []; sentCount.clear(); }
+export function resetManualExitHolds() { holds = []; sentLog.clear(); lifted.clear(); reading.clear(); checkedExits.clear(); syncDoubts(); }
 
 /**
  * #478 Whether a manual order (下單面板, 閃電下單, 平倉／反手, Agent…) only

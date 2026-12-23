@@ -56,6 +56,7 @@ import {
 } from './bottom-dock-shared';
 import { usLinkKey } from '../lib/contract-key';
 import { captureServerMode } from '../lib/server-info-store';
+import { closeDoubtKey, RECLOSE_LABEL, useCloseDoubts } from '../lib/close-doubt';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { decAdd, fmtDec, fmtUsAvgPrice, fmtUsPrice } from '../lib/us/decimal';
 import { US_POSITIONS_UNAVAILABLE, type UsPositionsStatus } from '../lib/us/us-trading-state';
@@ -297,12 +298,13 @@ export function PositionsPane({
     // 按下就鎖住這個帳戶＋商品（跨視窗），到委託有回應為止；之後由 closeGuard 扣掉在途的平倉單
     const lockRow = async (p: AccountedPosition): Promise<(() => void) | null> =>
         p.account ? lockClose(p.account, p.code) : () => undefined;
+    const doubts = useCloseDoubts();
     const notSentError = (text: string) => Object.assign(new Error(text), { mutationNotStarted: true });
 
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
     // 數量來自按下時那個模式的持倉：模式不同就不送，有開下單確認也一樣。
     // 批次平倉整批用按下時的同一個 serverMode
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode()) => {
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode(), recheck = false) => {
         await ensureServerMode(serverMode);
         blockIfReconciling(p);
         const account = p.account;
@@ -321,7 +323,7 @@ export function PositionsPane({
         blockIfReconciling(p);
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
         // 平倉只送還沒被在途平倉單涵蓋的數量；反手要等在途的都有結果
-        const guard = await closeGuard(account, contract.target_code || contract.code, exit, () => heldNow(p), { reverse: mode2 === 'reverse' });
+        const guard = await closeGuard(account, contract.target_code || contract.code, exit, () => heldNow(p), { reverse: mode2 === 'reverse', recheck });
         const { units: qty, reason } = guard.room(mode2 === 'reverse' ? p.quantity * 2 : p.quantity);
         if (reason) throw notSentError(reason);
         const close = { check: guard.check, hold: guard.hold };
@@ -359,14 +361,14 @@ export function PositionsPane({
 
     // 平/反 are one-click market orders on the whole position — locked by
     // default like 閃電下單 (issue #1: 存股族一秒反向很可怕)
-    const act = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
+    const act = async (p: AccountedPosition, mode2: 'close' | 'reverse', recheck = false) => {
         if (busyCode || busy) return;
         setBusyCode(p.code);
         let unlock: (() => void) | null = null;
         try {
             unlock = await lockRow(p);
             if (!unlock) throw notSentError(CLOSE_BUSY);
-            const { exit, qty, covered, resting } = await closeOne(p, mode2);
+            const { exit, qty, covered, resting } = await closeOne(p, mode2, undefined, recheck);
             notify({
                 kind: 'ok',
                 title: mode2 === 'close' ? '⏹ 平倉單已送出' : '🔄 反手單已送出',
@@ -409,7 +411,7 @@ export function PositionsPane({
         const locks = new Map<string, Promise<(() => void) | null>>();
         const lockKey = (p: AccountedPosition) => JSON.stringify([p.account?.account_type, p.account?.broker_id, p.account?.account_id, p.code]);
         for (const p of targets) if (!locks.has(lockKey(p))) locks.set(lockKey(p), lockRow(p));
-        for (const p of targets) {
+        for (const [i, p] of targets.entries()) {
             try {
                 if (!await locks.get(lockKey(p))) throw notSentError(CLOSE_BUSY);
                 const { resting } = await closeOne(p, 'close', serverMode);
@@ -424,9 +426,10 @@ export function PositionsPane({
                         : `${p.code}: ${e instanceof Error ? e.message : String(e)}`;
                 }
             }
+            // 這個商品的最後一列處理完就放開，不等整批
+            if (!targets.slice(i + 1).some(x => lockKey(x) === lockKey(p))) void locks.get(lockKey(p))!.then(release => release?.(), () => undefined);
             setBusy((b) => (b ? { done: b.done + 1, total: b.total } : b));
         }
-        for (const lock of locks.values()) void lock.then(release => release?.(), () => undefined);
         setBusy(null);
         setSelected(new Set());
         const fail = targets.length - ok;
@@ -709,6 +712,20 @@ export function PositionsPane({
                             )}
                             {sz === 'wide' && (
                                 <td className={styles.td}>
+                                    {/* 上一筆平倉結果不明，已重新查詢過：核對後可以再平一次；放在左邊，平／反的位置不變 */}
+                                    {p.account && doubts.has(closeDoubtKey(p.account, p.code, p.direction === 'Buy' ? 'Sell' : 'Buy')) && <>
+                                        <button
+                                            className={styles.cancelBtn}
+                                            disabled={busyCode === p.code || busy !== null || !live || !armed}
+                                            title='上一筆平倉結果不明，可能已經送出。請先核對委託與持倉'
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                void act(p, 'close', true);
+                                            }}
+                                        >
+                                            {RECLOSE_LABEL}
+                                        </button>{' '}
+                                    </>}
                                     <button
                                         className={styles.cancelBtn}
                                         disabled={

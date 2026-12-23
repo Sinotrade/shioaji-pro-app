@@ -212,6 +212,16 @@ describe.each([['Web Locks', true], ['no Web Locks', false]])('a press during a 
     });
 });
 
+it('never protects lots bought again after a newer close took the old ones', async () => {
+    const restore = vi.fn(async () => true);
+    const run = (filled: number) => restoreAfterUnfilledClose(2, [snap], 'TMFA7', '口', { readClose: async () => ({ final: true, filled: 0 }), readHeld: async () => 2,
+        last: () => 100, envOk: () => true, restore, notify: () => undefined, sleep: noSleep, newerCloses: () => ({ sent: 2, out: false, filled }) });
+    expect(await run(2)).toBe('closed');
+    expect(restore).not.toHaveBeenCalled();
+    await run(1);
+    expect(restore).toHaveBeenCalledWith(expect.objectContaining({ quantity: 1 }));
+});
+
 describe('withFlattenLock', () => {
     it('a stop restore and a press never run together: the restore waits for the press, the press for the restore', async () => {
         const log: string[] = [];

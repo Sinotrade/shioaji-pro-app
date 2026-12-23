@@ -32,6 +32,7 @@ import { protectWarnings, resolveProtectTicks } from '../lib/flash-protect-ticks
 import type { TriggerValidity } from '../lib/trigger-engine';
 import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadClose, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
 import { closeGuard, closeLockKey, restoreGuard } from '../lib/close-guard';
+import { closeDoubtKey, RECLOSE_LABEL, useCloseDoubts } from '../lib/close-doubt';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock } from '../lib/flash-flatten-restore';
 import { FlashProtectStrip } from './flash-protect';
 import {
@@ -451,6 +452,9 @@ export function FlashOrder(props: FlashOrderProps) {
     }
     return <FlashOrderTw {...props} />;
 }
+
+/** 平倉後等停損停利恢復時，一般／閃電最多鎖這麼久 */
+const SWITCH_HOLD_MS = 20_000;
 
 function FlashOrderTw({
     contract,
@@ -1762,7 +1766,7 @@ function FlashOrderTw({
     }, [cancelGuard, hold]);
     const onCancelSide = useCallback((side: 'buy' | 'sell') => void cancelSide(side), [cancelSide]);
 
-    const flatten = useCallback(async () => {
+    const flatten = useCallback(async (recheck = false) => {
         const account = accountRef.current;
         if (!pos?.safeExit || !armedRef.current || !account) return;
         const key = flattenKey(account);
@@ -1807,10 +1811,9 @@ function FlashOrderTw({
             let stop: Awaited<ReturnType<typeof flashStopProtections>> | null = null;
             // what an unfilled close puts back (futures only: a stock sell trigger without the shares could open a short)
             const restoreFor = () => (stop && !stock ? stop.restore : []);
-            const watch = async (readClose: () => Promise<{ final: boolean; filled: number } | null>) => {
+            const watch = (readClose: () => Promise<{ final: boolean; filled: number } | null>, newer: Awaited<ReturnType<typeof restoreGuard>>) => {
                 const group = `restore-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
                 let n = 0;
-                const newer = await restoreGuard(account, contract.target_code || contract.code, () => closeId);
                 return restoreAfterUnfilledClose(net, restoreFor(), contract.code, unit, {
                     ...newer,
                     readClose,
@@ -1823,6 +1826,8 @@ function FlashOrderTw({
                     notify,
                 });
             };
+            // taken while this press still holds the lock: every later close is a newer one
+            const newerCloses = () => restoreGuard(account, contract.target_code || contract.code, action, () => closeId);
             const stockWatch = () => (stop?.restore.length ? warnIfStillHeld(net, contract.code, { readHeld: () => flashReadHeld(account, codes, false), notify }) : Promise.resolve(false));
             try {
                 // #216 停損停利 first: ended before the close goes out, so no exit can
@@ -1832,7 +1837,7 @@ function FlashOrderTw({
                 // 先看在途的平倉單：不能送的平倉不動停損停利
                 // 只送還沒被涵蓋的數量；持倉已沒有或已反向就不送
                 const guard = await closeGuard(account, contract.target_code || contract.code, action,
-                    () => (Math.sign(posRef.current?.net ?? 0) === Math.sign(net) ? Math.abs(posRef.current!.net) : 0), { protectionsHandled: true });
+                    () => (Math.sign(posRef.current?.net ?? 0) === Math.sign(net) ? Math.abs(posRef.current!.net) : 0), { protectionsHandled: true, recheck });
                 const close = { check: guard.check, hold: guard.hold };
                 const { units: qty, reason } = guard.room(Math.abs(net));
                 if (reason) throw Object.assign(new Error(`${reason}；停損停利維持不變`), { mutationNotStarted: true });
@@ -1869,7 +1874,8 @@ function FlashOrderTw({
                     after = stockWatch;
                 } else if (restoreFor().length) {
                     // the close may not fill (IOC): once it is final, put the protection back for what is still held
-                    after = () => watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)));
+                    const newer = await newerCloses();
+                    after = () => watch(() => (closeId ? flashReadClose(account, closeId) : Promise.resolve(null)), newer);
                 }
             } catch (error) {
                 if (stock) release();
@@ -1886,7 +1892,8 @@ function FlashOrderTw({
                 }
                 // protections were ended but the close did not go out (or was refused): put them back
                 if (stop && (notStarted || accountChangedBeforeSend(error)) && stop.restore.length) {
-                    after = stock ? stockWatch : () => watch(() => Promise.resolve({ final: true, filled: 0 }));
+                    const newer = await newerCloses();
+                    after = stock ? stockWatch : () => watch(() => Promise.resolve({ final: true, filled: 0 }), newer);
                 } else if (stop && stop.restore.length) {
                     notify({ kind: 'err', title: '⚡ 停損停利已取消（未受保護）', body: `${contract.code}：平倉結果不明，平倉前取消的停損停利沒有恢復。請到委託與持倉確認，必要時自行設定停損停利` });
                 }
@@ -1894,7 +1901,9 @@ function FlashOrderTw({
         }).finally(() => { inflightRef.current.delete(key); force(); });
         try {
             if (!ran) notify({ kind: 'err', title: '⚡ 平倉未送出', body: '這個商品前一次平倉還在送出（可能在其他視窗），請稍候再試' });
-            await (after as (() => Promise<unknown>) | null)?.();
+            // 停損停利通常幾秒內恢復；在等後來的平倉單時繼續在背景看，不一直鎖著一般／閃電切換
+            const restoring = (after as (() => Promise<unknown>) | null)?.();
+            if (restoring) await Promise.race([restoring, new Promise(r => setTimeout(r, SWITCH_HOLD_MS))]);
         } finally { release(); }
     }, [pos, stillPanelAccount, captureContext, hold]);
 
@@ -1902,6 +1911,8 @@ function FlashOrderTw({
 
     // 畫面也用同一次 render 算出的啟用狀態：換商品／單位／連動的那一刻就顯示鎖定
     const armedView = armedRef.current;
+    const doubts = useCloseDoubts();
+    const doubted = !!activeAccount && !!pos?.net && doubts.has(closeDoubtKey(activeAccount, contract.target_code || contract.code, pos.net > 0 ? 'Sell' : 'Buy'));
     // 平倉送出中：平倉鈕停用，不是按了沒反應
     const flattening = !!activeAccount && inflightRef.current.has(flattenKey(activeAccount));
 
@@ -2218,6 +2229,17 @@ function FlashOrderTw({
                 >
                     全刪{workingCount > 0 && !paused ? ` ${workingCount}` : ''}
                 </button>
+                {/* 結果不明的平倉：放在後面，平倉與全刪的位置不變 */}
+                {doubted && (
+                    <button
+                        className={`${styles.flatBtn} ${pos?.safeExit && !paused && armedView && !flattening ? '' : styles.disabledCell}`}
+                        title='上一筆平倉結果不明，可能已經送出。請先核對委託與持倉'
+                        disabled={!!paused || !pos?.safeExit || !armedView || flattening}
+                        onClick={() => void flatten(true)}
+                    >
+                        {RECLOSE_LABEL}
+                    </button>
+                )}
                 {/* 外國標的權證不能停損停利：關著就不顯示；已開著的仍顯示（不符），讓使用者可以關掉 */}
                 {!paused && (!warrantProtectBlock || protect.on) && (
                     <FlashProtectStrip

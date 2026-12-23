@@ -779,6 +779,21 @@ it.each([
     expect(button(r, '平倉')!.props.disabled).toBe(false);
 });
 
+it('期貨平倉: the switch is not kept locked while the 停損停利 wait for a newer close', async () => {
+    m.place.mockResolvedValue({ order: { id: 'c' }, status: { status: 'Submitted' } });
+    m.stop.mockResolvedValue({ stopped: 1, blocked: [], failed: [], restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }], env: 'e' });
+    m.watch.mockReturnValue(new Promise(() => undefined));
+    const r = await mount({ order: PROTECT, net: 2, held: true });
+    await arm(r);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+        await act(async () => { pressing(r); });
+        expect(holds.count).toBe(1);
+        await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+        expect(holds.count).toBe(0);
+    } finally { vi.useRealTimers(); }
+});
+
 it('觸價單 place, move and delete hold the switch until answered, also when they fail', async () => {
     const add = deferred<object>();
     m.add.mockReturnValue(add.promise);

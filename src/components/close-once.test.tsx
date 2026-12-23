@@ -13,7 +13,7 @@ const m = vi.hoisted(() => {
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined });
     return {
     stock: vi.fn(), future: vi.fn(), notices: [] as { title: string; body: string }[], stops: vi.fn(), readClose: vi.fn(), readHeld: vi.fn(), restore: vi.fn(),
-    exits: [] as unknown[], listeners: new Set<() => void>(),
+    exits: [] as unknown[], programs: [] as unknown[], reads: 0, listeners: new Set<() => void>(),
     state: { positions: [] as unknown[], trades: [] as unknown[], positionIssues: [], queries: {} } as { positions: unknown[]; trades: unknown[]; positionIssues: unknown[]; queries: unknown },
     accounts: [
         { account_type: 'S', broker_id: 'BR', account_id: 'S0001', signed: true, person_id: '', username: '' },
@@ -26,9 +26,10 @@ vi.mock('../lib/account-store', () => {
     const s = () => ({ loaded: true, accounts: m.accounts, selectedStock: m.accounts[0], selectedFutures: m.accounts[1] });
     return { getAccountState: s, useAccounts: s, ensureAccounts: () => undefined };
 });
-vi.mock('../lib/trading-state', () => ({ getTradingState: () => m.state, reconcileOrdersOnce: async () => undefined, tradeCacheContinuous: () => false,
+vi.mock('../lib/trading-state', () => ({ getTradingState: () => m.state, reconcileOrdersOnce: async () => { m.reads++; }, retryPositions: async () => { m.state = { ...m.state, queries: { positions: { updatedAt: Math.random() } } }; }, tradeCacheContinuous: () => false,
     canReleaseOrder: () => false, subscribeTradingState: (l: () => void) => { m.listeners.add(l); return () => m.listeners.delete(l); } }));
 vi.mock('../lib/trigger-engine', async orig => ({ ...await orig<object>(), getExits: () => m.exits }));
+vi.mock('../lib/execution/background', async orig => ({ ...await orig<object>(), getBackgroundPrograms: () => m.programs }));
 vi.mock('../lib/stream', async orig => ({ ...await orig<object>(), getStreamStatus: () => 'live', getAliasFor: () => undefined }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true, useStreamStatus: () => 'live', useQuote: () => undefined }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: { close: 100 }, book: undefined }) }));
@@ -46,7 +47,7 @@ import { onNotice } from '../lib/trade';
 import { normalizeOrderEvent } from '../lib/order-report';
 import { projectOrderReport } from '../lib/order-projection';
 import { plainText } from '../lib/privacy';
-import { resetManualExitHolds } from '../lib/conditional/exit-intent';
+import { holdsReady, resetManualExitHolds } from '../lib/conditional/exit-intent';
 
 const [S, F] = m.accounts as unknown as [Account, Account];
 const lots = (quantity: number, direction: 'Buy' | 'Sell' = 'Buy', code = 'TMFA7'): AccountedPosition =>
@@ -69,12 +70,12 @@ let off: () => void;
 let run = 0;
 const oid = (n: number) => `r${run}-o${n}`;
 // loaded at the press in the App, where they are running already
-beforeAll(async () => { await Promise.all([import('../lib/trigger-engine'), import('../lib/execution/background')]); });
+beforeAll(async () => { await holdsReady; await Promise.all([import('../lib/trigger-engine'), import('../lib/execution/background')]); });
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
-    run++; sent = []; m.notices = []; m.exits = [];
+    run++; sent = []; m.notices = []; m.exits = []; m.programs = []; m.reads = 0;
     m.state = { positions: [], trades: [], positionIssues: [], queries: {} };
     answer = () => 'Submitted';
     resetManualExitHolds?.();
@@ -144,14 +145,16 @@ it('反 pressed in two windows at once sends one reverse', async () => {
 
 it('反 waits for a stop exit that is already out, listed or not', async () => {
     const r = await pane([lots(1)]);
-    const exit = { account: F, orderCode: 'TMFA7', action: 'Sell', status: 'sending', quantity: 1, filled: 0 };
+    const exit = { id: 'e', at: Date.now(), account: F, orderCode: 'TMFA7', action: 'Sell', status: 'sending', quantity: 1, filled: 0 };
     m.exits = [exit];
     await press(r, '反');
     expect(lastNotice().body).toContain('停損停利的出場單已經送出');
     m.exits = [{ ...exit, status: 'working', orderId: 'stop' }];
     show([lots(1)], [row(F, { code: 'TMFA7', action: 'Sell', quantity: 1, order_type: 'ROD' }, 'stop', 'Submitted')]);
     await press(r, '反');
-    expect(lastNotice().body).toContain('停損停利的出場單已經送出');
+    // resting as a limit order: named, with the way out
+    expect(lastNotice().body).toContain('停損停利的出場委託還掛著：TMFA7 賣出');
+    expect(lastNotice().body).toContain('先刪除這張委託再反手');
     expect(sent).toEqual([]);
     patchRow('stop', { status: 'Cancelled', cancel_quantity: 1 });
     await press(r, '反');
@@ -159,7 +162,7 @@ it('反 waits for a stop exit that is already out, listed or not', async () => {
 });
 
 it('平 again while the odd-lot limit order still works names it; cancelling it frees the rest', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-22T09:30:00+08:00') });
     answer = o => o.order_lot === 'IntradayOdd' ? 'Submitted' : 'Filled';
     const r = await pane([shares(1500)]);
     await press(r, '平');
@@ -337,7 +340,7 @@ it('an unknown result holds the position, then lets go after two minutes', async
     await press(r, '反');
     await press(r, '反');
     expect(sent).toHaveLength(0);
-    expect(lastNotice().body).toContain('結果還沒確認');
+    expect(lastNotice().body).toContain('平倉結果不明');
     vi.setSystemTime(Date.now() + 121_000);
     await press(r, '反');
     expect(sent).toHaveLength(1);
@@ -426,4 +429,93 @@ it.each(['平', '反', '批次', '閃電'] as const)('%s refused by a later 99Q1
     expect(failed(word)).toHaveLength(1);
     await go();
     expect(sent).toHaveLength(2);
+});
+
+describe('exits of an earlier session', () => {
+    const yesterday = Date.now() - 26 * 3600_000;
+    const orders = (status: string) => [{ key: 'k', role: 'exit', orderId: 'bg', qty: 1, filled: 0, status, acknowledged: false }];
+    const program = (at: number, status = 'working') => ({ id: 'p', kind: 'bracket', updatedAt: at, levels: [{ side: 'Buy', entry: {}, exit: null, orders: orders(status) }],
+        binding: { serverId: 's', env: 'e', account: { accountType: 'F', brokerId: 'BR', accountId: 'F0001' }, contract: { orderCode: 'TMFA7' } } });
+    it.each(['working', 'unknown'])('one still %s in the records, in no list, does not stop 平 or 反', async status => {
+        m.exits = [{ id: 'old', at: yesterday, account: F, market: 'futures', orderCode: 'TMFA7', action: 'Sell', status, quantity: 1, filled: 0, orderId: 'gone' }];
+        m.programs = [program(yesterday, status)];
+        const r = await pane([lots(1)]);
+        await press(r, '反');
+        expect(sent.map(o => o.quantity)).toEqual([2]);
+        resetManualExitHolds();
+        await press(r, '平');
+        expect(sent.map(o => o.quantity)).toEqual([2, 1]);
+    });
+    it("today's background exit still counts", async () => {
+        m.programs = [program(Date.now())];
+        const r = await pane([lots(1)]);
+        await press(r, '平');
+        expect(sent).toEqual([]);
+    });
+});
+
+describe('a close whose answer was lost', () => {
+    const again = (r: ReactTestRenderer) => r.root.findAllByType('button').find(b => text(b) === '我已核對，重新平倉');
+    it('平 can go out again once orders and positions were read and the user checked; 反 waits', async () => {
+        const r = await pane([lots(1)]);
+        const real = m.future.getMockImplementation()!;
+        m.future.mockImplementationOnce(async (...a: unknown[]) => { await real(...a); m.state = { ...m.state, trades: [] }; throw new Error('timeout'); });
+        expect(again(r)).toBeUndefined();
+        await press(r, '平');
+        await settle();
+        expect(m.reads).toBeGreaterThan(0);
+        expect(again(r)).toBeTruthy();
+        await press(r, '平');
+        expect(sent).toHaveLength(1);
+        expect(lastNotice().body).toContain('上一筆平倉結果不明，可能已經送出');
+        expect(lastNotice().body).toContain('我已核對，重新平倉');
+        await press(r, '反');
+        expect(sent).toHaveLength(1);
+        expect(lastNotice().body).toContain('反手要等它有結果');
+        await act(async () => { await again(r)!.props.onClick({ stopPropagation: vi.fn() }); });
+        await settle();
+        expect(sent.map(o => o.quantity)).toEqual([1, 1]);
+        expect(again(r)).toBeUndefined();
+        // the new close counts like any other
+        await press(r, '平');
+        expect(sent).toHaveLength(2);
+    });
+});
+
+it('an open market order counts whatever its own time says', async () => {
+    const r = await pane([lots(1)]);
+    await press(r, '平');
+    patchRow(oid(1), { order_ts: Date.now() / 1000 - 86_400 });
+    await press(r, '平');
+    expect(sent).toHaveLength(1);
+});
+
+it.each([['odd shares', 2, '500 股'], ['whole lots', 1, '1張']])('1,500 shares, only the %s are refused: says which part', async (_n, n, part) => {
+    answer = () => 'Submitted';
+    const r = await pane([shares(1500)]);
+    await press(r, '平');
+    patchRow(oid(3 - n), { status: 'Filled', deal_quantity: n === 2 ? 1 : 500 });
+    patchRow(oid(n), { status: 'Failed', status_code: '88', msg: '庫存不足' });
+    expect(lastNotice().title).toBe('平倉有一部分失敗 2330');
+    const body = plainText(lastNotice().body).replace(/\s/g, '');
+    expect(body).toContain(`${part.replace(/\s/g, '')}沒有成立：庫存不足`);
+    expect(body).toContain('已成交');
+    expect(body).not.toContain('完全沒有成交');
+});
+
+it('批次平倉 gives a product back after its own last row', async () => {
+    const r = await pane([lots(1), { ...shares(1000), id: 2 }]);
+    let release!: () => void;
+    const real = m.stock.getMockImplementation()!;
+    m.stock.mockImplementationOnce(async (...a: unknown[]) => { await new Promise<void>(res => { release = res; }); return real(...a); });
+    await act(async () => { r.root.findAllByType('input').find(i => i.props.title === '全選（批次平倉）')!.props.onChange(); });
+    await act(async () => { void r.root.findAllByType(ConfirmButton)[0]!.props.onConfirm(); });
+    await settle();
+    expect(sent.map(o => o.code)).toEqual(['TMFA7']);
+    patchRow(oid(1), { status: 'Cancelled', cancel_quantity: 1 });
+    const other = await pane([lots(1)]);
+    await press(other, '平');
+    expect(sent.map(o => o.code)).toEqual(['TMFA7', 'TMFA7']);
+    await act(async () => { release(); });
+    await settle();
 });

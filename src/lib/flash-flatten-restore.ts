@@ -98,8 +98,8 @@ export interface WatchDeps {
     notify: (n: { kind: 'ok' | 'err' | 'info'; title: string; body: string }) => void;
     sleep?: (ms: number) => Promise<void>;
     delays?: readonly number[];
-    /** closes sent after this one: how many so far, and whether one is still out */
-    newerCloses?: () => { sent: number; out: boolean };
+    /** closes sent after this one: how many so far, whether one is still out, and how much they closed */
+    newerCloses?: () => { sent: number; out: boolean; filled?: number };
     /** runs the restore while no other close is being sent; `taken`: a press did not wait for it */
     exclusive?: <T>(fn: (taken: () => boolean) => Promise<T>) => Promise<T>;
 }
@@ -178,7 +178,7 @@ async function restoreRemaining(before: number, job: RestoreJob, code: string, u
     }
     // flat, or the other way round: never protect a position we did not hold
     if (held === 0 || Math.sign(held) !== Math.sign(before)) return 'closed';
-    const remaining = Math.min(Math.abs(held), Math.abs(before) - filled) - handed;
+    const remaining = Math.min(Math.abs(held), Math.abs(before) - filled - (deps.newerCloses?.().filled ?? 0)) - handed;
     if (remaining <= 0) return 'closed';
     if (!(await deps.envOk())) {
         say('⚡ 平倉未成交，停損停利未恢復（未受保護）', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}；伺服器或模擬／正式模式已切換，沒有恢復。${UNPROTECTED_TAIL}`);
