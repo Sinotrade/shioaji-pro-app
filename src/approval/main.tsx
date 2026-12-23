@@ -14,6 +14,7 @@ import { createRoot } from 'react-dom/client';
 import { darkTwClass } from '../theme.css';
 import { fmtNum, fmtPrice } from '../lib/utils/format';
 import { contractMarket } from '../lib/contract-market';
+import { hasOrderNo } from '../lib/order-status-label';
 import * as styles from './approval.css';
 import { useNumberGrouping } from '../lib/number-format-prefs';
 
@@ -151,9 +152,9 @@ function parseModification(operation: string, payload: unknown): ModifySummary {
     const action =
         order?.action === 'Buy' || order?.action === 'Sell' ? order.action : null;
     const market = order?.price_type === 'MKT' || order?.price_type === 'MKP';
-    const orderNo = [order?.ordno, order?.seqno].find(
-        (value): value is string => typeof value === 'string' && value.trim() !== '',
-    );
+    const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+    // 預約單放單前沒有書號（空白、全 0 或填委託 id）：改用序號
+    const orderNo = (hasOrderNo(text(order?.ordno), text(order?.id)) && text(order?.ordno)) || text(order?.seqno) || undefined;
     return {
         kind: 'modify',
         operation: operation as ModifySummary['operation'],

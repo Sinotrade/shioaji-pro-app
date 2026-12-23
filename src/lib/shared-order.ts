@@ -36,9 +36,9 @@ export const otherBookNo = (order: Numbered, ordno: string | undefined) => {
 export const isUnidentified = (t: Parameters<typeof isSharedOrder>[0] & { order: { id: string; ordno?: string } }) =>
     !t.order.id || (isSharedOrder(t) && !hasBookNo(t.order.ordno));
 
-/** 成交屬於這筆委託（帳戶另外比對） */
+/** 成交屬於這筆委託（帳戶另外比對）。共用 id 的委託要有書號才認：兩邊都空白或全 0 不算相同 */
 export const isDealOf = (t: Trade, deal: DealReport) =>
-    t.order.id === deal.tradeId && (!isSharedOrder(t) || t.order.ordno === orderLookupOrdno(deal));
+    t.order.id === deal.tradeId && (!isSharedOrder(t) || (hasBookNo(t.order.ordno) && t.order.ordno === orderLookupOrdno(deal)));
 
 export class SharedOrderError extends Error {
     readonly mutationNotStarted = true;
