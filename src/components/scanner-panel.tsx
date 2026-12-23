@@ -4,6 +4,7 @@ import { useQuery } from '../hooks/use-query';
 
 import { useEffect, useMemo, useState } from 'react';
 import { focusSector } from '../lib/sector-sync';
+import { confirmEmpty, noRows, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { fetchScanner } from '../lib/shioaji';
 import {
     categoryOf,
@@ -104,9 +105,10 @@ export function ScannerPanel({
     );
     const [index, setIndex] = useState<StockMeta[] | null>(null);
     const mode = MODES.find((m) => m.key === modeKey) ?? MODES[0]!;
-    const query = useQuery(() => mode.key === 'multi' ? fetchMulti(0, 0, 0, multiShort) : fetchScanner(mode.type, 20, mode.ascending),
+    const query = useQuery(() => confirmEmpty(mode.key === 'multi' ? fetchMulti(0, 0, 0, multiShort) : fetchScanner(mode.type, 20, mode.ascending), noRows),
         `scanner:${mode.key}:${mode.key === 'multi' ? multiShort : mode.ascending}`, true);
     const error = query.error;
+    useReloadAfterQuotaReset(error, () => void query.refresh());
     const items = useMemo(() => mode.key === 'multi' ? filterMulti(query.data ?? [], minPct, minVolK, minAmtB, multiShort) : query.data ?? [],
         [query.data, mode.key, minPct, minVolK, minAmtB, multiShort]);
 
@@ -216,7 +218,7 @@ export function ScannerPanel({
                 )}
                 {error && (
                     <div className={styles.errorBox}>
-                        <AsyncStatus phase='error' text='排行資料無法取得' className={styles.scName} />
+                        <AsyncStatus phase='error' text={quotaMessage(error) ?? '排行資料無法取得'} className={styles.scName} />
                         <button
                             className={styles.retryBtn}
                             disabled={query.loading} onClick={() => void query.refresh()}

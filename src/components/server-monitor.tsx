@@ -71,17 +71,17 @@ export function ServerMonitor() {
         <div className={styles.status} role="status">{!enabled ? '已暫停 · 以下為上次觀測' : metrics.updated ? `監控更新 ${new Date(metrics.updated).toLocaleTimeString('zh-TW', { hour12: false })}` : metrics.error ? '監控無法取得' : '監控讀取中…'}<span>監控 10 秒 · 額度 60 秒更新</span></div>
         {failures.length > 0 && <div className={styles.warning} role="status">部分資料無法取得，對應數值顯示未知。{failures.map(r => r.error).filter((s, i, a) => a.indexOf(s) === i).join('；')}</div>}
         <div className={styles.cards}>
-            <Card label="每日歷史行情流量 · 券商回報" value={quota.percent === null ? '—' : `${quota.percent.toFixed(1)}%`} tone={quota.tone}>
+            <Card label="每日查詢流量 · 券商回報" value={quota.percent === null ? '—' : `${quota.percent.toFixed(1)}%`} tone={quota.tone}>
                 <span className={styles.caption}>{quota.label}</span>
                 <div className={styles.track} role="meter" aria-label="每日流量使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={quota.percent === null ? undefined : Math.min(100, quota.percent)}><div style={{ width: `${Math.min(100, quota.percent ?? 0)}%` }} /></div>
-                <span className={styles.caption}>已用 {usage.data ? mib(usage.data.bytes) : '—'} / {usage.data ? mib(usage.data.limit_bytes) : '—'}<br />剩餘 {usage.data ? mib(usage.data.remaining_bytes) : '—'} · {usage.updated ? new Date(usage.updated).toLocaleTimeString('zh-TW', { hour12: false }) : '尚未取得'}</span>
+                <span className={styles.caption}>已用 {usage.data ? mib(usage.data.bytes) : '—'} / {usage.data ? mib(usage.data.limit_bytes) : '—'}<br />剩餘 {usage.data ? mib(Math.max(0, usage.data.remaining_bytes)) : '—'} · {usage.updated ? new Date(usage.updated).toLocaleTimeString('zh-TW', { hour12: false }) : '尚未取得'}</span>
             </Card>
             <Card label="API 回報連線" value={usage.data?.connections ?? '—'} tone={usage.data && usage.data.connections >= 4 ? 'warning' : 'normal'}>
                 <span className={styles.caption}>Shioaji 限制：每人身分證最多 5 條登入連線。<br />SSE 用戶端與訂閱數不等於登入連線數。</span>
                 <span className={styles.caption}>每日登入限制 1,000 次；目前累計未提供。</span>
             </Card>
         </div>
-        <p className={styles.note}>80% 為 App 提醒門檻。額度耗盡時 ticks／snapshots／kbars 可能回空；即時訂閱不消耗這項流量，不能用額度判定 SSE 是否正常。</p>
+        <p className={styles.note}>80% 為 App 提醒門檻。額度耗盡時行情查詢（ticks／snapshots／kbars 等）回空，下單、委託與帳務查詢照常。所有查詢（行情、商品、委託、帳務）都計入，即時推送不消耗這項流量，不能用額度判定 SSE 是否正常。</p>
         <h3 className={styles.subtitle}>查詢壓力 · 本 Server</h3>
         <p className={styles.caption}>backend · 所有來源（使用者／背景／Dashboard）· 最近 5 分鐘。只計完成量，與 incoming／gateway 不相加。</p>
         <div className={styles.cards}>

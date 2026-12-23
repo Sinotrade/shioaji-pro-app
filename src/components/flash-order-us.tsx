@@ -33,7 +33,8 @@ import { placeUsOrder, usErrorText } from '../lib/us/us-api';
 import { cancelUsTrade, UsCancelTooEarlyError } from '../lib/us/us-order-actions';
 import { buildUsOrderReq, usOrderProblem } from '../lib/us/us-order-rules';
 import { usRoundToTick, usStepPrice } from '../lib/us/us-tick';
-import { observeUsTrade, refreshUsAccount, useUsTradingState, usIsWorking, usRemaining } from '../lib/us/us-trading-state';
+import { observeUsTrade, useUsTradingState, usIsWorking, usRemaining } from '../lib/us/us-trading-state';
+import { lookUpUsSend } from '../lib/us/us-unknown-send';
 import { fmtCompactInt, fmtInt } from '../lib/utils/format';
 import * as styles from './flash-order.css';
 import * as us from './flash-order-us.css';
@@ -249,9 +250,9 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
             notify({ kind: 'ok', title: `⚡ 美股限價${side}`, body: `${contract.code} ${order.quantity} 股 @ ${order.price} USD（DAY）` });
         } catch (e) {
             const unknown = classifyOrderError(e) === 'unknown';
-            // 委託可能已成立：不說失敗，更新委託一次
+            // 委託可能已成立：不說失敗，只更新委託
             notify({ kind: 'err', title: `⚡ 美股委託${unknown ? '結果不確定' : '失敗'} ${contract.code}`, body: unknown ? orderErrorNotice('', e).body : usErrorText(e) });
-            if (unknown) void refreshUsAccount(orderAccount).catch(() => undefined);
+            if (unknown) void lookUpUsSend(e, orderAccount);
         }
     };
 

@@ -1,6 +1,7 @@
 import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
+import { quotaMessage } from '../lib/quote-quota';
 // src/components/intraday-wall.tsx — 當日走勢牆: a grid of compact
 // intraday (分時) charts driven by a chosen watchlist, with a
 // configurable layout (cols×rows) and paging when the list doesn't fit.
@@ -42,6 +43,7 @@ import {
 } from '../lib/shioaji';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
 import type { ContractInfo } from '../lib/types/contract';
+import { onListRenamed, withListRenamed, type ListRenamed } from '../lib/watchlist-sync';
 import type { KBars, Snapshot } from '../lib/types/market';
 import { fmtPrice } from '../lib/utils/format';
 import {
@@ -236,6 +238,7 @@ function MiniIntraday({
     } | null>(null);
     const [reloadSeq, setReloadSeq] = useState(0);
     const [empty, setEmpty] = useState(false);
+    const [historyQuota, setHistoryQuota] = useState<string | null>(null); // 流量用完的說明（#650）
     const [loading, setLoading] = useState(true);
 
     const quote = useQuote(contract.code);
@@ -458,6 +461,7 @@ function MiniIntraday({
             disp.scale === 'mem' ? resolveScaleMode(contract) : disp.scale;
         setLoading(true);
         setEmpty(false);
+        setHistoryQuota(null);
         let cancelled = false;
         let stopWaiting = () => {};
         // 價格/美國線/均價/量能資料清空（filler 時段軸另外處理）
@@ -677,6 +681,7 @@ function MiniIntraday({
                     { contract, start: dateStrOffset(4), end: dateStrOffset(-1), revision: reloadSeq }, setReloadSeq);
                 scaffoldEmptyFrame();
                 setEmpty(true);
+                setHistoryQuota(quotaMessage(error));
             })
             .finally(() => {
                 if (!cancelled) setLoading(false);
@@ -808,7 +813,7 @@ function MiniIntraday({
             )}
             {empty && !loading && (
                 <div className={styles.centerMsg} style={{ position: 'absolute', inset: 0 }}>
-                    <AsyncStatus phase='empty' text='無資料' className={panel.mono} />
+                    <AsyncStatus phase={historyQuota ? 'error' : 'empty'} text={historyQuota ?? '無資料'} className={panel.mono} />
                 </div>
             )}
         </div>
@@ -965,6 +970,14 @@ export function IntradayWallPanel({
                   dispStore.perCode[editTarget.code],
               );
 
+    // 清單改名後 id 會變：跟到新的那一份。改名後才回來的舊讀取結果也照樣換過
+    const renames = useRef<ListRenamed[]>([]);
+    useEffect(() => onListRenamed((renamed) => {
+        renames.current.push(renamed);
+        setLists((shown) => withListRenamed(shown, renamed));
+        setListId((id) => (id === renamed.from ? renamed.to : id));
+    }), []);
+
     // load server watchlists（重試 — server 可能還在暖機）
     useEffect(() => {
         let cancelled = false;
@@ -972,8 +985,10 @@ export function IntradayWallPanel({
             for (let attempt = 0; attempt < 5; attempt++) {
                 try {
                     const ls = await fetchWatchlists();
+                    // 伺服器出錯時也可能回空陣列：再讀，不當成沒有清單
+                    if (!ls.length && attempt < 4) throw new Error('empty');
                     if (cancelled) return;
-                    setLists(ls);
+                    setLists(renames.current.reduce(withListRenamed, ls));
                     setPhase('ready');
                     return;
                 } catch {

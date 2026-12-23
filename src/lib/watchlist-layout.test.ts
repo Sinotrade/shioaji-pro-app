@@ -172,4 +172,28 @@ describe('欄位表與報價方格的名稱', () => {
         expect([260, 420, 599].map(width => at(usual, width, { mode: 'grid' }).count)).toEqual([2, 3, 4]);
         expect(at(usual, 980, { mode: 'grid', gridColumns: 5 }).count).toBe(5);
     });
+    it('columnsFirst tightens the gaps before it drops a column, and only then', () => {
+        const items: SizingRow[] = ([['發行量加權股價指數', 'IX0001', '23,271.18', '-109.32'], ['小型臺指期貨 近月', 'MXFR1', '23,288', '-112.00'], ['台積電', '2330', '1,095', '+10.00']] as const)
+            .map(([name, code, price, chg]) => ({ name, code, us: false, cells: { price, chg, pct: '-0.47%' } }));
+        const m = measureWatchlist(items, options);
+        const at = (width: number, patch: Partial<LayoutOptions> = {}) => watchlistLayout(width, m, { ...options, spark: false, columns: ['chg'], columnsFirst: true, ...patch });
+        // 標準看盤在預設字級的寬度：1440 寬 293px、1920 寬 353px
+        for (const width of [286, 293, 346, 353]) {
+            expect(at(width), String(width)).toMatchObject({ cols: ['price', 'chg', 'pct'], fit: 'dense', overflow: 0 });
+            expect(at(width).symbol).toBeGreaterThanOrEqual(52);
+            expect(at(width, { columnsFirst: false }).cols, String(width)).toEqual(['price', 'pct']);
+        }
+        // 正常間距放得下就用正常間距
+        expect(at(420)).toEqual(at(420, { columnsFirst: false }));
+        expect(at(420).fit).toBeUndefined();
+        // 連縮間距也放不下：照原本的規則
+        expect(at(230)).toEqual(at(230, { columnsFirst: false }));
+        // 其他呈現方式不受影響
+        for (const mode of ['compact', 'expanded', 'big', 'table'] as const) {
+            const other = measureWatchlist(items, { ...options, mode });
+            for (const width of [293, 353, 600]) {
+                expect(watchlistLayout(width, other, { ...options, mode, columnsFirst: true })).toEqual(watchlistLayout(width, other, { ...options, mode }));
+            }
+        }
+    });
 });

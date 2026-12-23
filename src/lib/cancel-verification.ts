@@ -125,7 +125,7 @@ export function requiredCancelQuantity(before: Trade): number {
 
 /** The single row for this order in an account-scoped read, or null when it
  *  is missing or ambiguous. A row naming a different account never matches. */
-export function findOrderRow(rows: Trade[], tradeId: string, account: CancelAccountRef): Trade | null {
+export function findOrderRow<T extends Trade>(rows: readonly T[], tradeId: string, account: CancelAccountRef): T | null {
     const matches = rows.filter(row => row?.order?.id === tradeId
         && (!row.order.account || sameAccount(row.order.account, account)));
     return matches.length === 1 ? matches[0]! : null;
@@ -145,7 +145,7 @@ export function cancelledByQuantity(row: Trade, quantity = row?.order?.quantity)
 }
 /** Display detail when the broker status still reads as working. */
 export function brokerStatusNote(row: Trade): string | null {
-    return cancelledByQuantity(row) ? `券商狀態仍為${orderStatusLabel(row.status.status, row.order.ordno)}，取消量已涵蓋全部` : null;
+    return cancelledByQuantity(row) ? `券商狀態仍為${orderStatusLabel(row.status.status, row.order.ordno, row.order.id)}，取消量已涵蓋全部` : null;
 }
 
 /** Nothing of the order is left working. Same order id and account (checked

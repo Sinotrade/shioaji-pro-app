@@ -4,13 +4,19 @@
 // per product through a module-level cache, only for rows that stay on screen;
 // then the live price extends the curve one point a minute. The reference price
 // is drawn as a dashed baseline and sets the color.
+// 美股只畫最近一個交易日的一般盤（同當日走勢面板）；盤前、盤後、夜盤的成交不接上去。
 
 import { useEffect, useRef, useState } from 'react';
 import { queueVisibleLoad, useOnScreen } from '../hooks/use-visible-load';
+import { OPEN_GRACE_S, scheduleRetry } from '../lib/history-retry';
+import { CLOSE_GRACE, pickIntradayWindow, sessionKindOf, sessionNow, sessionWindowFor } from '../lib/intraday-session';
+import { checkQuoteQuota, onQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import { fetchKbars } from '../lib/shioaji';
 import { useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import type { ContractBase } from '../lib/types/contract';
+import { fetchUsKbars, isUsHistoryUnavailable } from '../lib/us/us-history';
+import { usMarketPhase } from '../lib/us/us-session-view';
 import { dateStrOffset, nowWallClockUtc, wallClockToUtc } from '../lib/utils/kbars';
 import { vars } from '../theme.css';
 
@@ -21,15 +27,48 @@ const LOOK_BACK_DAYS = 15;
 /** 期貨日夜盤之間最多休 3 小時 45 分；隔更久的成交就是新的交易日 */
 const NEW_SESSION_GAP = 6 * 3600;
 
-type Session = { closes: number[]; end: number };
-const cache = new Map<string, { at: number; session: Promise<Session> }>();
+/** 美股當天沒有資料（假日、剛開盤）時往回幾天：假日接週末也找得到前一個交易日 */
+const US_LOOK_BACK_DAYS = 3;
 
-async function fetchLatestSession(contract: ContractBase): Promise<Session> {
+/** 美股查詢失敗後隔多久再查一次；各列錯開，不進台股與 K 線共用的重查節流 */
+const US_RETRY_MS = 60_000;
+
+type Session = { closes: number[]; end: number; failed?: boolean; /** 這個伺服器沒有美股歷史 */ unsupported?: boolean };
+type CacheEntry = {
+    at: number;
+    /** 美股查的交易日；台股空字串 */
+    day: string;
+    session: Promise<Session>;
+    /** final 已收盤且完整；holiday 當天休市。都留到下一個交易日 */
+    kept?: 'final' | 'holiday';
+    /** 收盤後查的，卻少了收盤那根 */
+    short?: boolean;
+};
+const cache = new Map<string, CacheEntry>();
+
+const isUs = (contract: ContractBase) => contract.region === 'US';
+/** 商品所在市場現在的牆鐘秒（台股台北、美股紐約），與 K 棒時間同一種編碼 */
+const wallNow = (contract: ContractBase) => sessionNow(sessionKindOf(contract));
+
+/** 美股最近一個已開盤的交易日；只查這一天，一列一次查詢約 390 根 */
+function usSessionDay(): string {
+    const { phase, date, lastPost } = usMarketPhase(Date.now());
+    return phase === 'regular' || phase === 'post' ? date : lastPost;
+}
+
+async function fetchUsSession(contract: ContractBase, day: string, lookBack: boolean): Promise<Session> {
+    const start = lookBack ? new Date(Date.parse(day) - US_LOOK_BACK_DAYS * 86_400_000).toISOString().slice(0, 10) : day;
+    const bars = await fetchUsKbars(contract, start, day);
+    const win = pickIntradayWindow('US', bars.map((b) => b.time), 'auto', wallNow(contract));
+    const shown = bars.filter((b) => b.close && b.time > win.start && b.time <= win.end + CLOSE_GRACE);
+    return { closes: shown.map((b) => b.close), end: shown.at(-1)?.time ?? 0 };
+}
+
+async function fetchLatestSession(contract: ContractBase, lookBack: boolean): Promise<Session> {
     // 從前一個平日到明天：涵蓋週末、週一開盤前與期貨夜盤
     const weekday = new Date(nowWallClockUtc() * 1000).getUTCDay();
-    let k = await fetchKbars(contract, dateStrOffset(weekday === 0 ? 2 : weekday === 1 ? 3 : 1), dateStrOffset(-1));
-    // 連假才多查這一次
-    if (!k.datetime.length) k = await fetchKbars(contract, dateStrOffset(LOOK_BACK_DAYS), dateStrOffset(-1));
+    const days = lookBack ? LOOK_BACK_DAYS : weekday === 0 ? 2 : weekday === 1 ? 3 : 1;
+    const k = await fetchKbars(contract, dateStrOffset(days), dateStrOffset(-1));
     const last = k.datetime[k.datetime.length - 1] ?? '';
     const end = last ? wallClockToUtc(last) : 0;
     // keep only the latest session day; 停在午夜後的夜盤從前一天 15:00 算起
@@ -44,13 +83,47 @@ async function fetchLatestSession(contract: ContractBase): Promise<Session> {
 const sourceOf = (contract: ContractBase) =>
     JSON.stringify([getApiBase(), contract.region, contract.security_type, contract.code, contract.target_code]);
 
-function loadSession(contract: ContractBase): Promise<Session> {
-    const key = sourceOf(contract);
+const usWindow = (day: string) => sessionWindowFor('US', wallClockToUtc(`${day}T12:00:00`));
+/** 確定有開盤的美股交易日（任一檔有當天的 K 棒或成交） */
+let usTradedDay = '';
+
+function loadSession(contract: ContractBase, lookBack: boolean): Promise<Session> {
+    const source = sourceOf(contract);
+    const key = `${source}|${lookBack}`;
+    const day = isUs(contract) ? usSessionDay() : '';
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_TTL) return hit.session;
-    const session = fetchLatestSession(contract).catch(() => ({ closes: [], end: 0 }));
-    cache.set(key, { at: Date.now(), session });
+    if (hit && hit.day === day) {
+        if (hit.kept === 'holiday' && usTradedDay !== day) return lookBack ? hit.session : loadSession(contract, true);
+        if (hit.kept === 'final' || Date.now() - hit.at < CACHE_TTL) return hit.session;
+    }
+    const session = (day ? fetchUsSession(contract, day, lookBack) : fetchLatestSession(contract, lookBack))
+        .catch((e: unknown): Session => ({ closes: [], end: 0, failed: true, unsupported: isUsHistoryUnavailable(e) }));
+    const entry: CacheEntry = { at: Date.now(), day, session };
+    cache.set(key, entry);
+    if (!day) return session;
+    // 已收盤的一般盤不會再變：留到下一個交易日，切換清單不重查
+    const win = usWindow(day);
+    const closed = wallNow(contract) > win.end + CLOSE_GRACE;
+    void session.then(({ closes, end }) => {
+        if (!closes.length) return;
+        if (end <= win.start) {
+            if (cache.get(`${source}|false`)?.kept === 'holiday') entry.kept = 'holiday';
+            return;
+        }
+        usTradedDay = day;
+        if (!closed) return;
+        // 少了收盤那根：可能還沒發布，晚點再查一次；還是沒有就是提早收盤或沒有成交
+        if (end >= win.end || (hit?.day === day && hit.short)) entry.kept = 'final';
+        else entry.short = true;
+    });
     return session;
+}
+
+/** 流量還有、當天卻沒有資料：過了開盤寬限就當休市記住，當天切換清單不重查 */
+function keepUsHoliday(contract: ContractBase) {
+    const day = usSessionDay();
+    const entry = cache.get(`${sourceOf(contract)}|false`);
+    if (entry?.day === day && wallNow(contract) > usWindow(day).start + OPEN_GRACE_S) entry.kept = 'holiday';
 }
 
 // resolve a vanilla-extract `var(--x)` reference to a concrete color
@@ -86,7 +159,7 @@ export function Sparkline({
     lastRef.current = last;
     const visible = useOnScreen(canvasRef);
     const asked = useRef<ContractBase | null>(null);
-    /** 曲線最後一點的時間（台灣牆鐘秒） */
+    /** 曲線最後一點的時間（商品所在市場的牆鐘秒） */
     const end = useRef(0);
     const source = useRef<string>(undefined);
     /** 換月或換伺服器後還留在行情 store 的前一個價格，不畫在新的走勢上 */
@@ -106,7 +179,13 @@ export function Sparkline({
             // 第一個價格可能只是晚到的快照，不能當成開盤
             const traded = seen !== undefined;
             seen = v;
-            const now = nowWallClockUtc();
+            const now = wallNow(contract);
+            // 美股只接一般盤：盤前盤後價格變動（換日、快照更新）不是這一段的成交
+            if (isUs(contract)) {
+                const win = sessionWindowFor('US', now);
+                if (now <= win.start || now > win.end + CLOSE_GRACE) return;
+                if (traded) usTradedDay = usSessionDay();
+            }
             // 掛著過了一夜或週末：新的交易日重新畫，不接在上一個交易日後面
             const gap = end.current > 0 && now - end.current > NEW_SESSION_GAP;
             if (gap && !traded) return;
@@ -119,18 +198,48 @@ export function Sparkline({
         };
     }, [contract]);
 
-    // 第一次看得到才查；之後捲走、捲回都不重查
+    // 第一次看得到才查；之後捲走、捲回都不重查。流量用完沒查到的，恢復後再查一次（#650）
+    const [retrySeq, setRetrySeq] = useState(0);
+    // 往回多查幾天：連假後第一次查的範圍裡沒有交易日
+    const lookBack = useRef(false);
+    const stopReset = useRef(() => {});
+    useEffect(() => () => { stopReset.current(); lookBack.current = false; }, [contract]);
     useEffect(() => {
         if (!visible || asked.current === contract) return;
         return queueVisibleLoad(async () => {
             asked.current = contract;
-            const { closes, end: loaded } = await loadSession(contract);
+            const { closes, end: loaded, failed, unsupported } = await loadSession(contract, lookBack.current);
             // 沒有資料時留著已經接上的成交
-            if (asked.current !== contract || !closes.length) return;
+            if (asked.current !== contract) return;
+            if (!closes.length) {
+                if (unsupported) return;
+                const quota = await checkQuoteQuota();
+                if (asked.current !== contract) return;
+                const again = () => {
+                    asked.current = null;
+                    setRetrySeq((n) => n + 1);
+                };
+                const afterReset = () => { stopReset.current = onQuotaReset(again); };
+                stopReset.current();
+                if (quota === 'used') afterReset();
+                else if (lookBack.current) return;
+                else if (quota === 'left' && !failed) {
+                    // 流量還有，空的就是真的沒有（連假）：直接往回查，不去排 K 線也在用的重查節流
+                    if (isUs(contract)) keepUsHoliday(contract);
+                    lookBack.current = true;
+                    again();
+                } else if (isUs(contract)) {
+                    const timer = setTimeout(() => { lookBack.current = true; again(); }, US_RETRY_MS * (1 + Math.random()));
+                    stopReset.current = () => clearTimeout(timer);
+                } else {
+                    stopReset.current = scheduleRetry(`spark|${sourceOf(contract)}`, () => { lookBack.current = true; again(); }, afterReset);
+                }
+                return;
+            }
             end.current = loaded;
             setPts(closes);
-        });
-    }, [contract, visible]);
+        }, contract.region);
+    }, [contract, visible, retrySeq]);
 
     // stretch mode follows the container width
     useEffect(() => {
@@ -148,7 +257,7 @@ export function Sparkline({
         if (!cv) return;
         if (last !== held.current) held.current = undefined;
         const raf = requestAnimationFrame(() => {
-            const stale = end.current > 0 && nowWallClockUtc() - end.current > NEW_SESSION_GAP;
+            const stale = end.current > 0 && wallNow(contract) - end.current > NEW_SESSION_GAP;
             const all =
                 last !== undefined && Number.isFinite(last) && !stale && last !== held.current
                     ? [...pts, last]
@@ -200,7 +309,8 @@ export function Sparkline({
                 ctx.globalAlpha = 1;
             }
 
-            const lastV = data[data.length - 1]!;
+            // 美股開盤前那一列是昨收、線停在上一個交易日：顏色仍照列上的價格
+            const lastV = isUs(contract) && last !== undefined ? last : data[data.length - 1]!;
             const d = lastV - (reference || data[0]!);
             ctx.strokeStyle = foreground ?? cssColor(
                 cv,
@@ -216,7 +326,7 @@ export function Sparkline({
             ctx.stroke();
         });
         return () => cancelAnimationFrame(raf);
-    }, [pts, last, reference, stretch, width, height, themeKey, resizeSeq, inheritColor]);
+    }, [contract, pts, last, reference, stretch, width, height, themeKey, resizeSeq, inheritColor]);
 
     return (
         <canvas
