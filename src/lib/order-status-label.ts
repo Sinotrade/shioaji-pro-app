@@ -23,9 +23,19 @@ export function hasOrderNo(ordno: string | null | undefined, id?: string | null)
 }
 
 const RESERVED_TEXT = '委託處理中,請於交易時間確認委託狀態!';
+type Quantity = number | string | null;
 interface PlacedRow {
-    status?: { status?: string | null; status_code?: string | number | null; msg?: string | null } | null;
-    order?: { id?: string | null; ordno?: string | null } | null;
+    status?: { status?: string | null; status_code?: string | number | null; msg?: string | null;
+        deal_quantity?: Quantity; cancel_quantity?: Quantity } | null;
+    order?: { id?: string | null; ordno?: string | null; quantity?: Quantity } | null;
+}
+
+/** 已結束的委託只成交一部分，其餘是刪單或減量：「成交 1／3，其餘已刪」；不是這種回 null。
+ * 委託查詢把它寫成 Filled（只表示沒有剩餘量），回報推算的則是 Cancelled，所以看數量。 */
+export function endedInPart({ status, order }: PlacedRow): string | null {
+    if (status?.status !== 'Filled' && status?.status !== 'Cancelled') return null;
+    const [dealt, cancelled, quantity] = [status.deal_quantity, status.cancel_quantity, order?.quantity].map(n => Number(n ?? 0));
+    return dealt! > 0 && cancelled! > 0 && dealt! < quantity! ? `成交 ${dealt}／${quantity}，其餘已刪` : null;
 }
 
 /** 證券下單回應 PendingSubmit／"0"／書號 00000 有兩種：預約單，或已被風控擋下，
@@ -42,7 +52,7 @@ export function unbookedKind(trade: PlacedRow): 'reserved' | 'unconfirmed' | nul
 export function tradeStatusLabel(trade: PlacedRow): string {
     const kind = unbookedKind(trade);
     if (kind) return kind === 'reserved' ? LABELS.PreSubmitted : '結果未確認';
-    return orderStatusLabel(trade.status?.status, trade.order?.ordno, trade.order?.id);
+    return endedInPart(trade) ?? orderStatusLabel(trade.status?.status, trade.order?.ordno, trade.order?.id);
 }
 
 /** 中文委託狀態；未知的新狀態保留原字並標明「狀態」，不猜意思。
@@ -61,7 +71,7 @@ export function orderNumber(trade: { order?: { seqno?: string | null; id?: strin
 /** 「已委託 #003627」：送單回饋與通知用（沒有編號時只顯示狀態）。 */
 export function orderStatusWithNumber(trade: {
     status?: PlacedRow['status'];
-    order?: { seqno?: string | null; id?: string | null; ordno?: string | null } | null;
+    order?: { seqno?: string | null; id?: string | null; ordno?: string | null; quantity?: Quantity } | null;
 }): string {
     const no = orderNumber(trade);
     const label = tradeStatusLabel(trade);

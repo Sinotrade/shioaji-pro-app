@@ -49,7 +49,7 @@ import {
     usInScope,
     usScopeVisible,
 } from './bottom-dock-shared';
-import { orderStatusLabel, tradeStatusLabel, unbookedKind } from '../lib/order-status-label';
+import { endedInPart, orderStatusLabel, tradeStatusLabel, unbookedKind } from '../lib/order-status-label';
 import { usLinkKey } from '../lib/contract-key';
 import type { AccountedUsTrade } from '../lib/types/us';
 import { fmtDec, fmtUsAvgPrice } from '../lib/us/decimal';
@@ -604,12 +604,13 @@ export function OrdersPane({
 
     const usStatusChip = (t: AccountedUsTrade, remaining: string) => {
         const st = t.status.status;
+        const label = endedInPart(t) ?? orderStatusLabel(st, t.order.ordno);
         return (
             <span
-                title={t.status.msg || `狀態 ${orderStatusLabel(st, t.order.ordno)}`}
+                title={t.status.msg || `狀態 ${label}`}
                 className={styles.statusChip[statusKind(st)]}
             >
-                {ACTIVE_STATUSES.has(st) && fmtDec(remaining) === '0' ? '無未成交量' : orderStatusLabel(st, t.order.ordno)}
+                {ACTIVE_STATUSES.has(st) && fmtDec(remaining) === '0' ? '無未成交量' : label}
             </span>
         );
     };
