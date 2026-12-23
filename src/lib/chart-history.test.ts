@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), us: vi.fn(), base: 'fixture' }));
 vi.mock('./runtime', () => ({ getApiBase: () => mocks.base }));
 vi.mock('./shioaji', () => ({ fetchKbars: mocks.fetch }));
+vi.mock('./api', () => ({ apiGet: async () => ({ connections: 1, bytes: 1, limit_bytes: 100, remaining_bytes: 99 }) })); // 流量還有
 const contract = { code: '2330', exchange: 'TSE', security_type: 'STK', target_code: null } as const;
 beforeEach(() => { vi.resetModules(); mocks.fetch.mockReset().mockResolvedValue({ datetime: ['2026-09-01 09:01:00'], Close: [100] }); mocks.base = 'fixture'; });
 describe('chart history request sharing', () => {
@@ -103,5 +104,22 @@ describe('chart history request sharing', () => {
         await fetchChartHistory(contract, '2026-09-01', '2026-09-12', { usSessions: ['Overnight'] });
         expect(mocks.fetch).toHaveBeenCalledOnce();
         vi.doUnmock('./us/us-history');
+    });
+});
+
+describe('流量用完時的空結果 (#650)', () => {
+    it('丟出說明；10 分鐘內不重查，之後可以再查', async () => {
+        const api = await import('./api');
+        const usage = vi.spyOn(api, 'apiGet').mockResolvedValue({ connections: 1, bytes: 100, limit_bytes: 100, remaining_bytes: 0 });
+        const { fetchChartHistory } = await import('./chart-history');
+        const { QUOTA_RECHECK_MS, quotaUsedText } = await import('./quote-quota');
+        mocks.fetch.mockResolvedValueOnce({ datetime: [], Close: [] });
+        const ask = (now?: number) => fetchChartHistory(contract, '2026-09-01', '2026-09-12', undefined, now);
+        await expect(ask()).rejects.toThrow(quotaUsedText());
+        await expect(ask()).rejects.toThrow(quotaUsedText());
+        expect(mocks.fetch).toHaveBeenCalledTimes(1);
+        expect((await ask(Date.now() + QUOTA_RECHECK_MS)).datetime.length).toBe(1);
+        expect(mocks.fetch).toHaveBeenCalledTimes(2);
+        usage.mockRestore();
     });
 });

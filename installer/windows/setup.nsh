@@ -3,7 +3,6 @@
 ;
 ; Naming: Sj* variables keep state. $0-$9 are scratch and are changed by every
 ; macro and function here.
-; Layout numbers are tenths of a dialog unit (331 x 222 units, as in the mock-ups).
 
 Var SjElevated    ; 1 = this is the administrator copy started by SjElevate
 Var SjGivenDir    ; /D=... from the command line, or the placeholder
@@ -36,15 +35,26 @@ Var SjAclState
 
 Var SjPage
 Var SjDpi
+Var SjWide        ; inner size of the window in pixels
+Var SjHigh
 Var SjArt
 Var SjContrast    ; 1 = Windows high-contrast mode, keep every system colour
 Var SjFont
 Var SjFontTitle
 Var SjFontHeading
 Var SjFontVersion
-Var SjRule
 Var SjNote
 Var SjShield
+Var SjShieldIcon
+Var SjShieldOn    ; 1 = the first button needs an administrator prompt
+Var SjNext        ; our own buttons in place of 1 and 2 of the window
+Var SjCancel
+Var SjRing        ; pixels around a control for its focus ring
+Var SjFontButton
+Var SjFrameNow
+Var SjDc          ; while a control is drawn: picture in memory, GDI+ graphics
+Var SjBmp
+Var SjGfx
 Var SjRadioMe
 Var SjRadioAll
 Var SjFrame
@@ -59,17 +69,23 @@ Var SjTitle
 Var SjBody
 Var SjStatus
 Var SjBar
+Var SjFailure     ; why the install or uninstall stopped
 
-!define SJ_FG "E6EAF2"
-!define SJ_MUTED "98A2B5"
-!define SJ_PAGE "0A0C10"
-!define SJ_BAND "15213B"
-!define SJ_BAND_SUB "AEB9CF"
-!define SJ_LINE "1F2633"
-!define SJ_INSET "040508"
-!define SJ_BORDER "3A4356"
+; Colours: the App's default dark theme (src/lib/theme-palette.ts, STANDARD.dark).
+; States that the App makes with opacity are written out over black.
+!define SJ_PAGE "000000"    ; background
+!define SJ_FG "D5DBE8"      ; foreground
+!define SJ_MUTED "7E8798"   ; mutedForeground
+!define SJ_LINE "1A1F29"    ; border
+!define SJ_INPUT "1A1F29"   ; input: edge of the folder box
+!define SJ_EMPTY "7E8798"   ; edge of an empty check box or radio button: mutedForeground, input is too dark to see
+!define SJ_BRIGHT "2A3140"  ; borderBright
+!define SJ_INSET "040508"   ; inset
+!define SJ_ACCENT "E5E5E5"  ; accent
+!define SJ_ON_ACCENT "171717"
+!define SJ_TRACK "14181F"   ; muted
+!define SJ_RING "393939"    ; focus ring
 !define SJ_DANGER "F87171"
-!define SJ_LINK "8FB4FF"
 !define SJ_RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 !define SJ_WS_STATIC 0x54000080   ; WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|SS_NOPREFIX
@@ -257,7 +273,10 @@ Function SjInit
     ReadRegStr $SjAllDir HKCU "${MANUPRODUCTKEY}" "InstallDir"
     StrCpy $0 $SjAllDir 1 -1
     ${IfThen} $0 == "\" ${|} StrCpy $SjAllDir $SjAllDir -1 ${|}
-    ${IfThen} $SjAllDir == "" ${|} StrCpy $SjAllDir $SjStdAll ${|}
+    ; Only a hint, any program of this account can write it.
+    ${IfNot} ${FileExists} "$SjAllDir\${MAINBINARYNAME}.exe"
+      StrCpy $SjAllDir $SjStdAll
+    ${EndIf}
     StrCpy $SjAllVersion $SjMsiVersion
   ${EndIf}
 
@@ -710,14 +729,76 @@ FunctionEnd
   Call SjPrepareFolder
 !macroend
 
+; $0 = 1 when Windows will delete or replace a file below $INSTDIR at the next
+; restart. A new file of the same name would go with it.
+Function SjRestartPending
+  !insertmacro SjTrace "SjRestartPending"
+  StrCpy $0 0
+  ; HKLM, KEY_QUERY_VALUE | KEY_WOW64_64KEY
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "SYSTEM\CurrentControlSet\Control\Session Manager", i 0, i 0x101, *p .r1) i .r2'
+  ${IfThen} $2 <> 0 ${|} Return ${|}
+  StrCpy $3 0
+  System::Call 'advapi32::RegQueryValueExW(p r1, w "PendingFileRenameOperations", p 0, p 0, p 0, *i r3r3) i .r2'
+  ${If} $2 = 0
+  ${AndIf} $3 > 2
+    IntOp $4 $3 + 4 ; always ends with zeros
+    System::Alloc $4
+    Pop $5
+    System::Call 'advapi32::RegQueryValueExW(p r1, w "PendingFileRenameOperations", p 0, p 0, p r5, *i r3r3) i .r2'
+    ${If} $2 = 0
+      StrCpy $6 $5
+      IntOp $4 $5 + $3
+      ${DoWhile} $6 < $4
+        ; Entries look like \??\C:\x, *1\??\C:\x or !\??\C:\x.
+        System::Call 'kernel32::lstrlenW(p r6) i .r7'
+        System::Call 'kernel32::lstrcpynW(w .r8, p r6, i ${NSIS_MAX_STRLEN})'
+        StrCpy $9 0
+        ${DoWhile} $9 < 5
+          StrCpy $2 $8 4 $9
+          ${If} $2 == "\??\"
+            IntOp $9 $9 + 4
+            StrLen $2 "$INSTDIR\"
+            StrCpy $2 $8 $2 $9
+            ${If} $2 == "$INSTDIR\"
+              ; A folder on the list is only removed when it is empty.
+              StrCpy $2 $8 "" $9
+              ${IfNot} ${FileExists} "$2\*.*"
+                StrCpy $0 1
+              ${EndIf}
+            ${EndIf}
+            ${ExitDo}
+          ${EndIf}
+          IntOp $9 $9 + 1
+        ${Loop}
+        IntOp $7 $7 + 1
+        IntOp $7 $7 * 2
+        IntOp $6 $6 + $7
+      ${Loop}
+    ${EndIf}
+    System::Free $5
+  ${EndIf}
+  System::Call 'advapi32::RegCloseKey(p r1)'
+  !insertmacro SjTrace "SjRestartPending end $0"
+FunctionEnd
+
 Function SjPrepareFolder
   !insertmacro SjTrace "SjPrepareFolder"
+  ; Also when an earlier attempt stopped for this and nobody restarted.
+  Call SjRestartPending
+  ${IfThen} $0 = 1 ${|} Abort "$(sjRestartFirst)" ${|}
+
   ; A new place for all accounts must be safe. An existing install stays where
   ; it is, and Program Files is protected by Windows.
+  ; Another administrator's copy cannot read where the .msi is and only has /D.
+  StrCpy $1 0
+  ${If} $SjMsiCode != ""
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $1 1
+  ${EndIf}
   ${If} $SjScope == "AllUsers"
   ${AndIf} $INSTDIR != $SjStdAll
   ${AndIf} $INSTDIR != $SjAllDir
-  ${AndIf} $SjMsiCode == ""
+  ${AndIf} $1 = 0
     Call SjMakeShared
     ${IfThen} $0 <> 1 ${|} Abort "$(sjSharedFolder)" ${|}
   ${EndIf}
@@ -769,15 +850,18 @@ Function SjPrepareFolder
     !insertmacro SjTrace "msiexec $0"
     ${If} $0 = 3010 ; removed, Windows wants a restart to clean up
     ${OrIf} $0 = 1641
-      ; A program file that is still here is on the list of files to delete at
-      ; the restart, and a new file of the same name would go with it.
-      ${If} ${FileExists} "$INSTDIR\*.exe"
-        Abort "$(sjMsiFailed)"
+      ; A file that is still here may be on the list of files to delete then.
+      StrCpy $1 0
+      ${If} ${FileExists} "$INSTDIR\*.*"
+        ${GetSize} "$INSTDIR" "/G=1" $0 $1 $2
       ${EndIf}
+      ${IfThen} $1 <> 0 ${|} Abort "$(sjRestartFirst)" ${|}
     ${ElseIf} $0 <> 0
     ${AndIf} $0 <> 1605 ; already gone
       Abort "$(sjMsiFailed)"
     ${EndIf}
+    Call SjRestartPending
+    ${IfThen} $0 = 1 ${|} Abort "$(sjRestartFirst)" ${|}
     ${If} $INSTDIR != $SjStdAll
       Call SjMakeShared ; as before when that is not possible here
     ${EndIf}
@@ -806,502 +890,29 @@ FunctionEnd
   SetDetailsPrint both
 !macroend
 
-; ---------------------------------------------------------- drawing helpers ---
+; -------------------------------------------------------------- look of pages ---
 
-; $1-$4: tenths of dialog units in, pixels out.
-Function SjMap
-  System::Call '*(i r1, i r2, i r3, i r4) p .r9'
-  System::Call 'user32::MapDialogRect(p $HWNDPARENT, p r9)'
-  System::Call '*$9(i .r1, i .r2, i .r3, i .r4)'
-  System::Free $9
-  IntOp $1 $1 + 5
-  IntOp $1 $1 / 10
-  IntOp $2 $2 + 5
-  IntOp $2 $2 / 10
-  IntOp $3 $3 + 5
-  IntOp $3 $3 / 10
-  IntOp $4 $4 + 5
-  IntOp $4 $4 / 10
-FunctionEnd
-
-; $0: pixels at 100% in, pixels at this display scale out.
-Function SjScale
-  IntOp $0 $0 * $SjDpi
-  IntOp $0 $0 + 48
-  IntOp $0 $0 / 96
-FunctionEnd
-
-!macro SjColor HWND FG BG
-  ${If} $SjContrast <> 1
-    SetCtlColors ${HWND} "${FG}" "${BG}"
-  ${EndIf}
-!macroend
-
-!macro SjMove HWND X Y W H
-  StrCpy $1 ${X}
-  StrCpy $2 ${Y}
-  StrCpy $3 ${W}
-  StrCpy $4 ${H}
-  Call SjMap
-  System::Call 'user32::SetWindowPos(p ${HWND}, p 0, i r1, i r2, i r3, i r4, i 0x14)' ; NOZORDER|NOACTIVATE
-!macroend
-
-; $1-$4 pixels, $5 style, $6 parent. Out: $0.
-Function SjMakeStatic
-  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i r5, i r1, i r2, i r3, i r4, p r6, p 0, p 0, p 0) p .r0'
-  SendMessage $0 ${WM_SETFONT} $SjFont 0
-  ; Later controls are drawn over earlier ones (the band and the edit frame).
-  System::Call 'user32::SetWindowPos(p r0, p 0, i 0, i 0, i 0, i 0, i 0x13)'
-FunctionEnd
-
-!macro SjLabelEx OUT X Y W H TEXT STYLE
-  StrCpy $1 ${X}
-  StrCpy $2 ${Y}
-  StrCpy $3 ${W}
-  StrCpy $4 ${H}
-  Call SjMap
-  IntOp $5 ${SJ_WS_STATIC} | ${STYLE}
-  StrCpy $6 $SjPage
-  Call SjMakeStatic
-  StrCpy ${OUT} $0
-  SendMessage ${OUT} ${WM_SETTEXT} 0 "STR:${TEXT}"
-!macroend
-!macro SjLabel OUT X Y W H TEXT FG
-  !insertmacro SjLabelEx ${OUT} ${X} ${Y} ${W} ${H} "${TEXT}" 0
-  !insertmacro SjColor ${OUT} ${FG} ${SJ_PAGE}
-!macroend
-
-; $1,$2 position in pixels, $3,$4 size at 100%, $5 picture name, $6 parent. Out: $0.
-Function SjImage
-  StrCpy $0 $3
-  Call SjScale
-  StrCpy $3 $0
-  StrCpy $0 $4
-  Call SjScale
-  StrCpy $4 $0
-  StrCpy $7 $5
-  StrCpy $5 0x5400000E ; SS_BITMAP
-  Call SjMakeStatic
-  ${If} $SjContrast = 1
-    ShowWindow $0 ${SW_HIDE} ; pictures carry the dark background
-  ${Else}
-    System::Call 'user32::LoadImageW(p 0, w "$PLUGINSDIR\$7-$SjArt.bmp", i 0, i r3, i r4, i 0x10) p .r8'
-    SendMessage $0 0x172 0 $8 $9 ; STM_SETIMAGE
-  ${EndIf}
-FunctionEnd
-
-; $1 = a button: dark theme where Windows has it, else the normal button.
-Function SjDarkButton
-  ${If} $SjContrast <> 1
-  !ifndef SJPRO_TEST_NO_DARK_THEME
-    System::Call 'uxtheme::SetWindowTheme(p r1, w "DarkMode_Explorer", p 0)'
-  !endif
-    SetCtlColors $1 "" ${SJ_PAGE}
-  ${EndIf}
-FunctionEnd
-
-; Radio buttons and check boxes stay native controls (keyboard, screen reader),
-; but Windows draws their text black. Draw glyph, text and focus ourselves.
-Function SjOnDraw
-  Pop $1 ; control
-  Pop $2 ; code
-  Pop $3 ; NMCUSTOMDRAW*
-  ${If} $2 <> -12 ; NM_CUSTOMDRAW
-    Return
-  ${EndIf}
-  System::Store S
-  System::Call '*$3(p, p, i, i .r4, p .r5, i .r6, i .r7, i .r8, i .r9, p, i .R0)'
-  ${If} $4 = 1 ; CDDS_PREPAINT
-    ; background
-    System::Call 'gdi32::CreateSolidBrush(i 0x100C0A) p .R1'
-    IntOp $R2 $3 + 20
-    System::Call 'user32::FillRect(p r5, p R2, p R1)'
-    System::Call 'gdi32::DeleteObject(p R1)'
-    ; glyph: part 2 radio / 3 check box, state 1-4 normal hot pressed disabled, +4 checked
-    System::Call 'user32::GetWindowLongW(p r1, i -16) i .R3'
-    IntOp $R3 $R3 & 0xF
-    ${If} $R3 = 9
-      StrCpy $R3 2
-    ${Else}
-      StrCpy $R3 3
-    ${EndIf}
-    StrCpy $R4 1
-    IntOp $0 $R0 & 0x40
-    ${IfThen} $0 <> 0 ${|} StrCpy $R4 2 ${|}
-    IntOp $0 $R0 & 1
-    ${IfThen} $0 <> 0 ${|} StrCpy $R4 3 ${|}
-    SendMessage $1 ${BM_GETCHECK} 0 0 $0
-    ${IfThen} $0 = 1 ${|} IntOp $R4 $R4 + 4 ${|}
-    System::Call 'uxtheme::OpenThemeData(p r1, w "Button") p .R5'
-    System::Call '*(i 0, i 0) p .R6'
-    System::Call 'uxtheme::GetThemePartSize(p R5, p r5, i R3, i R4, p 0, i 2, p R6)'
-    System::Call '*$R6(i .R7, i .R8)'
-    System::Free $R6
-    IntOp $0 $9 - $7
-    IntOp $0 $0 - $R8
-    IntOp $0 $0 / 2
-    IntOp $0 $7 + $0
-    IntOp $R7 $6 + $R7
-    IntOp $R8 $0 + $R8
-    System::Call '*(i r6, i r0, i R7, i R8) p .R6'
-    System::Call 'uxtheme::DrawThemeBackground(p R5, p r5, i R3, i R4, p R6, p 0)'
-    System::Call 'uxtheme::CloseThemeData(p R5)'
-    System::Free $R6
-    ; text
-    StrCpy $0 10
-    Call SjScale
-    IntOp $6 $R7 + $0
-    System::Call 'user32::GetWindowTextW(p r1, w .R1, i 256)'
-    System::Call 'gdi32::SelectObject(p r5, p $SjFont) p .R2'
-    System::Call 'gdi32::SetBkMode(p r5, i 1)'
-    System::Call 'gdi32::SetTextColor(p r5, i 0xF2EAE6)'
-    System::Call '*(i r6, i r7, i r8, i r9) p .R6'
-    System::Call 'user32::DrawTextW(p r5, w R1, i -1, p R6, i 0x824)' ; SINGLELINE|VCENTER|NOPREFIX
-    ; focus, only after the keyboard was used
-    IntOp $0 $R0 & 0x10
-    ${If} $0 <> 0
-      SendMessage $1 0x129 0 0 $0 ; WM_QUERYUISTATE
-      IntOp $0 $0 & 1
-      ${If} $0 = 0
-        System::Call 'user32::DrawTextW(p r5, w R1, i -1, p R6, i 0xC20) i .r0' ; + CALCRECT
-        System::Call '*$R6(i .r6, i, i .r8, i)'
-        IntOp $6 $6 - 3
-        IntOp $8 $8 + 3
-        System::Call '*$R6(i r6, i r7, i r8, i r9)'
-        System::Call 'gdi32::SetTextColor(p r5, i 0xFFFFFF)'
-        System::Call 'gdi32::SetBkColor(p r5, i 0)'
-        System::Call 'user32::DrawFocusRect(p r5, p R6)'
-      ${EndIf}
-    ${EndIf}
-    System::Free $R6
-    System::Call 'gdi32::SelectObject(p r5, p R2)'
-    System::Store L
-    ${NSD_Return} 4 ; CDRF_SKIPDEFAULT
-  ${Else}
-    System::Store L
-  ${EndIf}
-FunctionEnd
-
-; A native control on the current nsDialogs page.
-!macro SjControl OUT TYPE X Y W H TEXT
-  StrCpy $1 ${X}
-  StrCpy $2 ${Y}
-  StrCpy $3 ${W}
-  StrCpy $4 ${H}
-  Call SjMap
-  nsDialogs::CreateControl ${__NSD_${TYPE}_CLASS} "${__NSD_${TYPE}_STYLE}" "${__NSD_${TYPE}_EXSTYLE}" $1 $2 $3 $4 "${TEXT}"
-  Pop ${OUT}
-!macroend
-!macro SjCheck OUT TYPE X Y W TEXT STATE
-  !insertmacro SjControl ${OUT} ${TYPE} ${X} ${Y} ${W} 100 "${TEXT}"
-  StrCpy $1 ${OUT}
-  Call SjDarkButton
-  ${If} $SjContrast <> 1
-    ${NSD_OnNotify} ${OUT} SjOnDraw
-  ${EndIf}
-  ${If} ${STATE} = 1
-    SendMessage ${OUT} ${BM_SETCHECK} 1 0
-  ${EndIf}
-!macroend
-
-; ------------------------------------------------------------------ window ---
-
+!define SJ_UN ""
+!include "${SJPRO_DIR}\look.nsh"
 !define MUI_CUSTOMFUNCTION_GUIINIT SjGuiInit
-Function SjGuiInit
-  !insertmacro SjTrace "SjGuiInit"
-  ; HIGHCONTRAST
-  System::Call '*(i 12, i 0, p 0) p .r9'
-  System::Call 'user32::SystemParametersInfoW(i 0x42, i 12, p r9, i 0)'
-  System::Call '*$9(i, i .r0)'
-  System::Free $9
-  IntOp $SjContrast $0 & 1
-
-  StrCpy $SjDpi 0
-  System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i .r0' ; Windows 10 1607+
-  ${If} $0 > 0
-    StrCpy $SjDpi $0
-  ${Else}
-    System::Call 'user32::GetDC(p 0) p .r1'
-    System::Call 'gdi32::GetDeviceCaps(p r1, i 88) i .r0'
-    System::Call 'user32::ReleaseDC(p 0, p r1)'
-    StrCpy $SjDpi $0
-  ${EndIf}
-
-  ; Pictures for this display scale.
-  InitPluginsDir
-  SetOutPath $PLUGINSDIR
-  ${If} $SjDpi <= 96
-    StrCpy $SjArt 100
-    File "${SJPRO_DIR}\art\*-100.bmp"
-  ${ElseIf} $SjDpi <= 120
-    StrCpy $SjArt 125
-    File "${SJPRO_DIR}\art\*-125.bmp"
-  ${ElseIf} $SjDpi <= 144
-    StrCpy $SjArt 150
-    File "${SJPRO_DIR}\art\*-150.bmp"
-  ${ElseIf} $SjDpi <= 168
-    StrCpy $SjArt 175
-    File "${SJPRO_DIR}\art\*-175.bmp"
-  ${Else}
-    StrCpy $SjArt 200
-    File "${SJPRO_DIR}\art\*-200.bmp"
-  ${EndIf}
-  SetOutPath $TEMP ; do not keep $PLUGINSDIR open
-
-  SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $SjFont
-  StrCpy $0 19
-  Call SjFontOf
-  StrCpy $SjFontTitle $1
-  StrCpy $0 16
-  Call SjFontOf
-  StrCpy $SjFontHeading $1
-  StrCpy $0 24
-  Call SjFontOf
-  StrCpy $SjFontVersion $1
-
-  !insertmacro SjColor $HWNDPARENT ${SJ_FG} ${SJ_PAGE}
-  ${If} $SjContrast <> 1
-    ; Dark title bar; older Windows 10 used attribute 19, before that it stays light.
-    System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 20, *i 1, i 4) i .r0'
-    ${If} $0 <> 0
-      System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 19, *i 1, i 4)'
-    ${EndIf}
-  ${EndIf}
-
-  ; Hide the stock header, lines and branding; pages get everything above the buttons.
-  ${ForEach} $R4 1034 1039 + 1
-    GetDlgItem $1 $HWNDPARENT $R4
-    ShowWindow $1 ${SW_HIDE}
-  ${Next}
-  GetDlgItem $1 $HWNDPARENT 1045
-  ShowWindow $1 ${SW_HIDE}
-  GetDlgItem $1 $HWNDPARENT 1028
-  ShowWindow $1 ${SW_HIDE}
-  GetDlgItem $1 $HWNDPARENT 1256
-  ShowWindow $1 ${SW_HIDE}
-  GetDlgItem $R4 $HWNDPARENT 1018
-  !insertmacro SjMove $R4 0 0 3310 1930
-
-  ; Button row: line, administrator note, buttons.
-  StrCpy $SjPage $HWNDPARENT
-  StrCpy $1 0
-  StrCpy $2 1930
-  StrCpy $3 3310
-  StrCpy $4 10
-  Call SjMap
-  StrCpy $4 1
-  StrCpy $5 ${SJ_WS_STATIC}
-  StrCpy $6 $HWNDPARENT
-  Call SjMakeStatic
-  StrCpy $SjRule $0
-  !insertmacro SjColor $SjRule "" ${SJ_LINE}
-
-  StrCpy $1 140
-  StrCpy $2 2035
-  StrCpy $3 100
-  StrCpy $4 90
-  Call SjMap
-  StrCpy $0 16
-  Call SjScale
-  StrCpy $3 $0
-  StrCpy $4 $0
-  StrCpy $5 0x44000003 ; SS_ICON, not visible yet
-  StrCpy $6 $HWNDPARENT
-  Call SjMakeStatic
-  StrCpy $SjShield $0
-  System::Call 'comctl32::LoadIconWithScaleDown(p 0, p 32518, i r3, i r4, *p .r8)' ; IDI_SHIELD
-  SendMessage $SjShield 0x170 $8 0 ; STM_SETICON
-  !insertmacro SjColor $SjShield "" ${SJ_PAGE}
-  !insertmacro SjLabel $SjNote 260 2035 1800 90 "$(sjUacNote)" ${SJ_MUTED}
-  ShowWindow $SjNote ${SW_HIDE}
-
-  GetDlgItem $1 $HWNDPARENT 1
-  Call SjDarkButton
-  GetDlgItem $1 $HWNDPARENT 2
-  Call SjDarkButton
-  !insertmacro SjTrace "SjGuiInit end"
-FunctionEnd
-
-; $0 = pixel size at 100% in, $1 = semibold font out
-Function SjFontOf
-  Call SjScale
-  IntOp $0 0 - $0
-  System::Call 'gdi32::CreateFontW(i r0, i 0, i 0, i 0, i 600, i 0, i 0, i 0, i 1, i 0, i 0, i 5, i 0, w "$(^Font)") p .r1'
-FunctionEnd
-
-; Texts and places of the two buttons. NEXT "" hides the first one.
-!macro SjButtons NEXT NEXT_WIDTH CANCEL
-  GetDlgItem $R4 $HWNDPARENT 3
-  ShowWindow $R4 ${SW_HIDE}
-  GetDlgItem $R4 $HWNDPARENT 1
-  !if "${NEXT}" == ""
-    ShowWindow $R4 ${SW_HIDE}
-  !else
-    IntOp $R5 2630 - ${NEXT_WIDTH}
-    !insertmacro SjMove $R4 $R5 2010 ${NEXT_WIDTH} 140
-    SendMessage $R4 ${WM_SETTEXT} 0 "STR:${NEXT}"
-    ShowWindow $R4 ${SW_SHOWNA}
-  !endif
-  GetDlgItem $R4 $HWNDPARENT 2
-  !insertmacro SjMove $R4 2670 2010 500 140
-  SendMessage $R4 ${WM_SETTEXT} 0 "STR:${CANCEL}"
-!macroend
 
 ; Shield on the first button and the note next to it, when "all users" needs a prompt.
 Function SjShowShield
   !insertmacro SjTrace "SjShowShield"
-  StrCpy $R5 0
+  StrCpy $SjShieldOn 0
+  StrCpy $R4 ${SW_HIDE}
   ${If} $SjScope == "AllUsers"
   ${AndIf} $MultiUser.Privileges != "Admin"
-    StrCpy $R5 1
+    StrCpy $SjShieldOn 1
+    StrCpy $R4 ${SW_SHOWNA}
   ${EndIf}
-  GetDlgItem $R4 $HWNDPARENT 1
-  SendMessage $R4 0x160C 0 $R5 ; BCM_SETSHIELD
-  ${If} $R5 = 1
-    ShowWindow $SjNote ${SW_SHOWNA}
-    ShowWindow $SjShield ${SW_SHOWNA}
-  ${Else}
-    ShowWindow $SjNote ${SW_HIDE}
-    ShowWindow $SjShield ${SW_HIDE}
+  ShowWindow $SjNote $R4
+  ShowWindow $SjShield $R4
+  ${If} $SjContrast = 1
+    SendMessage $SjNext 0x160C 0 $SjShieldOn ; BCM_SETSHIELD
   ${EndIf}
+  System::Call 'user32::InvalidateRect(p $SjNext, p 0, i 1)'
   !insertmacro SjTrace "SjShowShield end"
-FunctionEnd
-Function SjHideShield
-  !insertmacro SjTrace "SjHideShield"
-  GetDlgItem $R4 $HWNDPARENT 1
-  SendMessage $R4 0x160C 0 0
-  ShowWindow $SjNote ${SW_HIDE}
-  ShowWindow $SjShield ${SW_HIDE}
-  !insertmacro SjTrace "SjHideShield end"
-FunctionEnd
-
-; Out: $7 = width of the page in pixels
-Function SjPageWidth
-  System::Call '*(i, i, i, i) p .r9'
-  System::Call 'user32::GetClientRect(p $HWNDPARENT, p r9)'
-  System::Call '*$9(i, i, i .r7, i)'
-  System::Free $9
-FunctionEnd
-
-; Coloured strip at the top. $0 = height at 100%.
-Function SjStrip
-  !insertmacro SjTrace "SjStrip"
-  Call SjScale
-  StrCpy $4 $0
-  Call SjPageWidth
-  StrCpy $1 0
-  StrCpy $2 0
-  StrCpy $3 $7
-  StrCpy $5 ${SJ_WS_STATIC}
-  StrCpy $6 $SjPage
-  Call SjMakeStatic
-  !insertmacro SjColor $0 "" ${SJ_BAND}
-  !insertmacro SjTrace "SjStrip end"
-FunctionEnd
-
-; Header of the question pages: $R1 title, $R2 second line.
-Function SjBand
-  !insertmacro SjTrace "SjBand"
-  StrCpy $0 75
-  Call SjStrip
-  Call SjPageWidth
-  StrCpy $0 169
-  Call SjScale
-  IntOp $1 $7 - $0
-  StrCpy $2 0
-  StrCpy $3 169
-  StrCpy $4 75
-  StrCpy $5 "band-art"
-  StrCpy $6 $SjPage
-  Call SjImage
-  StrCpy $0 17
-  Call SjScale
-  StrCpy $2 $0
-  StrCpy $0 20
-  Call SjScale
-  StrCpy $1 $0
-  StrCpy $3 42
-  StrCpy $4 42
-  StrCpy $5 "band-logo"
-  StrCpy $6 $SjPage
-  Call SjImage
-  !insertmacro SjLabelEx $R3 420 95 1700 130 "$R1" 0
-  SendMessage $R3 ${WM_SETFONT} $SjFontTitle 1
-  !insertmacro SjColor $R3 "FFFFFF" ${SJ_BAND}
-  !insertmacro SjLabelEx $R3 420 230 1700 90 "$R2" 0
-  !insertmacro SjColor $R3 ${SJ_BAND_SUB} ${SJ_BAND}
-  !insertmacro SjTrace "SjBand end"
-FunctionEnd
-
-; Tall header of the progress and finish pages.
-Function SjHero
-  !insertmacro SjTrace "SjHero"
-  StrCpy $0 195
-  Call SjStrip
-  Call SjPageWidth
-  StrCpy $0 279
-  Call SjScale
-  IntOp $1 $7 - $0
-  StrCpy $2 0
-  StrCpy $3 279
-  StrCpy $4 195
-  StrCpy $5 "hero-art"
-  StrCpy $6 $SjPage
-  Call SjImage
-  StrCpy $0 47
-  Call SjScale
-  StrCpy $2 $0
-  StrCpy $0 29
-  Call SjScale
-  StrCpy $1 $0
-  StrCpy $3 101
-  StrCpy $4 101
-  StrCpy $5 "hero-logo"
-  StrCpy $6 $SjPage
-  Call SjImage
-  !insertmacro SjTrace "SjHero end"
-FunctionEnd
-
-; Icon at a dialog-unit place.
-!macro SjIcon OUT NAME X Y SIZE
-  StrCpy $1 ${X}
-  StrCpy $2 ${Y}
-  StrCpy $3 0
-  StrCpy $4 0
-  Call SjMap
-  StrCpy $3 ${SIZE}
-  StrCpy $4 ${SIZE}
-  StrCpy $5 "${NAME}"
-  StrCpy $6 $SjPage
-  Call SjImage
-  StrCpy ${OUT} $0
-!macroend
-
-Function SjNewPage
-  !insertmacro SjTrace "SjNewPage"
-  nsDialogs::Create 1018
-  Pop $SjPage
-  !insertmacro SjColor $SjPage ${SJ_FG} ${SJ_PAGE}
-  ; With the focus in a page control, Enter and Esc go to the page, which has no
-  ; OK and Cancel of its own. Two hidden buttons with those ids pass them on.
-  ${NSD_CreateButton} 0 0 0 0 ""
-  Pop $0
-  ShowWindow $0 ${SW_HIDE}
-  System::Call 'user32::SetWindowLongW(p r0, i -12, i 1)'
-  ${NSD_OnClick} $0 SjOnEnter
-  ${NSD_CreateButton} 0 0 0 0 ""
-  Pop $0
-  ShowWindow $0 ${SW_HIDE}
-  System::Call 'user32::SetWindowLongW(p r0, i -12, i 2)'
-  ${NSD_OnClick} $0 SjOnEsc
-FunctionEnd
-Function SjOnEnter
-  Pop $0
-  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)'
-FunctionEnd
-Function SjOnEsc
-  Pop $0
-  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 2, p 0)'
 FunctionEnd
 
 ; ------------------------------------------------- page 1: options / update ---
@@ -1329,8 +940,6 @@ Function SjOptionsContent
   StrCpy $R1 "$(sjInstallTitle)"
   StrCpy $R2 "$(sjVersion)"
   Call SjBand
-  !insertmacro SjButtons "$(sjInstall)" 500 "$(^CancelBtn)"
-
   !insertmacro SjLabel $R3 140 520 2000 90 "$(sjWho)" ${SJ_MUTED}
   StrCpy $R6 0
   StrCpy $R7 1
@@ -1385,14 +994,12 @@ Function SjOptionsContent
   System::Call 'user32::SetWindowPos(p $SjFrame, p 1, i 0, i 0, i 0, i 0, i 0x13)'
   !insertmacro SjColor $SjEdit ${SJ_FG} ${SJ_INSET}
   ${NSD_OnChange} $SjEdit SjOnEdit
-  !insertmacro SjControl $R3 Button 2670 1075 500 140 "$(sjChange)"
-  StrCpy $1 $R3
-  Call SjDarkButton
+  !insertmacro SjPush $R3 2670 1075 500 "$(sjChange)"
   ${NSD_OnClick} $R3 SjOnBrowse
   !insertmacro SjIcon $SjErrorIcon "error" 140 1268 14
   !insertmacro SjLabelEx $SjHint 140 1265 2480 90 "" 0
   !insertmacro SjControl $SjDefaultLink Link 2470 1260 700 100 "$(sjUseDefault)"
-  !insertmacro SjColor $SjDefaultLink ${SJ_LINK} ${SJ_PAGE}
+  !insertmacro SjColor $SjDefaultLink ${SJ_ACCENT} ${SJ_PAGE}
   ; Underlined, and as wide as its text so that it ends at the right margin.
   StrCpy $0 12
   Call SjScale
@@ -1422,7 +1029,10 @@ Function SjOptionsContent
   !insertmacro SjCheck $SjCheckDesktop CheckBox 140 1588 1020 "$(sjDesktop)" $SjDesktop
   !insertmacro SjCheck $SjCheckLogin CheckBox 1180 1588 1020 "$(sjLogin)" $SjLogin
   !insertmacro SjCheck $SjCheckOpen CheckBox 2220 1588 950 "$(sjOpen)" $SjOpen
+  !insertmacro SjButtons "$(sjInstall)" 500 "$(^CancelBtn)"
+  StrCpy $SjFrameNow ""
   Call SjValidate
+  ${NSD_CreateTimer} SjOnTimer 150
   !insertmacro SjTrace "SjOptionsContent end"
 FunctionEnd
 
@@ -1437,18 +1047,12 @@ Function SjUpdateContent
   ${EndIf}
   StrCpy $R2 "$(sjAlready)"
   Call SjBand
-  ${If} $SjCompare = 1
-    !insertmacro SjButtons "$(sjUpdate)" 500 "$(^CancelBtn)"
-  ${Else}
-    !insertmacro SjButtons "$(sjInstall)" 500 "$(^CancelBtn)"
-  ${EndIf}
-
   !insertmacro SjLabel $R3 140 540 600 90 "$(sjNow)" ${SJ_MUTED}
   !insertmacro SjLabel $R3 960 540 900 90 "$(sjNext)" ${SJ_MUTED}
   !insertmacro SjLabel $R3 140 640 520 170 "$SjOldVersion" ${SJ_MUTED}
   SendMessage $R3 ${WM_SETFONT} $SjFontVersion 1
   !insertmacro SjIcon $R3 "arrow" 670 675 18
-  !insertmacro SjLabel $R3 960 640 1200 170 "${VERSION}" "FFFFFF"
+  !insertmacro SjLabel $R3 960 640 1200 170 "${VERSION}" ${SJ_FG}
   SendMessage $R3 ${WM_SETFONT} $SjFontVersion 1
 
   !insertmacro SjLabel $R3 140 950 580 90 "$(sjFolder)" ${SJ_MUTED}
@@ -1463,6 +1067,9 @@ Function SjUpdateContent
   !insertmacro SjLabel $R3 140 1210 580 90 "$(sjKeep)" ${SJ_MUTED}
   !insertmacro SjLabel $R3 740 1210 2430 90 "$(sjKeepWhat)" ${SJ_FG}
   !insertmacro SjCheck $SjCheckOpen CheckBox 140 1448 1500 "$(sjOpenUpdated)" $SjOpen
+  StrCpy $R1 "$(sjInstall)"
+  ${IfThen} $SjCompare = 1 ${|} StrCpy $R1 "$(sjUpdate)" ${|}
+  !insertmacro SjButtons "$R1" 500 "$(^CancelBtn)"
   !insertmacro SjTrace "SjUpdateContent end"
 FunctionEnd
 
@@ -1579,6 +1186,32 @@ Function SjOnBrowse
     ${NSD_SetText} $SjEdit $R0
   ${EndIf}
   !insertmacro SjTrace "SjOnBrowse end"
+FunctionEnd
+
+; Edge of the folder box: red for an error, bright while typing in it.
+Function SjFrameColor
+  StrCpy $1 "normal"
+  System::Call 'user32::GetFocus() p .r0'
+  ${IfThen} $0 = $SjEdit ${|} StrCpy $1 "focus" ${|}
+  ${IfThen} $SjError != "" ${|} StrCpy $1 "error" ${|}
+  ${IfThen} $1 == $SjFrameNow ${|} Return ${|}
+  StrCpy $SjFrameNow $1
+  ${If} $1 == "error"
+    !insertmacro SjColor $SjFrame "" ${SJ_DANGER}
+  ${ElseIf} $1 == "focus"
+    !insertmacro SjColor $SjFrame "" ${SJ_ACCENT}
+  ${Else}
+    !insertmacro SjColor $SjFrame "" ${SJ_INPUT}
+  ${EndIf}
+  System::Call 'user32::InvalidateRect(p $SjFrame, p 0, i 1)'
+FunctionEnd
+; nsDialogs does not tell when the focus moves.
+Function SjOnTimer
+  Push $0
+  Push $1
+  Call SjFrameColor
+  Pop $1
+  Pop $0
 FunctionEnd
 
 ; Checks the folder without creating anything. Sets $SjError and the line below
@@ -1714,14 +1347,15 @@ Function SjValidate
   GetDlgItem $R4 $HWNDPARENT 1
   ${If} $SjError == ""
     EnableWindow $R4 1
+    EnableWindow $SjNext 1
     ShowWindow $SjErrorIcon ${SW_HIDE}
     ShowWindow $SjDefaultLink ${SW_HIDE}
     !insertmacro SjMove $SjHint 140 1265 3030 90
     SendMessage $SjHint ${WM_SETTEXT} 0 "STR:$R9"
     !insertmacro SjColor $SjHint ${SJ_MUTED} ${SJ_PAGE}
-    !insertmacro SjColor $SjFrame "" ${SJ_BORDER}
   ${Else}
     EnableWindow $R4 0
+    EnableWindow $SjNext 0
     ${If} $SjContrast <> 1
       ShowWindow $SjErrorIcon ${SW_SHOWNA}
     ${EndIf}
@@ -1729,10 +1363,9 @@ Function SjValidate
     !insertmacro SjMove $SjHint 260 1265 2200 90
     SendMessage $SjHint ${WM_SETTEXT} 0 "STR:$SjError"
     !insertmacro SjColor $SjHint ${SJ_DANGER} ${SJ_PAGE}
-    !insertmacro SjColor $SjFrame "" ${SJ_DANGER}
   ${EndIf}
   System::Call 'user32::InvalidateRect(p $SjHint, p 0, i 1)'
-  System::Call 'user32::InvalidateRect(p $SjFrame, p 0, i 1)'
+  Call SjFrameColor
   !insertmacro SjTrace "SjValidate end"
 FunctionEnd
 
@@ -1753,17 +1386,14 @@ Function SjRunningPage
   ${IfThen} $SjExisting = 1 ${|} StrCpy $R1 "$(sjUpdateTitle)" ${|}
   StrCpy $R2 "$(sjVersion)"
   Call SjBand
-  !insertmacro SjButtons "$(sjRetry)" 500 "$(^CancelBtn)"
-  Call SjHideShield
   !insertmacro SjIcon $R3 "alert" 140 570 28
-  !insertmacro SjLabel $R3 380 550 2790 120 "$(sjRunningTitle)" "FFFFFF"
+  !insertmacro SjLabel $R3 380 550 2790 120 "$(sjRunningTitle)" ${SJ_FG}
   SendMessage $R3 ${WM_SETFONT} $SjFontHeading 1
   !insertmacro SjLabel $SjBody 380 700 2790 180 "$(sjRunningBody)" ${SJ_FG}
   !insertmacro SjLabel $R3 380 890 2790 90 "$(sjRunningNote)" ${SJ_MUTED}
-  !insertmacro SjControl $R3 Button 380 1060 720 140 "$(sjCloseApp)"
-  StrCpy $1 $R3
-  Call SjDarkButton
+  !insertmacro SjPush $R3 380 1060 720 "$(sjCloseApp)"
   ${NSD_OnClick} $R3 SjOnCloseApp
+  !insertmacro SjButtons "$(sjRetry)" 500 "$(^CancelBtn)"
   nsDialogs::Show
   !insertmacro SjTrace "SjRunningPage end"
 FunctionEnd
@@ -1828,45 +1458,9 @@ Function SjProgressPre
 FunctionEnd
 
 Function SjProgressShow
-  !insertmacro SjTrace "SjProgressShow"
-  Call SjHideShield
-  FindWindow $SjPage "#32770" "" $HWNDPARENT
-  GetDlgItem $SjStatus $SjPage 1006
-  GetDlgItem $SjBar $SjPage 1004
-  !insertmacro SjMove $SjPage 0 0 3310 1930
-  !insertmacro SjColor $SjPage ${SJ_FG} ${SJ_PAGE}
-  GetDlgItem $1 $SjPage 1027 ; "show details"
-  ShowWindow $1 ${SW_HIDE}
-  GetDlgItem $1 $SjPage 1016 ; the log
-  ShowWindow $1 ${SW_HIDE}
-  Call SjHero
-  ${If} $SjExisting = 1
-    !insertmacro SjLabel $SjTitle 140 1180 3030 130 "$(sjUpdating)" "FFFFFF"
-  ${Else}
-    !insertmacro SjLabel $SjTitle 140 1180 3030 130 "$(sjInstalling)" "FFFFFF"
-  ${EndIf}
-  SendMessage $SjTitle ${WM_SETFONT} $SjFontTitle 1
-  !insertmacro SjMove $SjStatus 140 1340 3030 90
-  !insertmacro SjColor $SjStatus ${SJ_MUTED} ${SJ_PAGE}
-  !insertmacro SjMove $SjBar 140 1500 3030 40
-  ${If} $SjContrast <> 1
-    ; Flat bar in our colours: no theme, no sunken edge.
-    System::Call 'uxtheme::SetWindowTheme(p $SjBar, w " ", w " ")'
-    System::Call 'user32::SetWindowLongW(p $SjBar, i -20, i 0)'
-    ${NSD_RemoveStyle} $SjBar 0x800000
-    System::Call 'user32::SetWindowPos(p $SjBar, p 0, i 0, i 0, i 0, i 0, i 0x37)'
-    SendMessage $SjBar 0x409 0 0xCFB9AE ; PBM_SETBARCOLOR
-    SendMessage $SjBar 0x2001 0 0x33261F ; PBM_SETBKCOLOR
-  ${EndIf}
-  !insertmacro SjButtons "" 500 "$(^CancelBtn)"
-  !insertmacro SjTrace "SjProgressShow end"
-FunctionEnd
-
-Function SjProgressLeave
-  !insertmacro SjTrace "SjProgressLeave"
-  IfAbort 0 +2
-    SendMessage $SjTitle ${WM_SETTEXT} 0 "STR:$(sjFailed)"
-  !insertmacro SjTrace "SjProgressLeave end"
+  StrCpy $R1 "$(sjInstalling)"
+  ${IfThen} $SjExisting = 1 ${|} StrCpy $R1 "$(sjUpdating)" ${|}
+  Call SjProgressLook
 FunctionEnd
 
 ; ----------------------------------------------------------- page 4: finish ---
@@ -1874,6 +1468,18 @@ FunctionEnd
 ; Declared in installer.nsi, after the install page.
 Function SjFinishPage
   !insertmacro SjTrace "SjFinishPage"
+  ${If} ${Abort}
+    ; Stopped at a file: the last text is "Copying x".
+    StrLen $0 "$(sjCopying) "
+    StrCpy $1 $SjFailure $0
+    ${If} $1 == "$(sjCopying) "
+      StrCpy $R5 $SjFailure "" $0
+      StrCpy $SjFailure "$(sjCopyFailed)"
+    ${EndIf}
+    StrCpy $R1 "$(sjFailed)"
+    Call SjFailedPage
+    Return
+  ${EndIf}
   ${If} $PassiveMode = 1
   ${OrIf} $SjElevated = 1
     Abort
@@ -1886,26 +1492,21 @@ Function SjFinishPage
   SetErrorLevel 0 ; "Close" is the Cancel button, but the install succeeded
   Call SjNewPage
   Call SjHero
-  Call SjHideShield
-  !insertmacro SjButtons "$(sjOpenApp)" 800 "$(sjClose)"
-  ; NSIS leaves "Cancel" and the X of the window off after the install page.
-  GetDlgItem $R4 $HWNDPARENT 2
-  EnableWindow $R4 1
-  System::Call 'user32::GetSystemMenu(p $HWNDPARENT, i 0) p .r1'
-  System::Call 'user32::EnableMenuItem(p r1, i 0xF060, i 0)'
+  Call SjAllowClose
   !insertmacro SjIcon $R3 "ok" 140 1186 22
   ${If} $SjExisting = 1
-    !insertmacro SjLabel $SjTitle 320 1180 2850 130 "$(sjUpdated)" "FFFFFF"
+    !insertmacro SjLabel $SjTitle 320 1180 2850 130 "$(sjUpdated)" ${SJ_FG}
   ${Else}
-    !insertmacro SjLabel $SjTitle 320 1180 2850 130 "$(sjFinished)" "FFFFFF"
+    !insertmacro SjLabel $SjTitle 320 1180 2850 130 "$(sjFinished)" ${SJ_FG}
   ${EndIf}
-  SendMessage $SjTitle ${WM_SETFONT} $SjFontTitle 1
+  SendMessage $SjTitle ${WM_SETFONT} $SjFontHeading 1
   !insertmacro SjLabel $R3 320 1350 2850 90 "$(sjReady)" ${SJ_MUTED}
   ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
     !insertmacro SjLabel $R3 320 1470 2850 90 "$(sjWhereBoth)" ${SJ_MUTED}
   ${Else}
     !insertmacro SjLabel $R3 320 1470 2850 90 "$(sjWhereStart)" ${SJ_MUTED}
   ${EndIf}
+  !insertmacro SjButtons "$(sjOpenApp)" 800 "$(sjClose)"
   nsDialogs::Show
   !insertmacro SjTrace "SjFinishPage end"
 FunctionEnd
@@ -1915,38 +1516,3 @@ Function SjFinishLeave
   Call RunMainBinary
   !insertmacro SjTrace "SjFinishLeave end"
 FunctionEnd
-
-; ------------------------------------------------------------- uninstaller ---
-
-; Replaces MULTIUSER_UNINIT: the scope is that of the install in this folder,
-; and administrator rights are asked for only when it was made for all users.
-Function un.SjInit
-  UserInfo::GetAccountType
-  Pop $MultiUser.Privileges
-  StrCpy $MultiUser.InstallMode "CurrentUser"
-  ReadRegStr $0 HKLM "${UNINSTKEY}" "UninstallString"
-  ${If} $0 == '"$INSTDIR\uninstall.exe"'
-    StrCpy $MultiUser.InstallMode "AllUsers"
-  ${EndIf}
-  ${If} $MultiUser.InstallMode == "CurrentUser"
-    SetShellVarContext current
-    Return
-  ${EndIf}
-  SetShellVarContext all
-  ${If} $MultiUser.Privileges != "Admin"
-    ${GetParameters} $0
-    ClearErrors
-    ExecShell "runas" "$INSTDIR\uninstall.exe" "$0"
-    ${If} ${Errors}
-      SetErrorLevel 1
-    ${EndIf}
-    Quit
-  ${EndIf}
-FunctionEnd
-
-!macro SJPRO_UNINSTALL
-  ${If} $UpdateMode <> 1
-  ${AndIf} $MultiUser.InstallMode == "AllUsers"
-    DeleteRegValue HKLM "${SJ_RUNKEY}" "${PRODUCTNAME}"
-  ${EndIf}
-!macroend

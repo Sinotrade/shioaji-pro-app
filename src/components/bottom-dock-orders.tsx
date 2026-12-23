@@ -1,3 +1,4 @@
+import { canReleaseOrder, releaseUnconfirmedOrder } from '../lib/trading-state';
 import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
@@ -48,7 +49,7 @@ import {
     usInScope,
     usScopeVisible,
 } from './bottom-dock-shared';
-import { orderStatusLabel } from '../lib/order-status-label';
+import { orderStatusLabel, tradeStatusLabel, unbookedKind } from '../lib/order-status-label';
 import { usLinkKey } from '../lib/contract-key';
 import type { AccountedUsTrade } from '../lib/types/us';
 import { fmtDec, fmtUsAvgPrice } from '../lib/us/decimal';
@@ -282,6 +283,33 @@ export function OrderEditor({
                 if (e.key === 'Enter') submit();
             }}
         />
+    );
+}
+
+const RELEASE_CONFIRM_MS = 4_000;
+const RELEASE_GUARD_MS = 400;
+/** 結果未確認的委託：使用者到券商核對後放開它佔的股數。按兩次才生效（連點不算），
+ * 和刪單隔開，避免按錯。 */
+export function ReleaseOrderButton({ trade }: { trade: Trade }) {
+    const [armedAt, setArmedAt] = useState(0);
+    useEffect(() => {
+        if (!armedAt) return;
+        const timer = setTimeout(() => setArmedAt(0), RELEASE_CONFIRM_MS);
+        return () => clearTimeout(timer);
+    }, [armedAt]);
+    const sell = trade.order.action === 'Sell';
+    return (
+        <button
+            className={styles.releaseBtn}
+            title={`更新委託後仍沒有結果（${trade.status.msg}）。到券商確認這筆沒有成立後再按；只改這裡的計算，不會送出或刪除委託`}
+            onClick={(e) => {
+                e.stopPropagation();
+                if (!armedAt) setArmedAt(Date.now());
+                else if (Date.now() - armedAt >= RELEASE_GUARD_MS) { setArmedAt(0); releaseUnconfirmedOrder(trade); }
+            }}
+        >
+            {armedAt ? (sell ? '再按一次釋放' : '再按一次確認') : sell ? '我已核對，釋放股數' : '我已核對，不再計入'}
+        </button>
     );
 }
 
@@ -650,6 +678,7 @@ export function OrdersPane({
                 >
                     {cancelling === t.order.id ? '…' : 'CANCEL'}
                 </button>
+                {canReleaseOrder(t) && <ReleaseOrderButton trade={t} />}
             </>
         );
     };
@@ -686,7 +715,7 @@ export function OrdersPane({
                             <td className={styles.td}>{fillCell(t)}</td>
                             <td className={styles.td}>
                                 <span
-                                    title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                    title={`${t.status.msg && unbookedKind(t) === 'unconfirmed' ? `${t.status.msg}；` : ''}狀態 ${tradeStatusLabel(t)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                     className={
                                         styles.statusChip[statusKind(st)]
                                     }
@@ -826,7 +855,7 @@ export function OrdersPane({
                             </span>
                             <span className={styles.cardSpacer} />
                             <span
-                                title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                title={`${t.status.msg && unbookedKind(t) === 'unconfirmed' ? `${t.status.msg}；` : ''}狀態 ${tradeStatusLabel(t)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                 className={styles.statusChip[statusKind(st)]}
                             >
                                 {orderRowStatusLabel(t)}
@@ -840,6 +869,11 @@ export function OrdersPane({
                                 {actionsCell(t, false)}
                             </span>
                         </div>
+                        {unbookedKind(t) === 'unconfirmed' && (
+                            <div className={styles.cardLine}>
+                                <span className={styles.priceDualSub}>{t.status.msg}</span>
+                            </div>
+                        )}
                     </div>
                 );
     };

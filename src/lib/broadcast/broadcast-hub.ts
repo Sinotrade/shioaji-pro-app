@@ -14,6 +14,7 @@
 import { useSyncExternalStore } from 'react';
 import { getCachedContract, ensureContract } from '../contracts-cache';
 import { orderLookupOrdno, type OrderEventReport } from '../order-report';
+import { bookNo } from '../shared-order';
 import { retainQuote } from '../quote-ownership';
 import { getAliasFor, getQuote, onOrderEvent, subscribeQuoteStore } from '../stream';
 import { onNotice, type AppNotice } from '../trade';
@@ -456,7 +457,8 @@ function reportAccount(ev: OrderEventReport): IntentAccount | null {
  * 撞號是可能的（審查發現），所以用「市場 + 帳戶 + 書號」當 key。
  */
 function ordnoKey(ev: OrderEventReport): string {
-    if (!ev.ordno) return '';
+    // 預約單放單前都是 00000，不能拿來找同一筆
+    if (!bookNo({ id: ev.kind === 'deal' ? ev.tradeId : ev.id, ordno: ev.ordno })) return '';
     const acct = reportAccount(ev);
     return `${ev.market}:${acct ? `${acct.broker_id}:${acct.account_id}` : '-'}:${orderLookupOrdno(ev)}`;
 }

@@ -326,7 +326,7 @@ function BlockBody({
     }
     switch (block.type) {
         case 'watchlist':
-            return <Watchlist {...watchlistProps} />;
+            return <Watchlist {...watchlistProps} defaults={block.watchDefaults} />;
         case 'movers':
             return <ScannerPanel onPick={onSelectCode} />;
         case 'dock':

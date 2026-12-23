@@ -47,6 +47,7 @@ vi.mock('../hooks/use-query', () => ({
 const fetchSnapshots = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => []));
 const fetchKbars = vi.hoisted(() => vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ datetime: [], Amount: [] })));
 vi.mock('../lib/shioaji', () => ({ fetchKbars, fetchSnapshots }));
+vi.mock('../lib/api', async (orig) => ({ ...(await orig<object>()), apiGet: async () => ({ connections: 1, bytes: 1, limit_bytes: 100, remaining_bytes: 99 }) })); // 流量還有
 // 重抓後以 store 裡的快照判斷是否已翻日
 // 產業標籤點了呼叫 focusSector（產業全景監聽它下鑽）
 const focusSector = vi.hoisted(() => vi.fn((..._args: unknown[]) => undefined));
