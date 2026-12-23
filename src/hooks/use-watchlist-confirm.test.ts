@@ -279,7 +279,7 @@ it('刪除清單的回應 id 空白、清單還在：說明失敗，清單留著
     await mount();
     api.del.mockResolvedValue(BROKEN);
     await act(async () => { await state.deleteCurrentList(); });
-    expect(titles()).toEqual(['刪除清單失敗']);
+    expect(titles()).toEqual(['刪除清單結果未確認']);
     expect(state.activeListId).toBe(idOf('甲'));
     expect(codes()).toBe('ABC');
 });
@@ -296,7 +296,7 @@ it('刪除清單的回應 id 空白、重讀又是空陣列：不當成已刪除
     await mount();
     api.del.mockImplementation(async () => { api.get.mockResolvedValue([]); return BROKEN; });
     await act(async () => { await state.deleteCurrentList(); });
-    expect(titles()).toEqual(['刪除清單失敗', '重新讀取自選清單失敗']);
+    expect(titles()).toEqual(['刪除清單結果未確認', '重新讀取自選清單失敗']);
     expect(data.get(ACTIVE)).toBe(idOf('甲'));
     expect(state.serverLists.map((l) => l.name)).toEqual(['甲', '乙']);
 });
@@ -308,7 +308,7 @@ it('移除的回應是空的：不當成清單空了，重新讀取', async () =
     api.del.mockResolvedValue(BROKEN);
     const reads = api.get.mock.calls.length;
     await act(async () => { await state.removeSymbol('A'); });
-    expect(titles()).toContain('移除失敗');
+    expect(titles()).toContain('移除結果未確認');
     expect(api.get.mock.calls.length).toBeGreaterThan(reads);
     expect(codes()).toBe('ABC');
     expect(state.serverLists[0]!.contracts).toHaveLength(3);
@@ -318,7 +318,7 @@ it('伺服器對不到要移除的商品（回應裡還在）：說明失敗，�
     await mount();
     api.del.mockImplementation(async () => structuredClone(server[0]));
     await act(async () => { await state.removeSymbol('A'); });
-    expect(titles()).toContain('移除失敗');
+    expect(titles()).toContain('移除結果未確認');
     expect(codes()).toBe('ABC');
 });
 
@@ -351,7 +351,7 @@ it('存順序的回應是空的：顯示同步失敗並讀回伺服器的順序�
     await mount();
     api.put.mockResolvedValue(BROKEN);
     await act(async () => { state.reorderSymbol('A', 'C'); });
-    expect(titles()).toEqual(['自選清單同步失敗']);
+    expect(titles()).toEqual(['自選清單同步結果未確認']);
     expect(codes()).toBe('ABC');
     expect(api.put.mock.calls.every(([, body]) => body.contracts.length === 3)).toBe(true);
 });
@@ -720,4 +720,24 @@ it('刪除清單：回應是空的、重讀也失敗，是「不知道結果」'
     api.del.mockResolvedValueOnce(BROKEN);
     api.get.mockRejectedValueOnce(new Error('offline'));
     await expect(deleteWatchlist(idOf('甲'))).rejects.toMatchObject({ reason: 'unconfirmed' });
+});
+
+it.each([
+    ['移除', 'del', () => state.removeSymbol('A'), '移除'],
+    ['刪除清單', 'del', () => state.deleteCurrentList(), '刪除清單'],
+    ['存順序', 'put', async () => state.reorderSymbol('A', 'C'), '自選清單同步'],
+    ['移到其他清單', 'del', () => state.transferSymbols(['A'], idOf('乙'), true), '已加入，來源清單移除'],
+] as const)('%s沒收到回應：通知不說失敗，並重新讀取；被拒絕才說失敗', async (_, method, act1, action) => {
+    await mount();
+    api[method].mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => { await act1(); });
+    expect(api.notify).toHaveBeenCalledWith({ kind: 'err', title: `${action}結果未確認`, body: '正在重新讀取清單，請核對後再操作' });
+    expect(titles().join()).not.toContain('失敗');
+    expect(api.get.mock.invocationCallOrder.at(-1)).toBeGreaterThan(api[method].mock.invocationCallOrder.at(-1)!);
+    await act(async () => { await state.reloadFromServer(); });
+    if (method === 'del' && action !== '刪除清單') server[1] = list('乙', 'X');
+    api.notify.mockReset();
+    api[method].mockRejectedValueOnce(http(400, '商品錯誤'));
+    await act(async () => { await act1(); });
+    expect(titles()).toEqual([`${action}失敗`]);
 });
