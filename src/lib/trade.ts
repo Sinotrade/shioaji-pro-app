@@ -17,7 +17,7 @@ import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
 import { checkOrderAllowed, dailyLossLimitReached, getRiskSettings } from './risk';
-import type { ManualExitCheck } from './conditional/exit-intent';
+import type { ManualExitCheck, ManualOrderShape } from './conditional/exit-intent';
 import {
     cancelOrders,
     fetchTrades,
@@ -131,6 +131,14 @@ function orderUnit(contract: ContractBase, orderLot?: StockOrderLot): string {
     return orderQtyUnit(isFuturesContract(contract), orderLot);
 }
 
+/** 平倉／反手共用的防重送（lib/close-guard）；數量單位：股票為股、期貨為口。 */
+export interface CloseGuard {
+    /** 送出前的最後檢查：不能送的原因，或 null */
+    check: (units: number) => string | null;
+    /** 佔住這筆的數量直到持倉反映；回傳的函式同 holdManualExit */
+    hold: (order: ManualOrderShape) => (orderId: string | null | undefined) => void;
+}
+
 // 可視化委託確認（RiskSettings.confirmManualOrders opt-in）— 只攔手動
 // 路徑；自動路徑（trigger-engine/bracket）觸發時使用者可能不在場，
 // 彈窗＝錯過行情，一律 source:'auto' 跳過
@@ -199,6 +207,8 @@ export async function placeQuickOrder(
         onResponse?: (res: Response) => void;
         // 整批共用的伺服器模式閘門（外層一次確認、內層多筆送出）
         serverMode?: ServerModeGuard;
+        // 平倉／反手（持倉、批次、閃電）：同一部位不會送兩次，見 lib/close-guard
+        close?: CloseGuard;
         // 股票信用條件（閃電下單，整股）：缺省／Cash＝現股
         orderCond?: StockOrderCond;
         // 現股當沖先賣：只在賣出時帶出；買進（回補）一律是現股買進
@@ -334,15 +344,18 @@ export async function placeQuickOrder(
             // refused by the caller before sending: nothing was sent
             throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
         }
+        // a repeated call replaces this order's hold, never adds a second
+        settleHold?.(null);
+        settleHold = null;
+        lastExit = null;
         if (!opts?.bypassRisk) {
-            // a repeated call replaces this order's hold, never adds a second
-            settleHold?.(null);
-            settleHold = null;
-            lastExit = null;
             const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined, opts?.riskRole === 'entry' ? undefined : exitFn());
             if (blocked) throw mutationNotStartedError(blocked);
-            if ((lastExit as ManualExitCheck | null)?.role === 'exit' && exitMod) settleHold = exitMod.holdManualExit(exitShape);
         }
+        const out = opts?.close?.check(isFuturesContract(contract) || odd ? quantity : quantity * 1000);
+        if (out) throw mutationNotStartedError(out);
+        if (opts?.close) settleHold = opts.close.hold(exitShape);
+        else if ((lastExit as ManualExitCheck | null)?.role === 'exit' && exitMod) settleHold = exitMod.holdManualExit(exitShape);
     };
     trackActivity(
         '下單',
@@ -440,6 +453,8 @@ export async function placeStockExitByShares(
         voiceLabel?: string;
         /** 按下當下記好的伺服器模式閘門；缺省為現在 */
         serverMode?: ServerModeGuard;
+        /** 同 placeQuickOrder：整筆先查一次，兩腳各自再查並佔住數量 */
+        close?: CloseGuard;
     },
 ): Promise<Trade[]> {
     const capturedAccount = account ?? getAccountState().selectedStock ?? undefined;
@@ -460,6 +475,8 @@ export async function placeStockExitByShares(
     // #478 under the daily-loss limit the whole share count must be closable
     // before either leg goes out (never the 整股 leg alone)
     const wholeExitBlocked = async (): Promise<string | null> => {
+        const out = opts?.close?.check(shares);
+        if (out) return out;
         if (!dailyLossLimitReached()) return null;
         const { manualExitCheck } = await import('./conditional/exit-intent');
         return checkOrderAllowed(shares, 'IntradayOdd', () => manualExitCheck({ account: capturedAccount,
@@ -509,6 +526,7 @@ export async function placeStockExitByShares(
                     isAccountCurrent: opts?.isAccountCurrent,
                     beforeSend: voice.beforeSend,
                     serverMode,
+                    close: opts?.close,
                 }),
             );
         } catch (e) {
@@ -535,6 +553,7 @@ export async function placeStockExitByShares(
                     isAccountCurrent: opts?.isAccountCurrent,
                     beforeSend: voice.beforeSend,
                     serverMode,
+                    close: opts?.close,
                 }),
             );
         } catch (e) {

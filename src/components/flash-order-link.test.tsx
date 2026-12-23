@@ -2,6 +2,7 @@
 // 下單，確認視窗開著時的那筆不送；商品列的種類標籤；價差對照列。
 import { readFileSync } from 'node:fs';
 import '../test/server-mode-confirmed';
+import '../test/close-guard-open';
 import { resolve } from 'node:path';
 import { createElement, useLayoutEffect } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';

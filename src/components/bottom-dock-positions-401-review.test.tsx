@@ -1,5 +1,6 @@
 import { reconcileOrdersOnce } from '../test/mock-order-reconciliation';
 import '../test/server-mode-confirmed';
+import '../test/close-guard-open';
 import '../test/mock-order-reconciliation';
 import { operationNotice } from '../test/operation-notice';
 import { createElement, type ComponentProps } from 'react';

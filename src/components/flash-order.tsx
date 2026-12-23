@@ -31,6 +31,7 @@ import { clickCondition, DEFAULT_PROTECT, DEFAULT_TRIGGER_SEND, dragProblem, fla
 import { protectWarnings, resolveProtectTicks } from '../lib/flash-protect-ticks';
 import type { TriggerValidity } from '../lib/trigger-engine';
 import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadClose, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
+import { closeGuard, closeLockKey } from '../lib/close-guard';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock } from '../lib/flash-flatten-restore';
 import { FlashProtectStrip } from './flash-protect';
 import {
@@ -1219,6 +1220,8 @@ function FlashOrderTw({
         return { net, avg, avgKey: keyOf(roundToTick(contract, avg)), pnl, safeExit, mixed, twoWay, stale, fifo: fifoOk };
     }, [positions, trades, contract, reconcilePending, lotLast, priced]);
 
+    const posRef = useRef(pos);
+    posRef.current = pos;
     // #216 持倉換成下單單位（整股：張；零股：股；期貨：口），判斷進場／減倉／反手
     const heldRef = useRef({ held: 0, exitSafe: false, coverRoom: 0 });
     heldRef.current = { held: pos ? (market === 'S' && !odd ? pos.net / 1000 : pos.net) : 0, exitSafe: !!pos?.safeExit, coverRoom };
@@ -1797,7 +1800,7 @@ function FlashOrderTw({
         // keyed by the tradable contract (TXFR1 → TXFJ6): an alias panel and a direct one share it
         // 從點下去就不能切換（等鎖的期間也算）：鎖拿到後才卸載會先取消停損停利、平倉卻被擋下
         const release = hold();
-        const ran = await withFlattenLock(`${account.account_type}:${account.broker_id}:${account.account_id}:${contract.target_code || contract.code}`, async () => {
+        const ran = await withFlattenLock(closeLockKey(account, contract.target_code || contract.code), async () => {
             let stop: Awaited<ReturnType<typeof flashStopProtections>> | null = null;
             // what an unfilled close puts back (futures only: a stock sell trigger without the shares could open a short)
             const restoreFor = () => (stop && !stock ? stop.restore : []);
@@ -1821,6 +1824,13 @@ function FlashOrderTw({
                 // fire on top of it; an exit that is out or unknown blocks the close
                 // (the server mode before that: a close that cannot go out never costs the protections)
                 await ensureServerMode(serverMode, { notDone: '平倉沒有送出，停損停利維持不變' });
+                // 先看在途的平倉單：不能送的平倉不動停損停利
+                // 只送還沒被涵蓋的數量；持倉已沒有或已反向就不送
+                const guard = await closeGuard(account, contract.target_code || contract.code, action,
+                    () => (Math.sign(posRef.current?.net ?? 0) === Math.sign(net) ? Math.abs(posRef.current!.net) : 0), { protectionsHandled: true });
+                const close = { check: guard.check, hold: guard.hold };
+                const { units: qty, reason } = guard.room(Math.abs(net));
+                if (reason) throw Object.assign(new Error(`${reason}；停損停利維持不變`), { mutationNotStarted: true });
                 stop = await flashStopProtections(protectionScopeOf(account, true));
                 if (stop.blocked.length || stop.failed.length) {
                     notify({ kind: 'err', title: '⚡ 平倉未送出', body: stop.blocked.length
@@ -1834,9 +1844,9 @@ function FlashOrderTw({
                 }
                 let closeId: string | null = null;
                 if (stock) {
-                    await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
+                    await placeStockExitByShares(contract, action, qty, account, { close, isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
                 } else {
-                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
+                    const trade = await placeQuickOrder(contract, action, null, qty, { account, close, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
                     closeId = trade?.order?.id ?? null;
                 }
                 // quantities in the product's unit (口／張／股), not a count of orders
@@ -1845,7 +1855,7 @@ function FlashOrderTw({
                 const protectedText = stock && shares
                     ? `已先取消停損停利（${lots} 張、${shares} 股）；`
                     : lots > 0 ? `已先取消停損停利（${lots} ${unit}）；` : stop.stopped ? '已先取消停損停利；' : '';
-                notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${protectedText}請以委託與成交回報確認結果${
+                notify({ kind: 'info', title: '⚡ 平倉已送出', body: `${qty < Math.abs(net) ? '只送還沒有平倉單的數量，其餘已在途；' : ''}${protectedText}請以委託與成交回報確認結果${
                     restoreFor().length ? '；若沒有成交，會對剩餘部位恢復停損停利' : stock && stop.restore.length ? '；股票的停損停利不會自動恢復' : ''}` });
                 onOrdersChangedRef.current?.();
                 // 股票不會恢復停損停利，送出後只剩核對，可以切換；期貨等停損停利恢復（或確定不用恢復）才放開
