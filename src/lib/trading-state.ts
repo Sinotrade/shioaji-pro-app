@@ -20,6 +20,7 @@ import { projectOrderReport, projectTradeDeal } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
 import { adoptLedgerSnapshot, LEDGER_TRUST_MS, ledgerDealInRows, noteLedgerDeal, resetPositionLedger } from './position-ledger';
+import { noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, stockDealsMissed } from './stock-holdings';
 import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
@@ -214,7 +215,7 @@ function raise(scope: TradingQueryScope, reason: ReconcileReason, message: strin
     entry.delete(cause); // re-insert so newer causes list last
     entry.set(cause, { at: ++reasonClock, message });
     reasonState[scope].set(reason, entry);
-    if (scope === 'positions' && MISSED_DEALS.includes(reason)) resetPositionLedger();
+    if (scope === 'positions' && MISSED_DEALS.includes(reason)) { resetPositionLedger(); stockDealsMissed(); }
     syncQuery(scope);
 }
 /** Deals may be missing or unidentified: they cannot be counted against a snapshot. */
@@ -540,6 +541,7 @@ function ensurePositionEnvironment() {
     pendingDeals.clear(); pendingDealVersions.clear(); positionMetaPending.clear(); orderMetaPending.clear(); pendingContracts.clear(); responseGaps.clear(); cancelGaps.clear();
     ++positionDealSequence;
     resetPositionLedger();
+    resetStockHoldings();
     for (const timer of unseenReads.values()) clearTimeout(timer);
     unseenReads.clear();
 }
@@ -656,7 +658,8 @@ function queuePositionRead(account: Account) {
     }, 250);
 }
 
-/** position_unit has no watermark. Always adopt the broker snapshot; a
+/** position_unit has no watermark. Always adopt the broker snapshot, less the
+ * stock sells it certainly does not have yet (see stock-holdings.ts); a
  * raced fill requests one follow-up snapshot instead of guessing whether
  * the broker already included it. A second race remains visibly uncertain. */
 async function readPositionsSnapshot(account: Account, query: ReturnType<typeof createAccountQuery>, followup: boolean,
@@ -666,6 +669,7 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
     const version = accountDealVersions.get(key) ?? 0;
     const dealStart = positionDealSequence;
     const readAt = Date.now();
+    const reported = getStreamStatus() === 'live';
     const parkedAtStart = new Map([...pendingDeals].filter(([pendingKey]) => positionMetaPending.has(pendingKey)));
     // A parked cash sell that only lacks the request-only 當沖先賣 flag waits
     // for this window's own place_order response. With none pending for the
@@ -681,7 +685,14 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         query.account(account.account_type as 'S' | 'F', account);
         snapshotEnds.set(key, Date.now() / 1000);
         snapshotStarts.set(key, dealStart);
-        const rows = positions.map(p => ({ ...p, account }));
+        let rows: AccountedPosition[] = positions.map(p => ({ ...p, account }));
+        if (account.account_type === 'S') {
+            noteStockRead(account, positions, readAt);
+            if (!reported) stockDealsMissed();
+            const settled = settleStockRows(account, rows);
+            rows = settled.rows;
+            readAgainAt(account, settled.again);
+        }
         // A changed quantity that local reports did not explain can have
         // included a still-undelivered fill. Do not add such a report twice.
         const previous = state.positions.filter(p => p.account && accountKey(p.account) === key);
@@ -701,7 +712,8 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         if (account.account_type === 'F') {
             const net = new Map<string, number>();
             for (const p of rows) net.set(p.code, (net.get(p.code) ?? 0) + (p.direction === 'Sell' ? -p.quantity : p.quantity));
-            readAgainFor(account, adoptLedgerSnapshot(account, net, readAt));
+            const latest = adoptLedgerSnapshot(account, net, readAt);
+            readAgainAt(account, latest === null ? null : latest + LEDGER_TRUST_MS);
         }
         const simulation = knownServerInfo()?.simulation;
         positionRowsFrom.set(key, { base: getApiBase(), simulation, confirmed: typeof simulation === 'boolean' });
@@ -762,20 +774,19 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         else if (queuedPositionReads.has(key)) queuePositionRead(account);
     }
 }
-/** One more read for a snapshot that does not count a deal yet, late enough
- * to be right about it (`latest`: when that deal arrived). */
+/** One more read, at `at` (ms), for a snapshot that does not count a deal yet. */
 const unseenReads = new Map<string, ReturnType<typeof setTimeout>>();
-function readAgainFor(account: Account, latest: number | null) {
+function readAgainAt(account: Account, at: number | null) {
     const key = accountKey(account);
     clearTimeout(unseenReads.get(key));
     unseenReads.delete(key);
-    if (latest === null) return;
+    if (at === null) return;
     unseenReads.set(key, setTimeout(() => {
         unseenReads.delete(key);
         ensurePositionEnvironment();
         const now = tradableAccounts().find(a => accountKey(a) === key);
-        if (now && positionBaselines.has(key)) queuePositionRead(now);
-    }, Math.max(0, latest + LEDGER_TRUST_MS - Date.now())));
+        if (now && positionBaselines.has(key) && serverReadsReady()) queuePositionRead(now);
+    }, Math.max(0, at - Date.now())));
 }
 const recentPositionDeals = new Map<string, OrderEventReport>();
 /** A cash sell whose fill only lacks the request-only 當沖先賣 flag. */
@@ -1896,6 +1907,11 @@ function start() {
                     noteLedgerDeal(account, String(body?.full_code || row?.contract.target_code || row?.contract.code || report.code),
                         { key: reportKey(report), tradeId: report.tradeId, action: report.action, quantity: report.quantity, at: Date.now() });
                 }
+                const fill = report.market === 'stock' ? positionFill(report, getAccountState().accounts, state.trades) : null;
+                if (fill) noteStockDeal(fill.account, { key: fill.key, code: fill.code, cond: fill.condition, ts: fill.ts * 1000,
+                    shares: fill.action === 'Buy' ? fill.quantity : -fill.quantity,
+                    ...(fill.action === 'Sell' && fill.condition === 'Cash' ? { opensShort: () =>
+                        positionFill(report, getAccountState().accounts, state.trades)?.daytradeShort ?? stockOrderRequestPending(fill.account) } : {}) });
                 recentPositionDealVersions.set(reportKey(report), version);
             }
             if (queryEvents && queryEvents.length < 1000) queryEvents.push(report);

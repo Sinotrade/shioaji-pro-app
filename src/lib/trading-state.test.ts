@@ -3320,3 +3320,59 @@ describe('reconcileOrdersOnce of one account (after an unknown send)', () => {
         expect(reasons()).toEqual([]);
     });
 });
+
+describe('stock positions read before the broker counts a sell', () => {
+    const quantities = () => store.getTradingState().positions.map(p => [p.code, p.quantity]);
+    const rows = (...held: [string, number][]) => held.map(([code, quantity], i) => ({ ...baseline(), id: i + 1, code, quantity, yd_quantity: quantity }));
+    const refresh = async () => {
+        vi.setSystemTime(Date.now() + 6000); // the manual refresh's own spacing
+        await act(async () => { await store.refreshTradingState('positions'); });
+    };
+    beforeEach(async () => {
+        mocks.positions.mockImplementation(async () => rows(['2330', 3000], ['2317', 2000]));
+        await refresh();
+        mocks.positions.mockClear();
+        vi.setSystemTime((epoch + 10) * 1000);
+    });
+
+    it('a stock sold out (by another program) does not come back, nor does it with the next old answer', async () => {
+        await stockOrder({ action: 'Sell' });
+        await emit(stockFill({ action: 'Sell', quantity: 3 }));
+        await recovery();
+        expect(quantities()).toEqual([['2317', 2000]]);
+        await refresh();
+        expect(quantities()).toEqual([['2317', 2000]]);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+        mocks.positions.mockImplementation(async () => rows(['2317', 2000]));
+        await refresh();
+        expect(quantities()).toEqual([['2317', 2000]]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+        const calls = mocks.positions.mock.calls.length;
+        await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+        expect(mocks.positions).toHaveBeenCalledTimes(calls);
+    });
+
+    it('several stocks are read again with one request, until it has them', async () => {
+        for (const [id, code] of [['a1', '2330'], ['b1', '2317']]) {
+            await emit(stockFill({ trade_id: id, seqno: id, ordno: id, exchange_seq: id, code, action: 'Sell' }));
+        }
+        await recovery();
+        expect(quantities()).toEqual([['2330', 2000], ['2317', 1000]]);
+        expect(mocks.positions).toHaveBeenCalledTimes(1);
+        mocks.positions.mockImplementation(async () => rows(['2330', 2000], ['2317', 1000]));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_500); });
+        expect(mocks.positions).toHaveBeenCalledTimes(2);
+        await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+        expect(mocks.positions).toHaveBeenCalledTimes(2);
+        expect(quantities()).toEqual([['2330', 2000], ['2317', 1000]]);
+    });
+
+    it('a failed read ends the extra ones', async () => {
+        await emit(stockFill({ action: 'Sell' }));
+        await recovery();
+        mocks.positions.mockRejectedValue(new Error('limit'));
+        await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+        expect(mocks.positions).toHaveBeenCalledTimes(2);
+        expect(quantities()).toEqual([['2330', 2000], ['2317', 2000]]);
+    });
+});
