@@ -29,10 +29,13 @@ import {
     RESTORE_REASON_TEXT,
     requestPendingPrices,
     resolvePendingTrigger,
+    usePendingPosition,
     usePendingPrices,
+    useSendRefusals,
     useSendingTriggers,
     useTriggers,
     type PendingChoice,
+    type SendRefusal,
     type TriggerOrder,
 } from '../lib/trigger-engine';
 import { fmtPrice } from '../lib/utils/format';
@@ -54,12 +57,13 @@ function detectedAt(at: number): string {
 
 const SENDING_TEXT = '送出處理中…（若開啟下單確認，請在主視窗確認）';
 
-function Row({ trigger, listed, price, envNow, sending }: {
+function Row({ trigger, listed, price, envNow, sending, refusal }: {
     trigger: TriggerOrder;
     listed: string; // the rows now shown: one leaving moves the others
     price: number | undefined;
     envNow: string | null;
     sending: boolean; // the main window is still processing a 送出 (e.g. its confirm dialog)
+    refusal: SendRefusal | undefined; // the last 送出 sent nothing
 }) {
     const priv = usePrivacyMode();
     const reveal = useRevealText();
@@ -71,8 +75,9 @@ function Row({ trigger, listed, price, envNow, sending }: {
     // the tick feed belongs to the current environment only
     const shown = here ? price : undefined;
     const unpast = shown !== undefined && isPendingUnpast(trigger, shown);
+    const position = usePendingPosition(trigger);
     // not the price: it moves no button, and a press must count while it crosses
-    const settled = usePressGuard([listed, confirm, busy, sending, message].join('|'), true);
+    const settled = usePressGuard([listed, confirm, busy, sending, message, refusal?.at, !!position].join('|'), true);
     // no current price (stream down, environment changed): disarm 送出
     useEffect(() => {
         if (shown === undefined) setConfirm(c => c === 'send' || c === 'send-unpast' ? null : c);
@@ -118,6 +123,15 @@ function Row({ trigger, listed, price, envNow, sending }: {
             : !envNow ? '伺服器模式尚未確認，暫時不能送出'
                 : !here ? '這筆不屬於目前的伺服器環境，切回該環境才能送出'
                     : unpast ? unpastText : '';
+    // above the buttons: the panel hangs from the bottom, so they stay in place,
+    // and a short window does not cut this off
+    const refusedText = !message && !sending && refusal ? `${detectedAt(refusal.at)} 沒有送出：${reveal(refusal.reason)}` : '';
+    // text only: 送出 stays as it is, what goes out is decided when it is pressed
+    const positionTexts = {
+        gone: `這個部位已經沒有了，不需要送出。可以按「${cancelLabels.plain}」移除。`,
+        'gone-cash': `現股部位已經沒有了，不需要送出。可以按「${cancelLabels.plain}」移除。`,
+        unknown: '目前無法確認這個部位還在不在，請先更新持倉。',
+    };
     const distance = shown === undefined ? null : distanceLabel(trigger, shown);
     const acct = trigger.account
         ? `${trigger.account.account_type === 'F' ? '期貨' : '證券'}帳戶 ${maskAccountId(trigger.account.account_id, priv)}`
@@ -159,6 +173,12 @@ function Row({ trigger, listed, price, envNow, sending }: {
             <span className={styles.hint}>
                 {[acct, trigger.env ? `${protectionEnvLabel(trigger.env)}環境` : '環境未知'].filter(Boolean).join(' · ')}
             </span>
+            {refusedText && <div className={styles.note} role='status'>{refusedText}</div>}
+            {position && (
+                <div role='status'>
+                    <StableLabel className={styles.note} label={positionTexts[position]} all={Object.values(positionTexts)} />
+                </div>
+            )}
             <div className={styles.actions}>
                 <button
                     className={styles.send}
@@ -214,6 +234,7 @@ export function PendingTriggers({ compact = false }: { compact?: boolean }) {
     const pending = useTriggers().filter(t => t.pending);
     const prices = usePendingPrices();
     const sending = useSendingTriggers();
+    const refusals = useSendRefusals();
     const [open, setOpen] = useState(true);
     useServerInfo(); // re-render when the server mode becomes known / changes
     const envNow = currentProtectionEnv();
@@ -240,7 +261,7 @@ export function PendingTriggers({ compact = false }: { compact?: boolean }) {
                     <div className={styles.hint}>
                         App 恢復盯價時，價格已經穿過這些單的觸發價。為了避免意外成交，系統先不送單，請逐筆決定。同一組停損停利（OCO）送出其中一筆後，其餘會自動取消。
                     </div>
-                    {pending.map(t => <Row key={t.id} trigger={t} listed={pending.map(p => p.id).join(',')} price={prices[priceKeyOf(t)]} envNow={envNow} sending={sending.includes(t.id)} />)}
+                    {pending.map(t => <Row key={t.id} trigger={t} listed={pending.map(p => p.id).join(',')} price={prices[priceKeyOf(t)]} envNow={envNow} sending={sending.includes(t.id)} refusal={refusals[t.id]} />)}
                 </>
             )}
         </div>

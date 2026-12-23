@@ -17,12 +17,16 @@ const m = vi.hoisted(() => ({
     focus: vi.fn(),
     priv: false,
     contracts: {} as Record<string, { name: string; delivery_month?: string }>,
+    refusals: {} as Record<string, { at: number; reason: string }>,
+    position: null as 'gone' | 'gone-cash' | 'unknown' | null,
 }));
 
 vi.mock('../lib/trigger-engine', () => ({
     useTriggers: () => m.triggers,
     usePendingPrices: () => m.prices,
     useSendingTriggers: () => m.sending,
+    useSendRefusals: () => m.refusals,
+    usePendingPosition: () => m.position,
     resolvePendingTrigger: m.resolve,
     requestPendingPrices: m.request,
     isPendingUnpast: (t: TriggerOrder, price: number) => t.condition === 'below' ? price > t.price : price < t.price,
@@ -79,6 +83,8 @@ beforeEach(() => {
     m.sending = [];
     m.env = SIM;
     m.priv = false;
+    m.refusals = {};
+    m.position = null;
     m.contracts = { TXFR1: { name: '臺股期貨', delivery_month: '202610' } };
     for (const f of [m.resolve, m.request, m.dismiss, m.focus]) { f.mockReset(); f.mockResolvedValue(true); }
 });
@@ -314,4 +320,63 @@ it('whole-lot / futures exits keep the market-order wording', () => {
     const r = render();
     expect(text(r.root)).toContain('立刻以市價成交');
     expect(String(button(r, '立即送出').props.title)).toContain('市價單');
+});
+
+const update = (r: ReactTestRenderer) => act(() => { r.update(createElement(PendingTriggers)); });
+
+it('a refused 送出 says why and when on the card, and can be tried again', async () => {
+    const r = render();
+    m.refusals = { 'tg-1': { at: new Date(2026, 11, 23, 10, 1, 40).getTime(), reason: '可送出數量已變動，請重新確認' } };
+    update(r);
+    expect(text(r.root)).toContain('10:01:40 沒有送出：可送出數量已變動，請重新確認');
+    expect(button(r, '立即送出').props.disabled).toBe(false);
+    await click(button(r, '立即送出'), true); // the text may have moved the buttons
+    expect(buttons(r).some(b => text(b).includes('再按一次'))).toBe(false);
+    m.refusals = { other: { at: 1, reason: 'X' } };
+    update(r);
+    expect(text(r.root)).not.toContain('沒有送出：');
+});
+
+it('the position is gone: says so and how to remove the card, and 送出 still works', async () => {
+    m.position = 'gone';
+    m.refusals = { 'tg-1': { at: Date.now(), reason: '已無部位，未送出' } };
+    const r = render();
+    const said = () => r.root.findAll(n => n.props.role === 'status').map(text).join('|');
+    expect(said()).toContain('這個部位已經沒有了，不需要送出。可以按「取消這筆」移除。');
+    expect(said()).toContain('已無部位，未送出');
+    m.position = 'gone-cash';
+    update(r);
+    expect(said()).toContain('現股部位已經沒有了');
+    // it may be wrong: what goes out is decided when it is pressed
+    expect(button(r, '立即送出').props.disabled).toBe(false);
+    await click(button(r, '立即送出'));
+    await click(button(r, '再按一次確認'));
+    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
+});
+
+it('the text about the position changing never disarms 送出 or swallows a press', async () => {
+    m.position = 'unknown';
+    const r = render();
+    expect(button(r, '立即送出').props.disabled).toBe(false);
+    await click(button(r, '立即送出'));
+    vi.advanceTimersByTime(1000);
+    m.position = 'gone';
+    update(r);
+    await click(button(r, '再按一次確認'), true);
+    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
+});
+
+it('a futures bracket whose position is not confirmed: says so, names its own button, and 送出 works', async () => {
+    m.triggers = [stop({ bracketId: 'plan-1', group: 'bracket:g' })];
+    m.position = 'unknown';
+    const r = render();
+    const said = r.root.findAll(n => n.props.role === 'status').map(text).join('|');
+    expect(said).toContain('目前無法確認這個部位還在不在，請先更新持倉');
+    m.position = 'gone';
+    update(r);
+    expect(r.root.findAll(n => n.props.role === 'status').map(text).join('|')).toContain('可以按「移除括號單」移除');
+    expect(button(r, '立即送出').props.disabled).toBe(false);
+    await click(button(r, '立即送出'));
+    await click(button(r, '再按一次確認'));
+    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
 });

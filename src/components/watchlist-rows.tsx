@@ -429,7 +429,8 @@ function RowBody({
         {prefs.flash === 'row' && overlay}
         <div className={css.grid} style={{ gridTemplateColumns }}>
             {edit ? check : !!layout.lead && <span className={css.logo}>
-                <SymbolLogo code={c.code} name={expired ? c.code : c.name} region={c.region} type={c.security_type} size={layout.logoSize} />{canDrag && grip}
+                <SymbolLogo code={c.code} name={expired ? c.code : c.name} region={c.region} exchange={c.exchange}
+                    type={c.security_type} root={c.root} size={layout.logoSize} />{canDrag && grip}
             </span>}
             {identity}
             {!!layout.line && <span className={css.sparkCell}>

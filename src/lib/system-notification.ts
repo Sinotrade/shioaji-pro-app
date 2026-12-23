@@ -77,6 +77,12 @@ export function sendExitProblemSystemNotification(code: string, word: string, re
     }));
 }
 
+/** A stop / take or a close whose report leaves it open. Always, like the one above;
+ * the caller leaves the broker's own words out (they may name an amount). */
+export function sendUnconfirmedExitSystemNotification(text: { title: string; body: string }): Promise<boolean> {
+    return send(() => text);
+}
+
 /** Fire-and-forget: `wanted` false, browser, no permission or any IPC error → nothing. */
 async function send(options: () => { title: string; body: string }, wanted = () => true): Promise<boolean> {
     // everything inside the try: this runs from the trigger engine's firing

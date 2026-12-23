@@ -614,6 +614,17 @@ describe('trigger execution (main window only)', () => {
         expect(planOf(other.id).entryClosed).toBe(true);
     });
 
+    it('the rest deleted after a partial fill, listed as Filled, closes the entry too', async () => {
+        const plan = await armed(1);
+        await tick(47000);
+        const listed = cacheTrade('fixture-f1', F1, [{ seq: '000001', quantity: 1 }]);
+        listed.status = { ...listed.status, status: 'Filled', cancel_quantity: 1 };
+        m.cancel.mockResolvedValueOnce(listed);
+        await expect(bracket.cancelRemainingEntry(planOf(plan.id))).resolves.toBe('cancelled');
+        expect(planOf(plan.id).entryClosed).toBe(true);
+        expect(planOf(plan.id).entryCancel).toBeUndefined();
+    });
+
     it('#177: a read-back Cancelled row with fills missing is not final — 刪單待確認, not closed', async () => {
         const plan = await armed(1);
         await tick(47000);
