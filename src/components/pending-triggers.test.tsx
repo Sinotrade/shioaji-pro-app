@@ -18,7 +18,7 @@ const m = vi.hoisted(() => ({
     priv: false,
     contracts: {} as Record<string, { name: string; delivery_month?: string }>,
     refusals: {} as Record<string, { at: number; reason: string }>,
-    position: null as 'gone' | 'unknown' | null,
+    position: null as 'gone' | 'gone-cash' | 'unknown' | null,
 }));
 
 vi.mock('../lib/trigger-engine', () => ({
@@ -337,28 +337,45 @@ it('a refused 送出 says why and when on the card, and can be tried again', asy
     expect(text(r.root)).not.toContain('沒有送出：');
 });
 
-it('the position is confirmed gone: says so, 送出 off, and the card can still be removed', async () => {
-    const r = render();
-    await click(button(r, '立即送出')); // armed when the position goes
+it('the position is gone: says so and how to remove the card, and 送出 still works', async () => {
     m.position = 'gone';
     m.refusals = { 'tg-1': { at: Date.now(), reason: '已無部位，未送出' } };
+    const r = render();
+    const said = () => r.root.findAll(n => n.props.role === 'status').map(text).join('|');
+    expect(said()).toContain('這個部位已經沒有了，不需要送出。可以按「取消這筆」移除。');
+    expect(said()).toContain('已無部位，未送出');
+    m.position = 'gone-cash';
     update(r);
-    expect(text(r.root)).toContain('這個部位已經沒有了，不需要送出');
-    expect(button(r, '立即送出').props.disabled).toBe(true);
-    await click(button(r, '取消這筆'));
-    await click(button(r, '再按一次：取消這筆'));
-    expect(m.resolve).toHaveBeenCalledTimes(1);
-    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'cancel');
-    m.position = null; // held again: usable, not still armed
-    update(r);
+    expect(said()).toContain('現股部位已經沒有了');
+    // it may be wrong: what goes out is decided when it is pressed
     expect(button(r, '立即送出').props.disabled).toBe(false);
+    await click(button(r, '立即送出'));
+    await click(button(r, '再按一次確認'));
+    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
 });
 
-it('the position is not confirmed: says so, and 送出 works as before', async () => {
+it('the text about the position changing never disarms 送出 or swallows a press', async () => {
     m.position = 'unknown';
     const r = render();
-    expect(text(r.root)).toContain('目前無法確認這個部位還在不在');
-    expect(text(r.root)).not.toContain('已經沒有了');
+    expect(button(r, '立即送出').props.disabled).toBe(false);
+    await click(button(r, '立即送出'));
+    vi.advanceTimersByTime(1000);
+    m.position = 'gone';
+    update(r);
+    await click(button(r, '再按一次確認'), true);
+    expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });
+});
+
+it('a futures bracket whose position is not confirmed: says so, names its own button, and 送出 works', async () => {
+    m.triggers = [stop({ bracketId: 'plan-1', group: 'bracket:g' })];
+    m.position = 'unknown';
+    const r = render();
+    const said = r.root.findAll(n => n.props.role === 'status').map(text).join('|');
+    expect(said).toContain('目前無法確認這個部位還在不在，請先更新持倉');
+    m.position = 'gone';
+    update(r);
+    expect(r.root.findAll(n => n.props.role === 'status').map(text).join('|')).toContain('可以按「移除括號單」移除');
+    expect(button(r, '立即送出').props.disabled).toBe(false);
     await click(button(r, '立即送出'));
     await click(button(r, '再按一次確認'));
     expect(m.resolve).toHaveBeenCalledWith('tg-1', 'send', { allowUnpast: false });

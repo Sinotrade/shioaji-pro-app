@@ -55,8 +55,6 @@ function detectedAt(at: number): string {
         : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${time}`;
 }
 
-const GONE_TEXT = '這個部位已經沒有了，不需要送出；可以把這筆移除。';
-const UNKNOWN_TEXT = '目前無法確認這個部位還在不在，送出前請先核對持倉。';
 const SENDING_TEXT = '送出處理中…（若開啟下單確認，請在主視窗確認）';
 
 function Row({ trigger, listed, price, envNow, sending, refusal }: {
@@ -78,17 +76,12 @@ function Row({ trigger, listed, price, envNow, sending, refusal }: {
     const shown = here ? price : undefined;
     const unpast = shown !== undefined && isPendingUnpast(trigger, shown);
     const position = usePendingPosition(trigger);
-    const gone = position === 'gone';
     // not the price: it moves no button, and a press must count while it crosses
-    const settled = usePressGuard([listed, confirm, busy, sending, message, refusal?.at, position].join('|'), true);
+    const settled = usePressGuard([listed, confirm, busy, sending, message, refusal?.at, !!position].join('|'), true);
     // no current price (stream down, environment changed): disarm 送出
     useEffect(() => {
         if (shown === undefined) setConfirm(c => c === 'send' || c === 'send-unpast' ? null : c);
     }, [shown]);
-    // nothing left to close: an armed 送出 must not survive that
-    useEffect(() => {
-        if (gone) setConfirm(c => c === 'send' || c === 'send-unpast' ? null : c);
-    }, [gone]);
     // an armed confirmation does not wait forever
     useEffect(() => {
         if (!confirm) return;
@@ -129,13 +122,16 @@ function Row({ trigger, listed, price, envNow, sending, refusal }: {
         : sending ? SENDING_TEXT
             : !envNow ? '伺服器模式尚未確認，暫時不能送出'
                 : !here ? '這筆不屬於目前的伺服器環境，切回該環境才能送出'
-                    : unpast && !gone ? unpastText : '';
+                    : unpast ? unpastText : '';
     // above the buttons: the panel hangs from the bottom, so they stay in place,
     // and a short window does not cut this off
-    const facts = here && !sending ? [
-        !message && !gone && refusal ? `${detectedAt(refusal.at)} 沒有送出：${reveal(refusal.reason)}` : '',
-        gone ? GONE_TEXT : position === 'unknown' ? UNKNOWN_TEXT : '',
-    ].filter(Boolean) : [];
+    const refusedText = !message && !sending && refusal ? `${detectedAt(refusal.at)} 沒有送出：${reveal(refusal.reason)}` : '';
+    // text only: 送出 stays as it is, what goes out is decided when it is pressed
+    const positionTexts = {
+        gone: `這個部位已經沒有了，不需要送出。可以按「${cancelLabels.plain}」移除。`,
+        'gone-cash': `現股部位已經沒有了，不需要送出。可以按「${cancelLabels.plain}」移除。`,
+        unknown: '目前無法確認這個部位還在不在，請先更新持倉。',
+    };
     const distance = shown === undefined ? null : distanceLabel(trigger, shown);
     const acct = trigger.account
         ? `${trigger.account.account_type === 'F' ? '期貨' : '證券'}帳戶 ${maskAccountId(trigger.account.account_id, priv)}`
@@ -177,12 +173,17 @@ function Row({ trigger, listed, price, envNow, sending, refusal }: {
             <span className={styles.hint}>
                 {[acct, trigger.env ? `${protectionEnvLabel(trigger.env)}環境` : '環境未知'].filter(Boolean).join(' · ')}
             </span>
-            {facts.map(text => <div key={text} className={styles.note} role='status'>{text}</div>)}
+            {refusedText && <div className={styles.note} role='status'>{refusedText}</div>}
+            {position && (
+                <div role='status'>
+                    <StableLabel className={styles.note} label={positionTexts[position]} all={Object.values(positionTexts)} />
+                </div>
+            )}
             <div className={styles.actions}>
                 <button
                     className={styles.send}
-                    disabled={busy || sending || gone || shown === undefined}
-                    title={gone ? GONE_TEXT : sendButtonTitle(trigger)}
+                    disabled={busy || sending || shown === undefined}
+                    title={sendButtonTitle(trigger)}
                     onClick={() => {
                         if (!settled()) return;
                         if (confirm !== 'send' && confirm !== 'send-unpast') {

@@ -117,7 +117,8 @@ import { bookNo } from './shared-order';
 import { fetchTrades } from './shioaji';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, onStreamEvent, subscribeStatusStore } from './stream';
 import { notify, placeQuickOrder } from './trade';
-import { getTradingState, positionsReadAt, refreshTradingState, subscribeTradingState } from './trading-state';
+import { getTradingState, positionReadsOf, refreshTradingState, subscribeTradingState } from './trading-state';
+import { confirmedGone } from './position-gone';
 import { unshownFuturesDeals } from './position-ledger';
 import { accountCoverRoom } from './flash-order-totals';
 import { fmtPrice } from './utils/format';
@@ -1920,43 +1921,33 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
     return left?.unshown ? left.quantity : shownPosition(account, orderCode, action);
 }
 
-/** A position read this soon after a buy may not show it yet; the broker's
- * clock and this one may differ by the second value. */
-const BUY_SHOWN_MS = 60_000;
-const CLOCK_OFF_MS = 5_000;
-
-/** What the card of a 待確認 exit says about its position. `gone`: positions
- * and orders are confirmed, nothing is left, and the read cannot have missed
- * a new buy. `unknown`: that cannot be told. Null: something is held, or it
- * is not an exit of the rows looked at here. */
-export function pendingPosition(t: TriggerOrder): 'gone' | 'unknown' | null {
+/** What the card of a 待確認 exit says about its position — text only: what
+ * is sent is planFor's decision. `gone` (`gone-cash`: 融資券 rows of the stock
+ * remain): see confirmedGone. `unknown`: that cannot be told. Null: something
+ * is held, or it is not an exit of the rows looked at here. */
+export type PendingPosition = 'gone' | 'gone-cash' | 'unknown' | null;
+export function pendingPosition(t: TriggerOrder): PendingPosition {
     if (isBackgroundId(t.id) || !(t.bracketId || t.closeOnly || isCoverExit(t))) return null;
     if (!t.account || !t.orderCode || t.env !== currentProtectionEnv()) return null;
-    const { account, orderCode } = t;
+    const { account, orderCode: code, action } = t;
     const stock = account.account_type === 'S';
     // the 現股 rows say nothing of 融資券 and 當沖先賣
-    if (stock && (t.action === 'Buy' || t.daytradeShort || (t.orderCond && t.orderCond !== 'Cash'))) return null;
-    const held = closablePosition(account, orderCode, t.action);
-    if (held === null) return 'unknown';
-    if (held > 0) return null;
-    const { queries, trades } = getTradingState();
+    if (stock && (action === 'Buy' || t.daytradeShort || (t.orderCond && t.orderCond !== 'Cash'))) return null;
+    const held = closablePosition(account, code, action);
+    if (held !== null && held > 0) return null;
+    // a futures / options bracket exit goes out as a Cover whatever the rows show
+    if (held === null || (!stock && t.bracketId)) return 'unknown';
+    const { queries, trades, positions } = getTradingState();
     if (getStreamStatus() !== 'live' || queries.orders.updatedAt === null || queries.orders.needsReconcile) return 'unknown';
     if (!stock) {
-        const left = futuresLeft(account, orderCode, t.action);
-        return left && !left.unsure && left.most <= 0 ? 'gone' : 'unknown';
+        const left = futuresLeft(account, code, action);
+        if (!left || left.unsure || left.most > 0) return 'unknown';
     }
-    const readAt = positionsReadAt(account as Account);
-    if (readAt === null) return 'unknown';
-    // a buy after the read is counted in the rows by its report
-    const missable = trades.some(x => x.contract.code === orderCode && x.order.action === 'Buy'
-        && (!x.account || accountRefKey(x.account as AccountRef) === accountRefKey(account))
-        && x.status.deals.some(d => {
-            const age = readAt - d.ts * 1000;
-            return !(d.ts > 0) || (age > -CLOCK_OFF_MS && age < BUY_SHOWN_MS);
-        }));
-    return missable ? 'unknown' : 'gone';
+    const mine = (a: unknown) => !a || accountRefKey(a as AccountRef) === accountRefKey(account);
+    if (!confirmedGone(positionReadsOf(account as Account), trades.filter(x => mine(x.account)), { stock, code, action })) return 'unknown';
+    return stock && positions.some(p => p.code === code && p.quantity > 0 && mine(p.account)) ? 'gone-cash' : 'gone';
 }
-export function usePendingPosition(t: TriggerOrder): 'gone' | 'unknown' | null {
+export function usePendingPosition(t: TriggerOrder): PendingPosition {
     return useSyncExternalStore(subscribePosition, () => pendingPosition(t));
 }
 function subscribePosition(l: () => void) {
