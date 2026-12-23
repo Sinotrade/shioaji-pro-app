@@ -53,14 +53,18 @@ vi.mock('../lib/shioaji', async (orig) => ({
             contracts: [{ code: 'TXFR1', security_type: 'FUT', exchange: 'TAIFEX' }],
         },
     ],
-    fetchSnapshots: async () => [],
+    fetchSnapshots: async () => snapshots,
     fetchHealth: async () => ({ status: 'healthy', session_recovering: false }),
 }));
 vi.mock('../lib/contracts-cache', async (orig) => ({
     ...(await orig<typeof import('../lib/contracts-cache')>()),
-    ensureContract: async () => fut,
+    ensureContract: async () => wallContract,
 }));
 
+let snapshots: unknown[] = [];
+let wallContract = fut;
+
+import { primeContract } from '../lib/contracts-cache';
 import { IntradayWallPanel } from './intraday-wall';
 
 function pushTick(date: string, time: string, close: number) {
@@ -134,6 +138,8 @@ beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     created.length = 0;
     quote = undefined;
+    snapshots = [];
+    wallContract = fut;
     fetchMock.mockReset();
 });
 afterEach(() => {
@@ -162,6 +168,47 @@ async function nightThenRollover(second: () => Promise<unknown>) {
     // 圖沒有重建 — 同一組 series 走 reload
     expect(baselines()).toHaveLength(nBaselines);
 }
+
+describe('the wall before the open (#707)', () => {
+    const DAY = kbars([['2026-12-22T09:00:00', '2026-12-22T13:30:00', () => 2145]]);
+    const refLines = () => created.flatMap((c) => c.priceLines).map((l) => l.price);
+    it.each([
+        ['with the snapshot of that day: its own reference', true],
+        ['without a snapshot: no reference line at the value of today', false],
+    ])('%s', async (_, known) => {
+        setNow('2026-12-23T08:15:00');
+        const code = known ? '9801' : '9802';
+        wallContract = { ...fut, code, target_code: null, security_type: 'STK', exchange: 'TSE', reference: 2145, limit_up: 2355, limit_down: 1935, update_date: '2026-12-23' };
+        if (known) snapshots = [{ code, exchange: 'TSE', datetime: '2026-12-22T14:30:00', close: 2145, change_price: -50, change_rate: -2.28 }];
+        fetchMock.mockResolvedValue(DAY);
+        await mount();
+        await flush();
+        if (known) expect(price().options.baseValue?.price).toBe(2195);
+        expect(refLines()).not.toContain(2145);
+        expect(refLines()).not.toContain(1935);
+    });
+    it('left open overnight: the tile takes the contract of the new day', async () => {
+        setNow('2026-12-23T10:00:00');
+        wallContract = { ...fut, code: '9803', target_code: null, security_type: 'STK', exchange: 'TSE', reference: 2195, limit_up: 2410, limit_down: 1980, update_date: '2026-12-22' };
+        fetchMock.mockResolvedValue(kbars([['2026-12-23T09:00:00', '2026-12-23T10:00:00', () => 2145]]));
+        await mount();
+        await flush();
+        expect(price().options.baseValue?.price).not.toBe(2140);
+        await act(async () => { primeContract({ ...wallContract, reference: 2140, limit_up: 2350, limit_down: 1930, update_date: '2026-12-23' }); });
+        await flush();
+        expect(price().options.baseValue?.price).toBe(2140);
+    });
+    it('an index gets its reference line back from the live value', async () => {
+        setNow('2026-12-23T10:00:00');
+        wallContract = { ...fut, code: '9804', target_code: null, security_type: 'IND', exchange: 'TSE', reference: 0, limit_up: 0, limit_down: 0, update_date: '2026-12-22' };
+        fetchMock.mockResolvedValue(kbars([['2026-12-23T09:00:00', '2026-12-23T10:00:00', () => 38000]]));
+        await mount();
+        await flush();
+        quote = { index: { code: '9804', date: '2026-12-23', time: '10:00:30', close: '38010', reference: '38000' }, seq: 1, lastDir: 0, flashSeq: 0 };
+        act(() => listeners.forEach((l) => l()));
+        expect(refLines()).toContain(38000);
+    });
+});
 
 describe('IntradayWall session rollover / reload', () => {
     it('history that failed while the session was down is loaded again after it recovers (#398)', async () => {
