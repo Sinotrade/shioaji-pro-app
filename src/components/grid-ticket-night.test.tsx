@@ -4,19 +4,16 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../lib/types/contract';
-const m = vi.hoisted(() => ({ tick: undefined as unknown, snapshot: undefined as unknown }));
+const m = vi.hoisted(() => ({ tick: undefined as unknown, bidask: undefined as unknown, snapshot: undefined as unknown, place: vi.fn() }));
 const account = vi.hoisted(() => ({ account_type: 'F', broker_id: 'BR', account_id: 'F', signed: true, person_id: '', username: '' }));
 vi.mock('../lib/account-store', () => ({ getAccountState: () => ({ accounts: [account], selectedStock: null, selectedFutures: account, loaded: true }), useAccounts: () => ({}) }));
-vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn(), placeFuturesOrder: vi.fn(), placeStockOrder: vi.fn() }));
-vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: true }) }));
+vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn(), placeFuturesOrder: m.place, placeStockOrder: vi.fn() }));
+vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: false }) }));
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: vi.fn(), accountConfirmLabel: () => '' }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), isFuturesContract: () => true }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'live' }));
-vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code && m.tick ? { tick: m.tick } : undefined), useTradingLive: () => true }));
-vi.mock('../hooks/use-display-book', () => ({ useSnapshotBaseline: (code: string, _s: unknown, _c: unknown, since: number) => {
-    const s = m.snapshot as { datetime: string } | undefined;
-    return { snapshot: code && s && Date.parse(`${s.datetime}+08:00`) >= since ? s : undefined }; // 真的 hook 見 use-display-book.test.ts
-} }));
+vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code && (m.tick || m.bidask) ? { tick: m.tick, bidask: m.bidask } : undefined), useTradingLive: () => true }));
+vi.mock('../hooks/use-display-book', () => ({ useSnapshotBaseline: (code: string) => ({ latest: code ? m.snapshot : undefined }) }));
 vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, step: number) => p + step, roundToTick: (_c: unknown, p: number) => Math.round(p) }));
 import { GridTicket } from './grid-ticket';
 
@@ -32,7 +29,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined });
-    m.tick = undefined; m.snapshot = undefined;
+    m.tick = undefined; m.bidask = undefined; m.snapshot = undefined; m.place.mockReset().mockResolvedValue({ order: { id: '1' } });
 });
 afterEach(async () => { await act(async () => view?.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -43,7 +40,7 @@ it('daytime: the contract reference is the base and its limits end the grid', as
 
 it('at night with no trade: nothing to lay, and it says why', async () => {
     at('2026-12-22T15:01:00');
-    m.snapshot = { close: 510, datetime: '2026-12-22T13:44:00' };
+    m.snapshot = { close: 510, total_volume: 3, datetime: '2026-12-22T13:44:00' };
     m.tick = { close: '510', date: '2026-12-22', time: '13:44:00' };
     const shown = await render();
     expect(shown).not.toContain('預覽');
@@ -54,7 +51,7 @@ it('at night with no trade: nothing to lay, and it says why', async () => {
 
 it('at night: a trade of tonight is the base (stream first, then snapshot), the day limits cut nothing', async () => {
     at('2026-12-23T02:00:00');
-    m.snapshot = { close: 300, datetime: '2026-12-22T22:00:00' };
+    m.snapshot = { close: 300, total_volume: 3, datetime: '2026-12-22T22:00:00' };
     expect(await render()).toContain('預覽：299.00 ~ 295.00（5 檔');
     m.tick = { close: '320', date: '2026-12-23', time: '01:59:00' };
     await act(async () => { view.update(createElement(GridTicket, { contract: { ...TXO }, trades: [] })); });
@@ -63,7 +60,7 @@ it('at night: a trade of tonight is the base (stream first, then snapshot), the 
 
 it('by day, before the option has values of today: says so, without calling it the night session', async () => {
     at('2026-12-23T09:00:00');
-    m.snapshot = { close: 510, datetime: '2026-12-23T03:00:00' }; // 昨晚的成交不算今天的
+    m.snapshot = { close: 510, total_volume: 3, datetime: '2026-12-22T11:00:00' }; // 昨天日盤的成交不算今天的
     expect(await render()).toContain('還沒有今天的參考價');
     expect(text(view.root)).not.toContain('夜盤');
     expect(lay('等待成交')).toBeDefined();
@@ -79,4 +76,54 @@ it('turns at 15:00 without a quote', async () => {
 it('futures at night are unchanged', async () => {
     at('2026-12-22T20:00:00');
     expect(await render({ ...TXO, security_type: 'FUT' } as ContractInfo)).toContain('預覽：499.00 ~ 498.00（2 檔');
+});
+
+// 2026-12-23 08:24 實際的樣子：參考價 152，昨晚夜盤最後成交 112，委買賣 110／113
+const DAY = { ...TXO, code: 'TXO44000A7', reference: 152, limit_up: 4010, limit_down: 0.1, update_date: '2026-12-23' } as unknown as ContractInfo;
+const NIGHT_TRADE = { code: 'TXO44000A7', close: 112, change_price: -40, total_volume: 14, datetime: '2026-12-23T04:41:00', buy_price: 110, buy_volume: 3, sell_price: 113, sell_volume: 2 };
+
+it('before the day opens: the grid starts from the last trade of last night, and that is what is sent', async () => {
+    at('2026-12-23T08:24:00');
+    m.snapshot = NIGHT_TRADE;
+    const shown = await render(DAY);
+    expect(shown).toContain('預覽：111.00 ~ 107.00（5 檔');
+    expect(shown).not.toContain('以參考價計算');
+    expect(shown).not.toContain('可能馬上成交');
+    expect(shown).toContain('動態跟隨的起點和預覽不同：從 152.00 開始'); // 跟隨照舊，畫面要說出來
+    await unlock();
+    await act(async () => { lay('鋪 5 檔')!.props.onClick(); await vi.advanceTimersByTimeAsync(5_000); });
+    expect(m.place.mock.calls.map(x => x[1].price)).toEqual([111, 110, 109, 108, 107]);
+});
+
+it('a trial price (試撮) is not a trade', async () => {
+    at('2026-12-23T08:40:00');
+    m.snapshot = NIGHT_TRADE;
+    m.tick = { close: '150', date: '2026-12-23', time: '08:39:00', simtrade: true };
+    expect(await render(DAY)).toContain('預覽：111.00 ~ 107.00');
+});
+
+it('no trade in this trading day: starts from the reference and says so; prices that would fill are named before unlocking', async () => {
+    at('2026-12-23T08:50:00');
+    m.snapshot = { ...NIGHT_TRADE, close: 0, change_price: 0, total_volume: 0, datetime: '2026-12-23T08:30:00', buy_price: 0, buy_volume: 0, sell_price: 150, sell_volume: 1 };
+    const shown = await render(DAY);
+    expect(shown).toContain('預覽：151.00 ~ 147.00（5 檔');
+    expect(shown).toContain('今日尚無成交，以參考價計算');
+    expect(shown).toContain('目前委賣 150.00：有 2 檔買價不低於它，送出後可能馬上成交');
+    expect(shown).toContain('解鎖鋪單');
+});
+
+it('while today\'s trade has not been read it does not claim there was none', async () => {
+    at('2026-12-23T08:50:00');
+    const shown = await render(DAY);
+    expect(shown).toContain('還沒有讀到今天的成交，先以參考價計算');
+    expect(shown).not.toContain('今日尚無成交');
+});
+
+it('a sell grid is compared with the best bid of the live book', async () => {
+    at('2026-12-23T09:10:00');
+    m.tick = { close: '127', date: '2026-12-23', time: '09:09:00' };
+    m.bidask = { code: 'TXO44000A7', date: '2026-12-23', time: '09:09:59', bid_price: ['129'], bid_volume: [1], ask_price: ['131'], ask_volume: [1] };
+    expect(await render(DAY)).not.toContain('可能馬上成交');
+    await act(async () => { view.root.findAllByType('button').find(b => text(b) === '賣出鋪單')!.props.onClick(); });
+    expect(text(view.root)).toContain('目前委買 129.00：有 2 檔賣價不高於它');
 });

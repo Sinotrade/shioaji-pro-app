@@ -50,7 +50,9 @@ import { matchGridOrders, noteGridOrderNumbers, recordGridOwner, type OwnerStore
 export { gridOwnerOf, recordGridOwner } from '../lib/grid-own-orders';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, type OddBaseQuote } from '../lib/odd-lot';
 import { nextSessionChange, sessionLimits, sessionStart } from '../lib/limit-state';
-import { marketTime } from '../lib/display-book';
+import { displayBook, marketTime } from '../lib/display-book';
+import { realTrade } from '../lib/trial-frame';
+import { crossingPrices, tradedThisDay, tradingDayStart } from '../lib/trading-day-price';
 import { taipeiParts } from '../lib/conditional/session';
 import { useSnapshotBaseline } from '../hooks/use-display-book';
 import { useSessionValues } from '../hooks/use-session-values';
@@ -129,12 +131,22 @@ export function GridTicket({
     const { known, reference } = useSessionValues(contract);
     const since = sessionStart();
     const current = quote?.tick && marketTime(quote.tick.date, quote.tick.time) >= since ? quote : undefined;
-    const { snapshot } = useSnapshotBaseline(known || current ? '' : contract.code, undefined, known || current ? undefined : contract, since);
-    const last = known
+    // 預覽與手動鋪單：從這個交易日的最後一筆成交開始（昨晚的夜盤也算，試撮不算），都沒有才用參考價
+    const dayStart = tradingDayStart(contract);
+    const inDay = (q: { date?: string; time?: string } | undefined) => !!q && !(marketTime(q.date, q.time) < dayStart);
+    const trade = realTrade(quote);
+    const liveTrade = inDay(trade) && Number(trade?.close) > 0 ? Number(trade!.close) : null;
+    const needSnapshot = !odd && (liveTrade === null || (!known && !current));
+    const { latest } = useSnapshotBaseline(needSnapshot ? contract.code : '', undefined, needSnapshot ? contract : undefined, dayStart);
+    const traded = liveTrade ?? (tradedThisDay(contract, latest) ? latest.close : null);
+    const last = odd ? oddLotReferencePrice(oddQuote, p => roundToTick(contract, p)) : traded ?? reference;
+    const fromReference = !odd && traded === null && last !== null;
+    // 跟隨的基準照舊（這個時段的成交，沒有就是參考價）：和預覽不同時的處理另外決定
+    const followBase = known
         ? gridBasePrice(odd, quote, oddQuote, reference, p => roundToTick(contract, p))
-        : gridBasePrice(odd, current, oddQuote, snapshot?.close, p => roundToTick(contract, p));
+        : gridBasePrice(odd, current, oddQuote, latest && marketTime(latest.datetime) >= since ? latest.close : undefined, p => roundToTick(contract, p));
     const waitingOdd = odd && last === null;
-    const waitingTrade = !known && last === null;
+    const waitingTrade = !odd && last === null;
     const night = taipeiParts(since).h === 15;
     const localId = useMemo(() => `grid-local-${Date.now().toString(36)}-${++gridInstanceSeq}`, []);
     const instanceId = panelId ? `grid:${panelId}` : localId;
@@ -147,8 +159,8 @@ export function GridTicket({
     contractRef.current = contract;
     const tradesRef = useRef(trades);
     tradesRef.current = trades;
-    const lastRef = useRef(last);
-    lastRef.current = last;
+    const followBaseRef = useRef(followBase);
+    followBaseRef.current = followBase;
     const sideRef = useRef(side);
     sideRef.current = side;
     const paramsRef = useRef({ startOff, levels, step, qtyPer, odd });
@@ -494,7 +506,7 @@ export function GridTicket({
                 stop('有鋪單送出的結果不確定，可能已成立，沒有再補單。請先到委託面板按「更新」核對；確認後可以重新啟動，那一檔不會再送');
                 return;
             }
-            const base = lastRef.current;
+            const base = followBaseRef.current;
             if (base === null) return;
             // 每個週期固定單位／數量／方向（#204）；進行中若使用者改了單位或
             // 方向，這個週期立刻停止，不以新單位送出任何一筆
@@ -648,6 +660,10 @@ export function GridTicket({
     }, [follow, armed, contract.code, futures, lot]);
 
     const preview = last !== null ? desiredPrices(last) : [];
+    const streamBook = odd ? oddQuote?.bidask : quote?.bidask;
+    const book = displayBook(contract.code, !odd && inDay({ date: latest?.datetime }) ? latest : undefined,
+        inDay(streamBook) ? streamBook : undefined, contract.target_code);
+    const crossing = crossingPrices(side, preview, book);
     const numField = (
         label: string,
         value: number,
@@ -747,6 +763,19 @@ export function GridTicket({
                 </span>
             )}
 
+            {fromReference && (
+                <span className={styles.costRow}>
+                    {latest ? '今日尚無成交，以參考價計算' : '還沒有讀到今天的成交，先以參考價計算'}
+                </span>
+            )}
+            {crossing && (
+                <span className={styles.costRow} role='status'>
+                    <span className={panel.statusText.err}>
+                        {`${book?.simtrade ? '試撮的' : '目前'}${side === 'Buy' ? '委賣' : '委買'} ${fmtPrice(crossing.best)}：有 ${crossing.prices.length} 檔${side === 'Buy' ? '買價不低於它' : '賣價不高於它'}，送出後可能馬上成交`}
+                    </span>
+                </span>
+            )}
+
             {waitingTrade && (
                 <span className={styles.costRow}>
                     {night
@@ -815,6 +844,11 @@ export function GridTicket({
                     '動態跟隨現價'
                 )}
             </button>
+            {followBase !== null && last !== null && followBase !== last && (
+                <span className={styles.costRow}>
+                    {`動態跟隨的起點和預覽不同：從 ${fmtPrice(followBase)} 開始，有新的成交後才跟著成交價`}
+                </span>
+            )}
             {follow && followPaused && (
                 <span className={styles.costRow} role='status'>
                     <span className={panel.statusText.err}>
