@@ -176,7 +176,8 @@ function PriceCell({ row }: { row: CondRow }) {
 }
 
 function SideText({ side }: { side: CondRow['side'] }) {
-    return <span title={side.text} className={side.dir === 'Buy' ? styles.up : side.dir === 'Sell' ? styles.down : undefined}>{side.text}</span>;
+    const text = useRevealText()(side.text);
+    return <span title={text} className={side.dir === 'Buy' ? styles.up : side.dir === 'Sell' ? styles.down : undefined}>{text}</span>;
 }
 
 function AccountText({ row }: { row: CondRow }) {
@@ -589,7 +590,7 @@ function Expanded({ row, onClose }: { row: CondRow; onClose: () => void }) {
                 <div className={styles.paneTitle}>
                     {src.type === 'pendingConfirm' ? <TriangleAlert size={13} aria-hidden /> : <Pencil size={13} aria-hidden />}
                     {editTitle(row)}
-                    <span className={styles.muted} style={{ fontWeight: 400 }}>{row.side.text} · <AccountText row={row} /></span>
+                    <span className={styles.muted} style={{ fontWeight: 400 }}>{reveal(row.side.text)} · <AccountText row={row} /></span>
                 </div>
                 <div className={`${styles.statusFull} ${styles.tone[row.status.tone]}`} data-testid='cond-status-full'>{reveal(row.status.text)}</div>
                 {left}

@@ -137,13 +137,13 @@ export const FLATTEN_SETTLE_MS = 3000;
 
 /** Pressed by the user: with the mode unknown nothing is touched (stops stay armed) until /info has
  * confirmed the same mode. A 收盤前平倉 (automatic) does not come through here. */
-export async function runFlatten(scope: FlattenScope): Promise<FlattenResult> {
+export async function runFlatten(scope: FlattenScope, progress?: (text: string) => void): Promise<FlattenResult> {
     await ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有平倉，條件單照舊' });
-    return flattenNow(scope) as Promise<FlattenResult>; // only a 收盤前平倉 can be off
+    return flattenNow(scope, undefined, progress) as Promise<FlattenResult>; // only a 收盤前平倉 can be off
 }
 
 /** `timed`: a 收盤前平倉 set for `at`; `begin` as in onTimedFlatten (null: resolves null, nothing done). */
-async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () => number | null }): Promise<FlattenResult | null> {
+async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () => number | null }, progress?: (text: string) => void): Promise<FlattenResult | null> {
     let env = currentProtectionEnv();
     const r = await exclusively(async () => {
         // one 全平並取消 at a time with the background engine's 收盤前平倉 too
@@ -159,7 +159,7 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
             if (closeAt === null) return null;
             env = currentProtectionEnv();
             return await executeFlatten(scope, { stopConditional: canClose => stopConditionalInScope(scope, canClose), waitInFlight: () => waitInFlight(scope),
-                stillOwned: stillHoldingFlatten,
+                stillOwned: stillHoldingFlatten, progress,
                 ...(timed && closeAt !== undefined ? {
                     closed: () => Date.now() >= closeAt,
                     // what an earlier run left unknown while this one waited is never closed twice

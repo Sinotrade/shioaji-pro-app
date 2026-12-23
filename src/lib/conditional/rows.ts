@@ -508,7 +508,7 @@ function exitAttentionRow(e: ExitRecord, trigger: TriggerOrder | null): CondRow 
 
 function leftoverRow(l: FlattenLeftover): CondRow {
     const o = l.order;
-    const qty = quantityText(o.market, o.quantity);
+    const qty = secretMoney(quantityText(o.market, o.quantity));
     return {
         id: `leftover:${l.id}`,
         kind: 'flatten',

@@ -20,7 +20,7 @@ import { BRACKET_POLICY_TEXT, DEFAULT_BRACKET_POLICY } from '../lib/execution/br
 import { conditionalDemoActive, demoFlattenState } from '../lib/conditional/demo';
 import { getCachedContract } from '../lib/contracts-cache';
 import { backgroundSupported } from '../lib/execution/background';
-import { maskAccountId, usePrivacyMode } from '../lib/privacy';
+import { maskAccountId, secretMoney, usePrivacyMode } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import { setRiskSettings, useRiskSettings } from '../lib/risk';
 import { useTradingState } from '../lib/trading-state';
@@ -139,6 +139,8 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     const [busy, setBusy] = useState(false);
     const [result, setResult] = useState<FlattenResult | null>(null);
     const [error, setError] = useState<string | null>(null);
+    /** what a running 全平並取消 waits for */
+    const [progress, setProgress] = useState<string | null>(null);
     const runEnv = useRef<string | null>(null);
     const scope = scopeOf(kind, contract, account);
     useEffect(() => { setArmed(false); }, [kind]);
@@ -190,8 +192,8 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         setError(null);
         void ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有平倉，條件單照舊' }).then(() => {
             runEnv.current = currentProtectionEnv();
-            return runFlatten(scope);
-        }).then(setResult, e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+            return runFlatten(scope, setProgress);
+        }).then(setResult, e => setError(e instanceof Error ? e.message : String(e))).finally(() => { setBusy(false); setProgress(null); });
     };
     const scopeOptions = [
         { id: 'code' as const, label: contract ? (contract.target_code || contract.code) : '此商品', disabled: !contract },
@@ -212,7 +214,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
             const merged: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [] };
             // one run per account, only its remaining products (never 全部帳戶)
             for (const scope of remainingScopes(result.remaining)) {
-                const r = await runFlatten(scope);
+                const r = await runFlatten(scope, setProgress);
                 for (const k of ['cancelFailed', 'sent', 'notSent', 'skipped', 'remaining'] as const) (merged[k] as unknown[]).push(...r[k]);
                 merged.stopped += r.stopped;
                 merged.cancelled += r.cancelled;
@@ -220,7 +222,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                 merged.ordersMayBePartial ||= r.ordersMayBePartial;
             }
             setResult(merged);
-        })().catch(e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+        })().catch(e => setError(e instanceof Error ? e.message : String(e))).finally(() => { setBusy(false); setProgress(null); });
     };
     return (
         <Dialog title='全平並取消' tone='danger' icon={<OctagonX size={14} aria-hidden />} onClose={onClose} narrow
@@ -269,7 +271,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         ② 刪除 <b>{preview.working.length}</b> 張未成交委託
                         {preview.kept.length > 0 && <span className={styles.tone.warn}>；{[...new Set(preview.kept.map(t => t.contract.target_code || t.contract.code))].join('、')} 未刪單 {preview.kept.length} 筆（{SHARED_ORDER_REASON}），該商品不平倉</span>}<br />
                         ③ 平倉 {closes.length ? closes.map((o, i) => (
-                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity)}）</span>
+                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {reveal(secretMoney(quantityText(o.market, o.quantity)))}</b>（{closeHowText(o.market, o.quantity)}）</span>
                         )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}
                         {preview.unable.length > 0 && <><br /><span className={styles.tone.warn}>{preview.unable.map(a => accountTag(a as AccountRef, id => maskAccountId(id, priv))).join('、')} 不能交易：條件單保留，不刪單也不平倉</span></>}
@@ -281,6 +283,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                 <Info size={13} aria-hidden style={{ flex: 'none' }} />
                 <span className={styles.grow}>漲跌停或無對手單時可能無法成交，剩餘部位會留在面板與持倉提醒；送出前會重新查詢委託與持倉</span>
             </div>
+            {progress && <div className={styles.summary} role='status'>{progress}</div>}
             {error && <div className={styles.message.err} role='alert'>{error}</div>}
         </Dialog>
     );

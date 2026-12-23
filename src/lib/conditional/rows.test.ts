@@ -186,8 +186,12 @@ describe('projectRows', () => {
         const acct = { account_type: 'S' as const, broker_id: 'b', account_id: 's' };
         const p = projectRows(sources({ leftovers: [{ id: 'l1', at: NOW, env: ENV,
             order: { account: acct, code: '2330', action: 'Sell', quantity: 7000, market: 'stock' } }] }));
-        expect(p.rows[0]).toMatchObject({ kind: 'flatten', attention: true, side: { text: '多單 7 張' } });
-        expect(p.rows[0]!.status.text).toContain('仍有 7 張 未平倉');
+        expect(p.rows[0]).toMatchObject({ kind: 'flatten', attention: true });
+        expect(plainText(p.rows[0]!.side.text)).toBe('多單 7 張');
+        expect(plainText(p.rows[0]!.status.text)).toContain('仍有 7 張 未平倉');
+        // held quantities follow 遮金額
+        const hidden = (t: string) => revealText(t, { priv: false, privMoney: true });
+        expect([p.rows[0]!.side.text, p.rows[0]!.status.text, p.rows[0]!.history![0]!.text].map(hidden).join()).not.toMatch(/7 張/);
         expect(p.rows[0]!.actions).toMatchObject({ retry: true, acknowledge: true, cancel: false });
         expect(p.counts.attention).toBe(1);
     });
