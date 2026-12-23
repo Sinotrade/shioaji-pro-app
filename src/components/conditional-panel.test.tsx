@@ -257,7 +257,7 @@ describe('ConditionalPanel', () => {
         await click(button(r, '再平倉'));
         expect(m.flatten).not.toHaveBeenCalled();
         await click(button(r, '確認再平倉'));
-        expect(m.flatten).toHaveBeenCalledWith({ type: 'code', codes: ['2330'], account: acct });
+        expect(m.flatten).toHaveBeenCalledWith({ type: 'code', codes: ['2330'], account: acct }, {});
     });
 
     it('only paused ones left: 全部恢復 resumes', async () => {

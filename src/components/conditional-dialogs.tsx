@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounts } from '../lib/account-store';
 import type { AccountRef } from '../lib/bracket-core';
 import { accountTag, type CondRow } from '../lib/conditional/rows';
-import { closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
+import { CONFIRM_DOUBTFUL_CLOSE, closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
 import { flattenSummary, remainingText, runFlatten } from '../lib/conditional/runtime';
 import { remainingScopes } from '../lib/conditional/flatten-text';
 import { currentProtectionEnv } from '../lib/protection-env';
@@ -139,8 +139,6 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     const [busy, setBusy] = useState(false);
     const [result, setResult] = useState<FlattenResult | null>(null);
     const [error, setError] = useState<string | null>(null);
-    /** what a running 全平並取消 waits for */
-    const [progress, setProgress] = useState<string | null>(null);
     const runEnv = useRef<string | null>(null);
     const scope = scopeOf(kind, contract, account);
     useEffect(() => { setArmed(false); }, [kind]);
@@ -192,8 +190,8 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
         setError(null);
         void ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有平倉，條件單照舊' }).then(() => {
             runEnv.current = currentProtectionEnv();
-            return runFlatten(scope, setProgress);
-        }).then(setResult, e => setError(e instanceof Error ? e.message : String(e))).finally(() => { setBusy(false); setProgress(null); });
+            return runFlatten(scope);
+        }).then(setResult, e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
     };
     const scopeOptions = [
         { id: 'code' as const, label: contract ? (contract.target_code || contract.code) : '此商品', disabled: !contract },
@@ -203,6 +201,13 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     const closes = preview?.closes ?? [];
     const retryRemaining = () => {
         if (!result?.remaining.length) return;
+        // the positions may miss a fill: the quantity is confirmed with a second press
+        const doubts = result.remaining.filter(o => o.doubt);
+        if (doubts.length && CONFIRM_DOUBTFUL_CLOSE) {
+            if (!armed) { armedAt.current = Date.now(); setArmed(true); return; }
+            if (Date.now() - armedAt.current < 400) return;
+            setArmed(false);
+        }
         // only where it ran: another server / mode never gets these closes
         if (runEnv.current !== currentProtectionEnv()) {
             setError('伺服器或模擬／正式模式已和全平時不同，未再平倉；請重新開啟全平並取消預覽');
@@ -214,7 +219,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
             const merged: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [] };
             // one run per account, only its remaining products (never 全部帳戶)
             for (const scope of remainingScopes(result.remaining)) {
-                const r = await runFlatten(scope, setProgress);
+                const r = await runFlatten(scope, { confirmed: doubts });
                 for (const k of ['cancelFailed', 'sent', 'notSent', 'skipped', 'remaining'] as const) (merged[k] as unknown[]).push(...r[k]);
                 merged.stopped += r.stopped;
                 merged.cancelled += r.cancelled;
@@ -222,7 +227,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                 merged.ordersMayBePartial ||= r.ordersMayBePartial;
             }
             setResult(merged);
-        })().catch(e => setError(e instanceof Error ? e.message : String(e))).finally(() => { setBusy(false); setProgress(null); });
+        })().catch(e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
     };
     return (
         <Dialog title='全平並取消' tone='danger' icon={<OctagonX size={14} aria-hidden />} onClose={onClose} narrow
@@ -232,7 +237,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                     {result.remaining.length > 0 && (
                         <button type='button' className={styles.button.dangerSolid} disabled={busy} onClick={retryRemaining}
                             title='重新查詢委託與持倉後，平倉剩餘部位'>
-                            {busy ? '處理中…' : '再平倉剩餘部位'}
+                            {busy ? '處理中…' : armed ? '再按一次：依上列數量平倉' : '再平倉剩餘部位'}
                         </button>
                     )}
                     <button type='button' className={styles.button.plain} onClick={onClose}>關閉</button>
@@ -257,6 +262,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         {/* 未平倉的部位只在下面那行寫一次 */}
                         {reveal(flattenSummary({ ...result, remaining: [] }))}
                         {result.remaining.length > 0 && <><br /><b className={styles.tone.err}>{reveal(remainingText(result).join('；'))}</b>（已列入需要你處理）</>}
+                        {armed && <><br />請先核對券商庫存。再按一次會依上列持倉數量送出，並可能多平上列的數量</>}
                     </span>
                 </div>
             ) : loading ? (
@@ -283,7 +289,6 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                 <Info size={13} aria-hidden style={{ flex: 'none' }} />
                 <span className={styles.grow}>漲跌停或無對手單時可能無法成交，剩餘部位會留在面板與持倉提醒；送出前會重新查詢委託與持倉</span>
             </div>
-            {progress && <div className={styles.summary} role='status'>{progress}</div>}
             {error && <div className={styles.message.err} role='alert'>{error}</div>}
         </Dialog>
     );

@@ -519,6 +519,7 @@ function leftoverRow(l: FlattenLeftover): CondRow {
         level: null,
         status: o.unconfirmed
             ? { text: '平倉結果未能確認，請到持倉核對', tone: 'err' }
+            : o.doubt ? { text: `持倉顯示 ${qty}，但可能還沒扣掉剛才的成交。請先核對庫存；確認再平倉會送出 ${qty}，最多可能多平 ${secretMoney(quantityText(o.market, o.doubt.over))}`, tone: 'err' }
             : { text: `仍有 ${qty} 未平倉（可能無對手單或漲跌停）`, tone: 'err' },
         validity: '—',
         account: o.account,

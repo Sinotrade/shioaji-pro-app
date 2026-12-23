@@ -280,7 +280,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
         void run(async () => {
             await ensureServerMode(captureServerMode(), { notDone: '沒有再平倉' });
             if (currentProtectionEnv() !== src.leftover.env) throw new Error('伺服器或模擬／正式模式與全平時不同，未送出');
-            const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account });
+            const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account }, o.doubt ? { confirmed: [o] } : {});
             if (r.remaining.length || r.notSent.length || r.cancelFailed.length) throw new Error(flattenSummary(r));
         }, '已再次平倉');
     };

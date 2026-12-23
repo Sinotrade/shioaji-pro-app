@@ -77,7 +77,7 @@ describe('FlattenDialog', () => {
         expect(m.run).not.toHaveBeenCalled();
         vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
-        expect(m.run).toHaveBeenCalledWith({ type: 'code', codes: ['TXFJ6'], account: null }, expect.any(Function));
+        expect(m.run).toHaveBeenCalledWith({ type: 'code', codes: ['TXFJ6'], account: null });
         expect(text(r.root)).toContain('完成摘要');
     });
 
@@ -154,7 +154,25 @@ describe('FlattenDialog', () => {
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
         expect(text(r.root).split('2330 仍有 7000')).toHaveLength(2); // once, not in the summary and again below it
         await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); });
-        expect(m.run).toHaveBeenLastCalledWith({ type: 'code', codes: ['2330'], account: acct }, expect.any(Function));
+        expect(m.run).toHaveBeenLastCalledWith({ type: 'code', codes: ['2330'], account: acct }, { confirmed: [] });
+    });
+
+    it('a quantity in doubt: the second press confirms exactly what is shown', async () => {
+        const acct = { account_type: 'S', broker_id: 'b', account_id: '9804567' };
+        const left = { account: acct, code: '1216', action: 'Sell', quantity: 1000, market: 'stock', doubt: { fills: 'x', over: 1000 } };
+        m.run.mockResolvedValueOnce({ stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: ['1216：無法確認'], remaining: [left] });
+        const r = render();
+        await settle();
+        await act(async () => { button(r, '確認全平').props.onClick(); });
+        vi.advanceTimersByTime(500);
+        await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
+        m.run.mockClear();
+        await act(async () => { button(r, '再平倉剩餘部位').props.onClick(); });
+        expect(m.run).not.toHaveBeenCalled();
+        expect(text(r.root)).toContain('請先核對券商庫存');
+        vi.advanceTimersByTime(500);
+        await act(async () => { button(r, '再按一次：依上列數量平倉').props.onClick(); });
+        expect(m.run).toHaveBeenCalledWith({ type: 'code', codes: ['1216'], account: acct }, expect.objectContaining({ confirmed: [left] }));
     });
 
     it('再平倉 after a run across accounts: one run per account with only its products; never 全部帳戶 (review)', async () => {
@@ -201,7 +219,7 @@ describe('FlattenDialog', () => {
         await act(async () => { button(r, '確認全平').props.onClick(); });
         vi.advanceTimersByTime(500);
         await act(async () => { button(r, '再按一次：確認全平').props.onClick(); });
-        expect(m.run).toHaveBeenCalledWith({ type: 'all' }, expect.any(Function));
+        expect(m.run).toHaveBeenCalledWith({ type: 'all' });
     });
 });
 
