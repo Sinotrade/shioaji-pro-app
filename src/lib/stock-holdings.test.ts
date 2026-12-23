@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dealDoneBy, noteExchangeTime, noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, sharesAsRead, stockDealsMissed } from './stock-holdings';
+import { dealDoneBy, noteExchangeTime, noteListedStockDeals, noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, sharesAsRead, stockDealsMissed } from './stock-holdings';
 
 const A = { account_type: 'S', broker_id: 'b', account_id: 'a' };
 const T = Date.parse('2026-12-23T09:30:00+08:00');
@@ -43,6 +43,88 @@ it('a time outside the day session never stays as the latest of the exchange', (
     expect(dealDoneBy(T)).toBe(mono);
     noteExchangeTime(Date.parse('2026-12-24T05:00:00+08:00'));
     expect(dealDoneBy(T)).toBe(mono);
+});
+
+describe('deals found in the order list only', () => {
+    /** the list asked for at `s`, stating a deal of `at` */
+    const listed = (s: number, at: number, shares: number, extra: object = {}, complete = true) => {
+        to(s);
+        return noteListedStockDeals(A, [{ key: `l${at}`, seq: `x${at}`, code: '2330', cond: 'Cash', shares, ts: T + at * 1000, ...extra }], mono, complete);
+    };
+
+    it('a sell no report came for: the list explains the quantity, no waiting', () => {
+        read(0, 5000);
+        deal(10, -1000);
+        read(11, 4000);
+        stockDealsMissed();
+        expect(read(20, 4000)).toMatchObject({ quantity: 4000 });
+        deal(30, -1000);
+        expect(read(31, 3500)).toMatchObject({ quantity: 3500, doubtful: 500 });
+        expect(listed(40, 15, -500)).toBe(true);
+        expect(read(41, 3500)).toMatchObject({ quantity: 2500, doubtful: undefined });
+        expect(read(45, 2500)).toEqual({ quantity: 2500, doubtful: undefined, again: null });
+    });
+
+    it('a break with nothing missed: the list ends the doubt', () => {
+        read(0, 5000);
+        deal(10, -2000);
+        to(12);
+        stockDealsMissed();
+        expect(read(13, 5000).doubtful).toBe(2000);
+        listed(14, 10, -2000, { seq: undefined, key: `d${n}` });
+        expect(read(15, 5000).doubtful).toBe(2000); // too soon after the break
+        listed(18, 10, -2000, { key: `d${n}` }, false);
+        expect(read(18, 5000).doubtful).toBe(2000); // does not state every deal
+        listed(19, 10, -2000, { key: `d${n}` });
+        expect(read(20, 5000)).toMatchObject({ quantity: 3000, doubtful: undefined });
+    });
+
+    it('the same deal from both sides counts once, in either order', () => {
+        read(0, 5000);
+        deal(10, -2000, { seq: 'x10' });
+        expect(listed(11, 10, -2000)).toBe(false);
+        expect(read(12, 5000).quantity).toBe(3000);
+        expect(listed(20, 19, -1000)).toBe(true);
+        expect(listed(21, 19, -1000)).toBe(false);
+        deal(22, -1000, { seq: 'x19', ts: T + 19_000 });
+        expect(read(23, 5000).quantity).toBe(2000);
+        // another order with the same number
+        expect(listed(30, 25, -1000, { key: 'other', seq: 'x19' })).toBe(true);
+        expect(read(31, 5000).quantity).toBe(1000);
+    });
+
+    it('opened again: a deal of the last 5 minutes marks the row for 5 minutes, an older one does not', () => {
+        read(0, 5000);
+        listed(1, -400, -1000);
+        expect(read(2, 5000)).toEqual({ quantity: 5000, doubtful: undefined, again: null });
+        listed(3, -60, -2000);
+        const seen = follow(4, 5000);
+        expect(seen[0]).toEqual([4, 5000, 2000]);
+        expect(seen.filter(([s]) => s < 300).every(([, , doubt]) => doubt === 2000)).toBe(true);
+        expect(seen.at(-1)![2]).toBe(0);
+    });
+
+    it('sent elsewhere, perhaps a 當沖先賣: explains a read, takes nothing off', () => {
+        read(0, 5000);
+        listed(10, 5, -1000, { maybeShort: true });
+        expect(read(11, 5000)).toMatchObject({ quantity: 5000, doubtful: 1000 });
+        expect(read(12, 4000)).toEqual({ quantity: 4000, doubtful: undefined, again: null });
+    });
+});
+
+it('an order whose result is unknown: no time ends the doubt', () => {
+    let unknown = true;
+    const at = (s: number) => {
+        to(s);
+        noteStockRead(A, [row(5000)], mono);
+        return settleStockRows(A, [row(5000)], () => unknown).rows[0]!.doubtful;
+    };
+    at(0);
+    deal(10, -2000);
+    at(80); // counted: the read may just be late
+    expect([90, 400, 410, 900, 910].map(at)).toEqual([2000, 2000, 2000, 2000, 2000]);
+    unknown = false;
+    expect(at(920)).toBeUndefined();
 });
 
 describe('stock rows and the deals a position read does not have yet', () => {

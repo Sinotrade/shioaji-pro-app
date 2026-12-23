@@ -19,10 +19,12 @@ type Row = { code?: string; direction?: string; quantity?: number; cond?: string
 
 /** A deal: `shares` bought (+) or sold (-), when the exchange matched it (ms).
  * `opensShort`: a cash sell that is, or may still turn out to be, a 當沖先賣:
- * a position of its own beside the shares held. */
-export interface StockDeal { key: string; code: string; cond: string; shares: number; ts: number; opensShort?: () => boolean }
+ * a position of its own beside the shares held. `seq`: the exchange's number.
+ * `maybeShort`: listed only, by an order sent elsewhere, which does not say
+ * whether it was one: it may explain a read, but takes nothing off. */
+export interface StockDeal { key: string; code: string; cond: string; shares: number; ts: number; opensShort?: () => boolean; seq?: string; maybeShort?: boolean }
 /** `at`: when it arrived here, by the computer's time (ms); `got`: by performance.now(). */
-export interface HeldDeal { shares: number; ts: number; at: number; got: number }
+export interface HeldDeal { shares: number; ts: number; at: number; got: number; maybeShort?: boolean; listed?: boolean }
 type Reported = StockDeal & HeldDeal;
 /** `asked`, `got`: by performance.now(); `at`: answered, by the computer's time. */
 interface Read { rows: readonly Row[]; text: string; asked: number; got: number; at: number; same: ServerModeGuard }
@@ -43,6 +45,8 @@ const MAX_READS = 200;
 const MAX_DEALS = 1000;
 /** While a read lacks a deal: read again this long after the deal arrived. */
 const READ_AGAIN_MS = [10_000, 30_000];
+/** An order list asked for this long after deals may have been missed has them. */
+export const LIST_SHOWS_MS = 5_000;
 /** Just past a limit. */
 const MARGIN_MS = 1_000;
 /** A quantity that keeps changing is not read again for ever. */
@@ -54,6 +58,10 @@ const reads = new Map<string, Read[]>();
 const deals = new Map<string, Map<string, Reported>>();
 /** Every deal since then (performance.now()) was reported here. */
 let completeFrom = 0;
+/** When (performance.now()) an order list that states every deal was asked for. */
+const listedAt = new Map<string, number>();
+/** For an account: deals before then may be missing; 0: none. */
+const gapOf = (owner: string) => completeFrom && (listedAt.get(owner) ?? 0) >= completeFrom + LIST_SHOWS_MS ? 0 : completeFrom;
 /** The latest time of the exchange heard of (ms), and when (performance.now()). */
 let exchange = { time: 0, got: 0 };
 
@@ -80,6 +88,7 @@ export function stockDealsMissed(): void {
 export function resetStockHoldings(): void {
     reads.clear();
     deals.clear();
+    listedAt.clear();
     completeFrom = 0;
     exchange = { time: 0, got: 0 };
 }
@@ -97,16 +106,45 @@ export function noteStockRead(account: Owner, rows: readonly object[], asked: nu
     reads.set(ownerKey(account), list);
 }
 
+/** The same deal, reported and listed. The order's id may differ; two orders
+ * may share an exchange number, so all of it has to agree. */
+const isSame = (a: StockDeal, b: StockDeal) => a.key === b.key || !!a.seq && a.seq === b.seq && a.code === b.code && a.cond === b.cond
+    && a.shares === b.shares && Math.abs(a.ts - b.ts) < 1000;
+
 export function noteStockDeal(account: Owner, deal: StockDeal): void {
     const list = deals.get(ownerKey(account)) ?? new Map<string, Reported>();
     deals.set(ownerKey(account), list);
-    if (list.has(deal.key)) return;
+    if (list.has(deal.key) || [...list.values()].some(d => d.listed && isSame(d, deal))) return;
     list.set(deal.key, { ...deal, at: Date.now(), got: performance.now() });
     if (list.size > MAX_DEALS) {
         list.delete(list.keys().next().value!);
         stockDealsMissed();
     }
 }
+
+/** The deals of an order list asked for at `asked` (performance.now()): those
+ * no report came for are taken in, except the ones the first read of the day
+ * must have. `complete`: the list states each deal. true: some were new. */
+export function noteListedStockDeals(account: Owner, listed: readonly StockDeal[], asked: number, complete: boolean): boolean {
+    const owner = ownerKey(account), today = taipeiDay(Date.now()), now = performance.now();
+    const first = stockReads(account)[0];
+    const list = deals.get(owner) ?? new Map<string, Reported>();
+    deals.set(owner, list);
+    let added = false;
+    for (const deal of listed) {
+        if (!first || deal.ts < first.at - DOUBT_MS || taipeiDay(deal.ts) !== today) continue;
+        if (list.has(deal.key) || [...list.values()].some(d => isSame(d, deal))) continue;
+        list.set(deal.key, { ...deal, at: Date.now(), got: Math.min(now, dealDoneBy(deal.ts)), listed: true });
+        added = true;
+    }
+    if (complete) listedAt.set(owner, asked);
+    return added;
+}
+
+/** What is known of an account's deals: changes with each deal or gap. */
+export const stockDealsKnown = (account: Owner): string => `${deals.get(ownerKey(account))?.size ?? 0}:${completeFrom}`;
+/** ms until an order list is sure to have the deals that may have been missed. */
+export const stockListWait = (): number => completeFrom ? Math.max(0, completeFrom + LIST_SHOWS_MS - performance.now()) : 0;
 
 /** Shares of a book: long +, short -. null: on both sides, or unclear. */
 function heldOf(rows: readonly Row[], code: string, cond: string): number | null {
@@ -152,8 +190,9 @@ function explains(held: number, open: readonly HeldDeal[], shown: number): boole
 }
 
 /** Goes through the reads of the day in order. `gap`: deals before a read asked
- * from then on may be missing in `deals`. null: the last read is unclear. */
-export function heldBy(list: readonly Read[], code: string, cond: string, deals: readonly HeldDeal[], gap = 0): Held | null {
+ * from then on may be missing in `deals`. `unsettled`: an order of it may still
+ * have dealt, so no time makes the read right. null: the last read is unclear. */
+export function heldBy(list: readonly Read[], code: string, cond: string, deals: readonly HeldDeal[], gap = 0, unsettled = false): Held | null {
     /** one clean starting point: held then, and the deals not known to be in it */
     let base: number | null = null;
     let open: HeldDeal[] = [];
@@ -217,8 +256,10 @@ export function heldBy(list: readonly Read[], code: string, cond: string, deals:
         };
         const stays = second('shown', shownFrom), settled = second('settled', settledFrom);
         // buying back more than a 當沖先賣 would go through: only by the numbers
-        const byTime = !(cond === 'Cash' && held < 0);
-        if (byTime && (all === null || dealt === -Infinity ? stays : settled)) {
+        const byTime = !(cond === 'Cash' && held < 0) && !(unsettled && open.length);
+        // found in a list only, with no read from before: the full wait
+        const soon = dealt === -Infinity || (all === null && !open.some(d => d.listed));
+        if (byTime && (soon ? stays : settled)) {
             base = held;
             open = [];
             weak = false;
@@ -231,16 +272,19 @@ export function heldBy(list: readonly Read[], code: string, cond: string, deals:
         const now = r.got;
         const next = [...READ_AGAIN_MS.map(ms => dealt + ms), shownFrom + MARGIN_MS,
             ...(same.shown !== null && !stays ? [same.shown + SAME_READS_MS + MARGIN_MS] : []),
-            ...(byTime && all !== null ? [same.settled !== null ? same.settled + SAME_READS_MS + MARGIN_MS : settledFrom + MARGIN_MS] : [])]
+            ...(unsettled && open.length ? [now + DOUBT_MS] : []),
+            ...(byTime && !soon ? [same.settled !== null ? same.settled + SAME_READS_MS + MARGIN_MS : settledFrom + MARGIN_MS] : [])]
             .filter(t => t > now);
         const again = next.length && changes <= MAX_CHANGES ? Math.min(...next) - now : null;
         if (all !== null && !weak && !stays && explains(base!, open, held)) {
-            result = { shown: held, total: all, sure: atMost(held, all), certain: true, again };
+            const sure = atMost(held, all);
+            // a 當沖先賣 leaves the shares held as they are: not taken off, in doubt
+            result = { shown: held, total: all, sure, certain: sure === held || !open.some(d => d.maybeShort), again };
             return;
         }
         const gone = open.reduce((a, d) => a + (d.shares * held < 0 ? d.shares : 0), 0);
         const known = all !== null && !weak;
-        const settling = byTime && (all === null ? same.shown : same.settled) !== null;
+        const settling = byTime && (soon ? same.shown : same.settled) !== null;
         result = { shown: held, total: known ? all : null, sure: atMost(held, known ? all : held + gone), certain: false, again, settling };
     });
     return result;
@@ -253,8 +297,10 @@ function atMost(n: number, most: number): number {
 
 /** Takes off the rows just read (noted already) what they still show although
  * it is gone. A row gets `doubtful` when the numbers do not tell: that many of
- * its shares may be gone. `again`: when to read again (ms from now), if ever. */
-export function settleStockRows<T extends object>(account: Owner, rows: readonly T[]): { rows: (T & { doubtful?: number })[]; again: number | null } {
+ * its shares may be gone. `again`: when to read again (ms from now), if ever.
+ * `unexplained`: a deal may be missing here. `unsettled`: products with an
+ * order whose result is unknown. */
+export function settleStockRows<T extends object>(account: Owner, rows: readonly T[], unsettled?: (code: string) => boolean): { rows: (T & { doubtful?: number })[]; again: number | null; unexplained: boolean } {
     const today = taipeiDay(Date.now());
     const all = stockReads(account);
     const reported = deals.get(ownerKey(account));
@@ -266,19 +312,20 @@ export function settleStockRows<T extends object>(account: Owner, rows: readonly
         if (list) list.push(d); else books.set(book, [d]);
     }
     let out: (T & { doubtful?: number })[] = rows.slice();
-    let again: number | null = null;
+    let again: number | null = null, unexplained = false;
     for (const mine of books.values()) {
         const { code, cond } = mine[0]!;
         // with a 當沖先賣 today a sell need not be of the shares held: as read
         if (mine.some(d => d.opensShort?.())) continue;
-        const held = heldBy(all, code, cond, mine, completeFrom);
+        const held = heldBy(all, code, cond, mine, gapOf(ownerKey(account)), unsettled?.(code));
         if (!held) continue;
+        unexplained ||= !held.certain;
         const doubtful = Math.abs(held.shown - held.sure);
         if (held.certain) out = lessShares(out, code, cond, Math.abs(held.sure));
         else if (doubtful) out = out.map(p => (p as Row).code === code && condOf(p as Row) === cond ? { ...p, doubtful } : p);
         if (held.again !== null) again = Math.min(again ?? held.again, held.again);
     }
-    return { rows: out, again };
+    return { rows: out, again, unexplained };
 }
 
 /** Shares of a book in the last read (long +, short -), when it was asked for

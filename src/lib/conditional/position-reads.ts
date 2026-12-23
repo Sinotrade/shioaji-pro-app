@@ -6,7 +6,9 @@
 import type { Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { unitsToShares } from '../odd-lot';
-import { dealDoneBy, heldBy, stockReads, type Held, type HeldDeal } from '../stock-holdings';
+import { orderConditionsHint } from '../order-code-hints';
+import { stockOrderConditions } from '../stock-order-conditions';
+import { dealDoneBy, heldBy, stockReads, type Held, type HeldDeal, type StockDeal } from '../stock-holdings';
 
 type AccountKey = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
 
@@ -34,6 +36,29 @@ export function noteListedDeals(account: AccountKey, trades: readonly Trade[]): 
         const key = dealKey(account, t, d.seq);
         if (!listed.has(key)) listed.set(key, now);
     }
+}
+
+/** The deals an order list states, keyed as their reports are. `complete`: it
+ * states each of them. Only the App that sent a cash sell knows whether it was
+ * a 當沖先賣. */
+export function listedStockDeals(account: Account, trades: readonly Trade[]): { deals: StockDeal[]; complete: boolean } {
+    const deals: StockDeal[] = [];
+    let complete = true;
+    for (const t of trades) {
+        if (!dealtLots(t)) continue;
+        const { id, action, order_cond: cond, order_lot: lot } = t.order;
+        if (!cond || detailedLots(t) !== dealtLots(t)) complete = false;
+        if (!cond) continue;
+        const sent = stockOrderConditions(account, t.order) ?? orderConditionsHint(id, account);
+        const short = t.order.daytrade_short ?? (sent?.cond === cond ? sent.daytradeShort : undefined);
+        for (const d of t.status.deals ?? []) {
+            if (!(d.ts > 0) || !d.seq) { complete = false; continue; }
+            deals.push({ key: `${accountKey(account)}:${Math.floor(d.ts / 86400)}:${d.seq}:${id}`, seq: d.seq, code: productOf(t), cond, ts: d.ts * 1000,
+                shares: unitsToShares(d.quantity, lot) * (action === 'Buy' ? 1 : -1),
+                ...(action === 'Sell' && cond === 'Cash' ? short === undefined ? { maybeShort: true } : { opensShort: () => short } : {}) });
+        }
+    }
+    return { deals, complete };
 }
 
 /** Cash shares of a product by the positions read today and the fills listed

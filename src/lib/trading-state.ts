@@ -21,8 +21,9 @@ import { projectOrderReport, projectTradeDeal } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
 import { adoptLedgerSnapshot, LEDGER_TRUST_MS, ledgerDealInRows, noteLedgerDeal, resetPositionLedger } from './position-ledger';
-import { noteExchangeTime, noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, stockDealsMissed } from './stock-holdings';
-import { noteListedDeals } from './conditional/position-reads';
+import { noteExchangeTime, noteListedStockDeals, noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, stockDealsKnown, stockDealsMissed, stockListWait } from './stock-holdings';
+import { listedStockDeals, noteListedDeals, productOf } from './conditional/position-reads';
+import { isResultUnknown } from './order-refusal';
 import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
@@ -550,6 +551,7 @@ function ensurePositionEnvironment() {
     for (const timer of unseenReads.values()) clearTimeout(timer);
     unseenReads.clear();
     behind.clear();
+    askedMissed.clear();
 }
 function fillIdentity(report: OrderEventReport): string | undefined {
     if (report.kind !== 'deal') return undefined;
@@ -697,10 +699,11 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
         if (account.account_type === 'S') {
             noteStockRead(account, positions, asked);
             if (!reported) stockDealsMissed();
-            const settled = settleStockRows(account, rows);
+            const settled = settleStockRows(account, rows, code => hasUnknownStockOrder(account, code));
             rows = settled.rows;
             readAgainAt(account, settled.again === null ? null : Date.now() + settled.again);
             if (settled.again === null) behind.delete(key); else behind.set(key, true);
+            if (settled.unexplained) askMissedDeals(account);
         }
         // A changed quantity that local reports did not explain can have
         // included a still-undelivered fill. Do not add such a report twice.
@@ -786,6 +789,37 @@ async function readPositionsSnapshot(account: Account, query: ReturnType<typeof 
     }
 }
 /** One more read, at `at` (ms), for a snapshot that does not count a deal yet. */
+/** An order of the product may stand or have dealt: nobody was told. */
+const hasUnknownStockOrder = (account: Account, code: string) => state.trades.some(t => t.account && accountKey(t.account) === accountKey(account)
+    && productOf(t) === code && !t.released && isResultUnknown(t));
+
+/** Deals no report came for, by the account's order list: the positions are counted with them. */
+function takeListedDeals(account: Account, trades: readonly Trade[], asked: number): void {
+    const { deals, complete } = listedStockDeals(account, trades);
+    if (noteListedStockDeals(account, deals, asked, complete)) queuePositionRead(account);
+}
+/** Per stock account: the deals known when its order list was last asked for them. */
+const askedMissed = new Map<string, string>();
+/** The numbers do not match the deals known: one may be missing. The order list
+ * is read once for that, again only after another deal or interruption. */
+function askMissedDeals(account: Account): void {
+    const key = accountKey(account), known = stockDealsKnown(account);
+    if (askedMissed.get(key) === known) return;
+    askedMissed.set(key, known);
+    const mode = getServerModeVersion(), same = () => mode === getServerModeVersion();
+    setTimeout(() => {
+        if (!same() || askedMissed.get(key) !== known || !serverReadsReady()) return;
+        const asked = performance.now();
+        void fetchTrades('S', account, { refresh: true }).then(trades => {
+            if (!same()) return;
+            const before = stockDealsKnown(account);
+            takeListedDeals(account, trades, asked);
+            // the list may have closed the gap without a new deal
+            if (before === stockDealsKnown(account) && !stockListWait()) queuePositionRead(account);
+            askedMissed.set(key, stockDealsKnown(account));
+        }).catch(() => undefined); // the row stays marked; the next deal asks again
+    }, stockListWait());
+}
 const unseenReads = new Map<string, ReturnType<typeof setTimeout>>();
 /** Stock accounts whose last read lacks a deal; false: the read after it failed. */
 const behind = new Map<string, boolean>();
@@ -1112,10 +1146,13 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                     if (readOrders) try {
                         // Initial/manual reconciliation stays authoritative:
                         // refresh:true runs update_status(account) (accounting quota).
-                        const startedAt = Date.now();
+                        const startedAt = Date.now(), asked = performance.now();
                         const trades = await timed(`${accountLabel(account, accounts)} orders`, () => fetchTrades(account.account_type as 'S' | 'F', queryAccount(account), { refresh: true }));
                         queryAccount(account);
-                        if (account.account_type === 'S') noteListedDeals(account, trades);
+                        if (account.account_type === 'S') {
+                            noteListedDeals(account, trades);
+                            takeListedDeals(account, trades, asked);
+                        }
                         const awaiting = ordersAwaitedByDeals(account);
                         // A kept (not rebuilt) view resolves nothing.
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
@@ -1567,7 +1604,7 @@ function applyDeal(report: OrderEventReport, replayed = false) {
     const knownOrder = dealInView(report, account);
     const fill = positionFill(report, getAccountState().accounts, state.trades);
     if (!fill && report.market === 'stock') stockDealsMissed();
-    else if (fill?.account.account_type === 'S') noteStockDeal(fill.account, { key: fill.key, code: fill.code, cond: fill.condition, ts: fill.ts * 1000,
+    else if (fill?.account.account_type === 'S') noteStockDeal(fill.account, { key: fill.key, seq: String(reportBody(report)?.exchange_seq ?? ''), code: fill.code, cond: fill.condition, ts: fill.ts * 1000,
         shares: fill.action === 'Buy' ? fill.quantity : -fill.quantity,
         ...(fill.action === 'Sell' && fill.condition === 'Cash' ? { opensShort: () =>
             positionFill(report, getAccountState().accounts, state.trades)?.daytradeShort ?? stockOrderRequestPending(fill.account) } : {}) });
