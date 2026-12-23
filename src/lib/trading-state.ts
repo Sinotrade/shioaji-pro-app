@@ -2091,6 +2091,12 @@ export function ordersBaselineLostMark() { return isMirror ? 0 : baselineLostMar
 export function tradeCacheContinuous() {
     return !isMirror && ordersBaseline && getStreamStatus() === 'live' && !reasonState.orders.has('disconnect');
 }
+/** When this account's positions were last read (ms), also by a read of that
+ * account alone; null: not since the start. */
+export function positionsReadAt(account: Pick<Account, 'account_type' | 'broker_id' | 'account_id'>): number | null {
+    const end = snapshotEnds.get(accountKey(account));
+    return end === undefined ? null : end * 1000;
+}
 export function subscribeTradingState(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 // Order actions wait for active reports. They must not fan out accounting reads.
 export function tradingActionObserved() { /* reports drive the shared view */ }
