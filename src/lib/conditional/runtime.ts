@@ -16,7 +16,7 @@ import { SHARED_ORDERS_PARTIAL } from '../shared-order';
 import { notify } from '../trade';
 import { getDisplayTriggers, getExits, onTimedFlatten, removeTriggerStrict, setTriggerGroup, setTriggerPaused, type TriggerOrder } from '../trigger-engine';
 import type { AccountRef } from '../bracket-core';
-import { executeFlatten, inScope, quantityText, type FlattenResult, type FlattenScope } from './flatten';
+import { executeFlatten, inScope, quantityText, type FlattenHooks, type FlattenResult, type FlattenScope } from './flatten';
 import { doubtText } from './flatten-text';
 import { recordFlattenLeftovers } from './flatten-leftovers';
 export { remainingScopes } from './flatten-text';
