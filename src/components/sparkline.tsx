@@ -10,6 +10,8 @@ import { useEffect, useRef, useState } from 'react';
 import { queueVisibleLoad, useOnScreen } from '../hooks/use-visible-load';
 import { OPEN_GRACE_S, scheduleRetry } from '../lib/history-retry';
 import { CLOSE_GRACE, futuresHoursOf, pickIntradayWindow, sessionKindOf, sessionNow, sessionWindowFor } from '../lib/intraday-session';
+import { windowQuoteReference } from '../lib/limit-state';
+import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { checkQuoteQuota, onQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import { fetchKbars } from '../lib/shioaji';
@@ -175,6 +177,8 @@ export function Sparkline({
     const source = useRef<string>(undefined);
     /** 換月或換伺服器後還留在行情 store 的前一個價格，不畫在新的走勢上 */
     const held = useRef<number>(undefined);
+    /** 畫面上那個時段的參考價，換時段後還要用 */
+    const own = useRef({ from: 0, reference: 0 });
 
     useEffect(() => {
         setPts([]);
@@ -182,6 +186,7 @@ export function Sparkline({
         const next = sourceOf(contract);
         if (source.current !== undefined && source.current !== next) held.current = lastRef.current;
         source.current = next;
+        own.current = { from: 0, reference: 0 };
         // extend the curve from live ticks, one close a minute: kbars count against Shioaji's 270/day intraday cap
         let seen = lastRef.current;
         const t = setInterval(() => {
@@ -269,6 +274,17 @@ export function Sparkline({
         if (last !== held.current) held.current = undefined;
         const raf = requestAnimationFrame(() => {
             const stale = newSession(contract, end.current, wallNow(contract));
+            // 線還是上一個時段的，傳進來的參考價卻可能已經換新（試撮時）：用那個時段自己的，不知道就不畫參考線
+            let base = reference;
+            if (!isUs(contract) && end.current > 0) {
+                const from = sessionFrom(contract, end.current);
+                if (!stale) own.current = { from, reference: reference ?? 0 };
+                else {
+                    const win = sessionWindowFor(sessionKindOf(contract), end.current - CLOSE_GRACE);
+                    base = windowQuoteReference(contract, win, { snapshot: getMarketSnapshot(contract) })
+                        ?? (own.current.from === from && own.current.reference || undefined);
+                }
+            }
             const all =
                 last !== undefined && Number.isFinite(last) && !stale && last !== held.current
                     ? [...pts, last]
@@ -293,9 +309,9 @@ export function Sparkline({
 
             let min = Math.min(...data);
             let max = Math.max(...data);
-            if (reference) {
-                min = Math.min(min, reference);
-                max = Math.max(max, reference);
+            if (base) {
+                min = Math.min(min, base);
+                max = Math.max(max, base);
             }
             if (max === min) {
                 max += 1;
@@ -309,14 +325,14 @@ export function Sparkline({
                 cssH - ((v - min) / (max - min)) * (cssH - 2) - 1;
 
             const foreground = inheritColor ? getComputedStyle(cv).color : undefined;
-            if (reference !== undefined && reference > 0) {
+            if (base !== undefined && base > 0) {
                 ctx.strokeStyle = foreground ?? cssColor(cv, vars.color.mutedForeground);
                 ctx.globalAlpha = 0.55;
                 ctx.lineWidth = 0.6;
                 ctx.setLineDash([2, 2]);
                 ctx.beginPath();
-                ctx.moveTo(0, y(reference));
-                ctx.lineTo(cssW, y(reference));
+                ctx.moveTo(0, y(base));
+                ctx.lineTo(cssW, y(base));
                 ctx.stroke();
                 ctx.setLineDash([]);
                 ctx.globalAlpha = 1;
@@ -324,7 +340,7 @@ export function Sparkline({
 
             // 美股開盤前那一列是昨收、線停在上一個交易日：顏色仍照列上的價格
             const lastV = isUs(contract) && last !== undefined ? last : data[data.length - 1]!;
-            const d = lastV - (reference || data[0]!);
+            const d = lastV - (base || data[0]!);
             ctx.strokeStyle = foreground ?? cssColor(
                 cv,
                 d > 0 ? vars.color.up : d < 0 ? vars.color.down : vars.color.flat,
