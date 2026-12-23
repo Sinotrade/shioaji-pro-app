@@ -1921,9 +1921,10 @@ function closablePosition(account: AccountRef, orderCode: string, action: Action
     const left = account.account_type === 'F' ? futuresLeft(account, orderCode, action) : null;
     if (left?.unshown) return left.quantity;
     if (account.account_type !== 'S') return shownPosition(account, orderCode, action);
-    const sure = shownPosition(account, orderCode, action) - doubtfulShares(account, orderCode, action);
-    // a sell of too many shares is refused as a whole: better than a stop that
-    // is not sent because of the App's own count. A cash buy would go through.
+    // a sell counts shares in doubt too: a stop must not leave them unprotected.
+    // Buying back too much would go through: only what is certain.
+    const sure = shownPosition(account, orderCode, action) - (action === 'Buy' ? doubtfulShares(account, orderCode, action) : 0);
+    // nor is one left out because of the App's own count
     return sure >= unit || action === 'Buy' ? sure : Math.max(sure, sharesAsRead(account, orderCode));
 }
 
@@ -2600,8 +2601,8 @@ export function stockExitOpens(t: Pick<TriggerOrder, 'role' | 'bracketId' | 'tim
         // open reasons, an estimated cost included: never refused as an entry
         if (getTradingState().queries?.positions?.needsReconcile) return false;
         const held = closablePosition(t.account, t.orderCode, 'Sell');
-        // shares in doubt do not make it an entry
-        return held !== null && Math.max(held, shownPosition(t.account, t.orderCode, 'Sell'), sharesAsRead(t.account, t.orderCode)) - shares(earlier) < own;
+        // shares only the App's own count took off do not make it an entry
+        return held !== null && Math.max(held, sharesAsRead(t.account, t.orderCode)) - shares(earlier) < own;
     }
     const state = getTradingState();
     const q = state.queries?.orders;

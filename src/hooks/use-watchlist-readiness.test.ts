@@ -52,6 +52,9 @@ function Probe() {
     return null;
 }
 
+/** 存檔前讀不到清單時會隔 0.5 秒再讀一次 */
+const secondRead = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', {
@@ -796,8 +799,10 @@ it('ends loading and exposes retry after migration sync fails during list switch
 it('does not create a truncated server list when legacy migration cannot resolve every contract', async () => {
     data.set('sj-pro-watchlist', JSON.stringify([{ code: 'C', type: 'STK' }]));
     mocks.fetchLists.mockResolvedValue([]);
+    vi.useFakeTimers();
     mocks.resolve.mockRejectedValueOnce(new Error('broker unavailable'));
     await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(state).toMatchObject({ loading: false, loadError: true });
     expect(mocks.create).not.toHaveBeenCalled();
     expect(data.get('sj-pro-watchlist')).toContain('C');
@@ -846,9 +851,10 @@ it('a reorder after adding to a partly loaded list keeps the member that failed 
     await act(async () => { await state.addSymbol('E'); });
     await act(async () => { state.setActiveList('second'); });
     await act(async () => { state.setActiveList('first'); });
-    // Even without the pre-save check read, the saved list is complete.
+    // A failed pre-save check read is repeated; the saved list is complete.
     mocks.fetchLists.mockRejectedValueOnce(new Error('GET failed'));
     await act(async () => { state.reorderSymbol('E', 'D'); });
+    await secondRead();
     expect(server.codes).toEqual(['A', 'B', 'C', 'E', 'D']);
 });
 
@@ -1010,6 +1016,7 @@ it('a contract event does not make a failed save look saved; 重試 reads the se
     mocks.sync.mockRejectedValue(new Error('PUT failed'));
     await act(async () => { root = create(createElement(Probe)); });
     await act(async () => { state.reorderSymbol('A', 'B'); });
+    await secondRead();
     expect(state).toMatchObject({ loading: false, loadError: true });
     vi.useFakeTimers();
     await act(async () => {
@@ -1032,6 +1039,7 @@ it('a contract event after a failed 重試 shows the last server order, not the 
     mocks.sync.mockRejectedValue(new Error('PUT failed'));
     await act(async () => { root = create(createElement(Probe)); });
     await act(async () => { state.reorderSymbol('A', 'B'); });
+    await secondRead();
     expect(state.items.map(({ contract }) => contract.code)).toEqual(['B', 'A']);
     vi.useFakeTimers();
     await act(async () => { state.retryLoad(); });

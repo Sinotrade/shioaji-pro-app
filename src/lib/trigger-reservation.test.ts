@@ -175,11 +175,33 @@ describe('a stock position in doubt (待對帳)', () => {
     const short = (shares: number) => { stock(shares); m.positions = m.positions.map(p => ({ ...(p as object), direction: 'Sell' })); };
     const told = () => m.notify.mock.calls.map(([n]) => n as { kind: string; body: string }).map(n => n.body).join();
 
-    it('a stop sells what is held for certain', async () => {
-        stock(3000);
-        doubt(1000);
-        m.asRead = 3000;
-        await fire('Sell', 3);
+    it('a sell stop uses the whole row: a wrong doubt must not leave shares unprotected', async () => {
+        stock(5000);
+        doubt(3000);
+        m.asRead = 5000;
+        await fire('Sell', 5);
+        expect(sent()).toEqual([5]);
+    });
+
+    it('two stops (2 and 3 lots) on 5 in doubt: both are sent', async () => {
+        await boot();
+        stock(5000);
+        doubt(3000);
+        m.asRead = 5000;
+        for (const [group, stopPrice, quantity] of [['b1', 970, 2], ['b2', 960, 3]] as const) {
+            engine.armBracketGroup({ group, bracketId: group, env: SIM, account: { account_type: 'S', broker_id: S1.broker_id, account_id: S1.account_id },
+                code: '2330', orderCode: '2330', entryAction: 'Buy', stopPrice, takePrice: null, quantity });
+        }
+        await tick('2330', 1000);
+        await tick('2330', 970);
+        await tick('2330', 960);
+        expect(sent()).toEqual([2, 3]);
+    });
+
+    it('a doubt larger than the row left: the row is still sold', async () => {
+        stock(2000);
+        doubt(3000);
+        await fire('Sell', 2);
         expect(sent()).toEqual([2]);
     });
 
