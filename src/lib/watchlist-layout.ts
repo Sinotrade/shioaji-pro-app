@@ -13,7 +13,7 @@ export const optionalColumns = [...priorities, 'amp'] as const;
 export type Priority = typeof optionalColumns[number];
 export type RowMode = 'list' | 'compact' | 'expanded' | 'big' | 'table' | 'chart' | 'grid';
 export type Primary = 'auto' | 'name' | 'code';
-/** 公司標誌的直徑；big 是大字條列 */
+/** 商品標誌的直徑；big 是大字條列 */
 export const LOGO_PX = { small: 20, standard: 28, large: 36, big: 40 };
 export type LogoChoice = 'small' | 'standard' | 'large';
 export type LayoutOptions = {
