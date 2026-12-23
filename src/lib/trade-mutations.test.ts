@@ -123,3 +123,16 @@ it('a refused cancel reads 刪單被拒 with the reason, alone and in a batch', 
     expect(cancelErrorNotice(reason)).toEqual({ kind: 'err', title: '刪單被拒', body: `${reason.message}；請看委託列` });
     expect(cancellationSummary([{ status: 'rejected', reason }])).toMatchObject({ kind: 'err', body: expect.stringContaining('刪單被拒 1 筆（該筆委託已無剩餘量，請檢查是否已成交）') });
 });
+it('a delete after a partial fill is a confirmed cancellation, though it is listed as Filled', async () => {
+    const m = await import('./trade-mutations');
+    const row = (status: string, deal_quantity: number, cancel_quantity: number) =>
+        ({ order: { id: 'part', quantity: 3 }, status: { status, deal_quantity, cancel_quantity } }) as Trade;
+    const summary = (t: Trade) => m.cancellationSummary([{ status: 'fulfilled', value: t }]);
+    expect(summary(m.markConfirmedCancellation(row('Filled', 1, 2), row('PartFilled', 1, 0))))
+        .toEqual({ kind: 'ok', body: '已確認取消 1 筆（1 筆部分成交，其餘已取消）。' });
+    // reduced by one earlier, then the rest filled before this cancel: nothing was cancelled now
+    expect(summary(m.markConfirmedCancellation(row('Filled', 2, 1), row('Submitted', 0, 1))).body).toContain('無可取消 1 筆');
+    // the exchange returned the rest of a market order: not 全部成交
+    expect(summary(row('Filled', 1, 0))).toEqual({ kind: 'info', body: '已確認取消 0 筆；部分成交後已結束、無可取消 1 筆。' });
+    expect(summary(m.markConfirmedCancellation(row('Filled', 3, 0), row('Submitted', 0, 0))).body).toContain('無可取消 1 筆');
+});

@@ -9,7 +9,7 @@ vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accoun
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.rows }), hasOrdersBaseline: () => true, ordersBaselineLostMark: () => 0, cancelCacheTrusted: () => true, locallyCancelled: () => false, reconcileOrdersOnce: m.reconcile }));
 import './order-op-report';
 import { cancelOrder, updateOrderQty, type ServerInfo } from './shioaji';
-import { cancelErrorNotice } from './trade-mutations';
+import { cancelErrorNotice, cancellationOutcome } from './trade-mutations';
 import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from './server-info-store';
 
 const S: Account = { account_type: 'S', broker_id: 'fixture', account_id: 'fixture', signed: true, username: '', person_id: '' };
@@ -84,6 +84,16 @@ describe('證券刪單被拒：回報的編號是刪單自己的，書號才是�
     it('回讀已全部成交：照回讀的結果', async () => {
         const { trade } = await cancel(refusal(), { status: 'Filled', deal_quantity: 3, deals: [{ seq: '1', price: 30, quantity: 3, ts: 1 }] });
         expect(trade?.status.status).toBe('Filled');
+    });
+    it('部分成交後刪單，查詢寫 Filled：算刪單成功', async () => {
+        const { trade } = await cancel(undefined, { status: 'Filled', deal_quantity: 1, cancel_quantity: 2, deals: [{ seq: '1', price: 30, quantity: 1, ts: 1 }] });
+        expect(cancellationOutcome(trade!)).toBe('confirmed');
+    });
+    it('先減量、其餘在刪單前成交：這次沒有刪到', async () => {
+        const reduced = row();
+        m.rows = [{ ...reduced, status: { ...reduced.status, cancel_quantity: 1 } }];
+        const { trade } = await cancel(undefined, { status: 'Filled', deal_quantity: 2, cancel_quantity: 1, deals: [{ seq: '1', price: 30, quantity: 2, ts: 1 }] });
+        expect(cancellationOutcome(trade!)).toBe('filled');
     });
     it.each([['沒有回報', undefined], ['別筆委託的', refusal({ ordno: 'X0002' })], ['改價被拒的', refusal({ opType: 'UpdatePrice' })]])('%s：仍是未確認', async (_name, report) => {
         expect(cancelErrorNotice((await cancel(report)).error)).toMatchObject({ title: '刪單未確認' });
