@@ -1252,7 +1252,9 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 await refreshLists().catch(() => undefined);
                 const doubt = watchlistDoubt(error);
                 if (doubt === 'changed') rereadIfDoubtful(error);
-                unfinishedRename.current = doubt === 'unconfirmed' ? { id, name: trimmed } : null;
+                // 接著做又失敗（讀不到、前一次的建立這時才完成而回名稱重複）：記錄留著，下次還能接著做
+                if (doubt === 'unconfirmed') unfinishedRename.current = { id, name: trimmed };
+                else if (!resume) unfinishedRename.current = null;
                 notify(doubt === 'duplicate' ? {
                     kind: 'err',
                     title: '清單名稱重複',
@@ -1374,7 +1376,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 // A rejected save already left the panel in its error state;
                 // a full re-read from the server is the same as 重試.
                 dropOverlays();
-                retryLoad();
+                // 不是使用者按的：讀到空的不採用
+                retryLoad({ auto: request.source !== 'user' });
                 return 'reloaded';
             }
             // Lock edits for the whole re-read: an add, remove or move that
@@ -1394,6 +1397,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 const target =
                     (request.select ? lists.find((list) => list.id === request.select) : undefined) ??
                     lists.find((list) => list.id === activeIdRef.current) ??
+                    // 曾經讀到空的而沒有使用中的清單：回到存著的那一份（同開 App 時）
+                    lists.find((list) => list.id === savedListId()) ??
                     lists[0];
                 if (!target) {
                     ++loadSeq.current;
