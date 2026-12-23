@@ -491,6 +491,19 @@ describe('#226 conditional orders in the background (step 1: triggers)', () => {
         expect(m.pins).toEqual(['TXFR1|Tick']);
     });
 
+    it('a stock without daily limits: its book stays subscribed too, for the price of its exit', async () => {
+        m.ensure.mockResolvedValue({ code: '00646', security_type: 'STK', exchange: 'TSE', limit_up: 99999.95, limit_down: 0.01 });
+        m.programs = [program()];
+        await boot();
+        await bg.refreshBackground();
+        await flush();
+        expect([...m.pins].sort()).toEqual(['00646|BidAsk', '00646|Tick']);
+        m.programs = [];
+        await bg.refreshBackground();
+        await flush();
+        expect(m.pins).toEqual([]);
+    });
+
     it('the rows show the options as the window shows them', async () => {
         m.programs = [{ ...program({ entry: { type: 'touch', condition: 'below', price: 19800, cross: true, feed: 'bid', limitTicks: -1,
             validity: { type: 'today', until: 99 }, order: { priceType: 'LMT', timeInForce: 'ROD' } }, recross: ['entry'] }), opens: true }];

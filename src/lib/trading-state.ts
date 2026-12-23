@@ -1,3 +1,4 @@
+import { provideTradingSnapshot } from './trading-snapshot';
 import type { PositionRead } from './position-gone';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
@@ -2085,6 +2086,7 @@ function start() {
 }
 
 export const getTradingState = () => state;
+provideTradingSnapshot(getTradingState);
 /** Whether cancel confirmation may read the sidecar cache (refresh:false):
  *  the same continuity as tradeCacheContinuous (health is not required — a
  *  cache row only ever confirms, a stale cache can only fail to confirm).

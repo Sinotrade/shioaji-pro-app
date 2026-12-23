@@ -110,6 +110,31 @@ it('registers odd-lot subscriptions separately and replays both after a reconnec
     expect(replayed).toEqual([body(false, 'Tick'), body(true, 'Tick'), body(false, 'BidAsk')]);
 });
 
+it('getLiveQuote: only while subscribed, on a live stream, and only frames of this subscription and connection', async () => {
+    const { stream, source } = await owner();
+    const sub = () => { for (const quote_type of ['Tick', 'BidAsk']) stream.registerSubscription({ security_type: 'STK', exchange: 'TSE', code: '2330', target_code: null, quote_type, intraday_odd: false }); };
+    source.onopen!();
+    source.emit('bidask_stk', bidask(2495, 1, false));
+    expect(stream.getStreamStatus()).toBe('live');
+    expect(stream.getLiveQuote('2330')).toEqual({}); // nobody subscribed here
+    sub();
+    source.emit('tick_stk', tick(2495, 3, false));
+    source.emit('bidask_stk', bidask(2495, 1, false));
+    expect(stream.getLiveQuote('2330')).toMatchObject({ tick: { close: '2495' }, bidask: { bid_price: ['2495'] } });
+    stream.unregisterSubscription('2330', 'BidAsk');
+    expect(stream.getLiveQuote('2330').bidask).toBeUndefined();
+    sub(); // subscribed again: the book from before is not the book of now
+    expect(stream.getLiveQuote('2330').bidask).toBeUndefined();
+    expect(stream.getQuote('2330')?.bidask).toBeDefined(); // the panels keep showing it
+    source.emit('bidask_stk', bidask(2400, 1, false));
+    expect(stream.getLiveQuote('2330').bidask).toMatchObject({ bid_price: ['2400'] });
+    source.onerror?.();
+    expect(stream.getStreamStatus()).not.toBe('live');
+    expect(stream.getLiveQuote('2330')).toEqual({});
+    stream.setQuoteWanted('2317', 'BidAsk', true); // a popout: the main window holds the subscription
+    expect(stream.getLiveQuote('2317')).toEqual({});
+});
+
 it('keeps the last real trade next to a trial frame, separately for whole and odd lots', async () => {
     const { stream, source } = await owner();
     const oddTape = vi.fn();

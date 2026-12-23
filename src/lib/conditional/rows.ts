@@ -26,7 +26,8 @@ import type { OrderProgram } from '../execution/model';
 import { isOddLot } from '../odd-lot';
 import { EXIT_UNKNOWN_STATUS } from '../order-outcome';
 import { secretMoney } from '../privacy';
-import type { FlattenLeftover } from './flatten-leftovers';
+import { type FlattenLeftover, leftoverWaits } from './flatten-leftovers';
+import { inStockClosingAuction } from './flatten-text';
 import { quantityText } from './flatten-text';
 
 import type { EndedTrigger, ExitRecord, HistoryEntry, TriggerOrder } from '../trigger-engine';
@@ -509,9 +510,10 @@ function exitAttentionRow(e: ExitRecord, trigger: TriggerOrder | null): CondRow 
     };
 }
 
-function leftoverRow(l: FlattenLeftover): CondRow {
+function leftoverRow(l: FlattenLeftover, now: number): CondRow {
     const o = l.order;
     const qty = quantityText(o.market, o.quantity);
+    const waits = leftoverWaits(l, now);
     return {
         id: `leftover:${l.id}`,
         kind: 'flatten',
@@ -522,6 +524,10 @@ function leftoverRow(l: FlattenLeftover): CondRow {
         level: null,
         status: l.unknown
             ? { text: '前一張平倉結果不明，請先核對委託', tone: 'err' }
+            : waits
+            ? l.close!.auction && inStockClosingAuction(now)
+                ? { text: `${qty} 平倉委託已送出，等 13:30 收盤撮合`, tone: 'warn' }
+                : { text: `${qty} 平倉委託${l.close!.auction ? '的收盤撮合結果還沒查到' : '還在等撮合'}，請核對委託`, tone: 'warn' }
             : o.unconfirmed
             ? { text: '平倉結果未能確認，請到持倉核對', tone: 'err' }
             : { text: `仍有 ${qty} 未平倉（可能無對手單或漲跌停）`, tone: 'err' },
@@ -531,7 +537,7 @@ function leftoverRow(l: FlattenLeftover): CondRow {
         attention: true,
         paused: false,
         // #661 the first close may stand: checked first, never closed again from here
-        actions: { ...NO_ACTIONS, retry: !l.unknown, acknowledge: true },
+        actions: { ...NO_ACTIONS, retry: !l.unknown && !waits, acknowledge: true },
         source: { type: 'leftover', leftover: l },
         history: [{ at: l.at, text: `全平並取消送出後回查持倉：${o.unconfirmed ? '查詢失敗' : `仍有 ${qty}`}`, tone: 'err' }],
         createdAt: l.at,
@@ -662,7 +668,7 @@ export function projectRows(s: Sources): Projection {
         rows.push(exitAttentionRow(e, byTrigger.get(e.triggerId) ?? endedById.get(e.triggerId)?.trigger ?? null));
     }
     for (const item of s.pendingConfirm) rows.push(pendingConfirmRow(item));
-    for (const l of s.leftovers ?? []) rows.push(leftoverRow(l));
+    for (const l of s.leftovers ?? []) rows.push(leftoverRow(l, s.now));
     const exitByTrigger = new Map(s.exits.filter(e => !e.bracketId).map(e => [e.triggerId, e]));
     for (const e of s.ended) ended.push(endedRow(e, exitByTrigger.get(e.id) ?? null));
     ended.sort((a, b) => b.createdAt - a.createdAt);

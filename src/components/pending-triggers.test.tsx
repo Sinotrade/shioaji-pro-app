@@ -41,6 +41,7 @@ vi.mock('../lib/privacy', async (orig) => ({
     maskAccountId: (id: string, priv: boolean) => priv ? `••${id.slice(-2)}` : id,
 }));
 vi.mock('../lib/contracts-cache', () => ({
+    getCachedContract: () => undefined,
     useContract: (code: string) => m.contracts[code],
     ensureContract: async () => undefined,
 }));

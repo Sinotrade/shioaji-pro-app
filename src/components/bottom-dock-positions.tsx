@@ -1,3 +1,4 @@
+import { hasNoDailyLimits, NO_LIMIT_TEXT } from '../lib/no-limit';
 import { canTrade } from '../lib/account-tradable';
 import { voiceIntentSend } from '../lib/broadcast/broadcast-intent';
 // src/components/bottom-dock-positions.tsx — 持倉 tab：響應式欄位、
@@ -9,6 +10,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
+import { once, watchHeld } from '../lib/held-watch';
 import { ORDER_CONTRACT_WAIT_MS, readWithin } from '../lib/cancel-verification';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
@@ -288,9 +290,12 @@ export function PositionsPane({
     };
 
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
+    // 確認視窗開著、或批次排隊時停損可能已經成交：送出前持倉要和按下時一樣
+    const watchRow = (p: AccountedPosition) => p.account
+        ? watchHeld(p.account, [p.code], p.direction === 'Buy' ? 'Sell' : 'Buy', () => latestPositions?.() ?? rowsRef.current) : () => undefined;
     // 數量來自按下時那個模式的持倉：模式不同就不送，有開下單確認也一樣。
     // 批次平倉整批用按下時的同一個 serverMode
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode()) => {
+    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse', serverMode = captureServerMode(), unchanged = watchRow(p)) => {
         await ensureServerMode(serverMode);
         blockIfReconciling(p);
         const account = p.account;
@@ -307,6 +312,8 @@ export function PositionsPane({
         const contract = await readWithin(ensureContract(p.code), ORDER_CONTRACT_WAIT_MS);
         if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
         blockIfReconciling(p);
+        const firstUnchanged = once(unchanged);
+        const beforeSend = () => { blockIfReconciling(p); firstUnchanged(); };
         const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
         // 語音播報的語意：反手與「股票平倉」在回報裡看不出來
         //（反手用 ocType=Auto，與一般新倉相同；股票沒有 oc_type 欄位），
@@ -318,14 +325,14 @@ export function PositionsPane({
             // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
             // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
             await placeStockExitByShares(contract, exit, p.quantity, account, {
-                beforeSend: () => blockIfReconciling(p),
+                beforeSend,
                 voiceLabel: voiceLabel ?? undefined,
                 serverMode,
             });
         } else {
             const voice = voiceIntentSend(
                 voiceLabel ? { code: contract.code, label: voiceLabel, account } : null,
-                () => blockIfReconciling(p),
+                beforeSend,
             );
             try {
                 await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
@@ -335,7 +342,7 @@ export function PositionsPane({
                 throw e;
             }
         }
-        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };
+        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity, noLimit: hasNoDailyLimits(contract) };
     };
 
     // 平/反 are one-click market orders on the whole position — locked by
@@ -344,14 +351,14 @@ export function PositionsPane({
         if (busyCode || busy) return;
         setBusyCode(p.code);
         try {
-            const { exit, qty } = await closeOne(p, mode2);
+            const { exit, qty, noLimit } = await closeOne(p, mode2);
             notify({
                 kind: 'ok',
                 title: mode2 === 'close' ? '⏹ 平倉單已送出' : '🔄 反手單已送出',
                 // 平倉／反手量＝持倉數量：遮金額時不露，之後才開也會重遮（#268）
-                body: `${p.code} 市價${exit === 'Buy' ? '買' : '賣'} ${secretMoney(
+                body: `${p.code} ${noLimit ? '限價' : '市價'}${exit === 'Buy' ? '買' : '賣'} ${secretMoney(
                     isStockPosition(p) ? fmtStockLots(qty) : `${qty} 口`,
-                )}`,
+                )}${noLimit ? `（這檔不收市價）；${NO_LIMIT_TEXT.rest}` : ''}`,
             });
             onChanged();
         } catch (e) {
@@ -381,9 +388,10 @@ export function PositionsPane({
         const unknownIn = new Set<AccountedPosition['account']>();
         let firstErr = '';
         const serverMode = captureServerMode();
-        for (const p of targets) {
+        const watches = targets.map(watchRow);
+        for (const [i, p] of targets.entries()) {
             try {
-                await closeOne(p, 'close', serverMode);
+                await closeOne(p, 'close', serverMode, watches[i]);
                 ok++;
             } catch (e) {
                 if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true) notSent++;

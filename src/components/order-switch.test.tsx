@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
     quick: vi.fn(), exit: vi.fn(), future: vi.fn(), stock: vi.fn(), cancel: vi.fn(), update: vi.fn(), notify: vi.fn(), select: vi.fn(),
     stop: vi.fn(), addTrigger: vi.fn(), modifyTrigger: vi.fn(), removeTrigger: vi.fn(), bracket: vi.fn(),
     pending: null as object | null, listeners: new Set<() => void>(), store: new Map<string, string>(), lot: 'Common', confirmOn: false,
+    asked: null as (() => Promise<void>) | null,
 }));
 const h = vi.hoisted(() => {
     const acct = (account_type: string, account_id: string) => ({ account_type, broker_id: 'BR', account_id, signed: true, person_id: '', username: '' });
@@ -28,7 +29,9 @@ vi.mock('../lib/flash-conditional', () => ({ flashStopProtections: m.stop, flash
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useTradingLive: () => true, useQuote: () => ({ tick: { close: '100', volume: 1 } }) }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: { tick: { close: '100', volume: 1 } }, snapshot: undefined, book: undefined }) }));
 vi.mock('../lib/shioaji', () => ({ isUsContract: () => false, fetchInfo: () => new Promise(() => undefined), cancelOrder: m.cancel, cancelOrders: m.cancel, updateOrder: m.update, placeFuturesOrder: m.future, placeStockOrder: m.stock }));
-vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.quick, placeStockExitByShares: m.exit }));
+vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.quick,
+    // 股票平倉：確認價格之後、送單之前才取消停損停利
+    placeStockExitByShares: async (...args: unknown[]) => { await m.asked?.(); await (args[4] as { beforeOrders?: () => Promise<void> } | undefined)?.beforeOrders?.(); return m.exit(...args); } }));
 vi.mock('../lib/order-confirm', () => ({
     requestOrderConfirm: vi.fn(async () => true), accountConfirmLabel: (a: Account) => a.account_id,
     subscribeOrderConfirm: (l: () => void) => { m.listeners.add(l); return () => { m.listeners.delete(l); }; }, getPendingOrderConfirm: () => m.pending,
@@ -44,6 +47,7 @@ vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) 
 import { FlashOrder } from './flash-order';
 import { ORDER_SWITCH_SETTLE_MS, OrderSwitchBar, OrderSwitchBody, useOrderSwitch, type OrderView } from './order-switch';
 import { OrderTicket, type TicketDraftRef } from './order-ticket';
+import { provideTradingSnapshot } from '../lib/trading-snapshot';
 import { requestOrderConfirm } from '../lib/order-confirm';
 import { setPickedPrice } from '../lib/price-sync';
 import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
@@ -89,7 +93,7 @@ const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new P
 beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    m.pending = null; m.listeners.clear(); m.store.clear(); m.confirmOn = false;
+    m.pending = null; m.listeners.clear(); m.store.clear(); m.confirmOn = false; m.asked = null; provideTradingSnapshot(() => ({}));
     m.stop.mockResolvedValue({ stopped: 0, blocked: [], failed: [], restore: [] });
     m.quick.mockResolvedValue({ status: { status: 'PendingSubmit' }, order: { id: 'q1' } });
     m.exit.mockResolvedValue([]);
@@ -296,6 +300,21 @@ it('App: only a flash panel has the switch, it is stored on the block, and a pop
     expect(appSource).toContain("{block.type === 'flash' ? <OrderSwitchBody state={orderSwitch}>{blockBody}</OrderSwitchBody> : blockBody}");
     expect(appSource).toMatch(/if \(showTicket\) \{\s*void openPopout\('ticket', flashTargetRef\.current\);/);
     expect(appSource.match(/<OrderSwitchBar/g)).toHaveLength(1);
+});
+
+it('平倉：確認視窗開著時停損成交，不再送出平倉，並說明持倉已變動', async () => {
+    let positions: object[] = [held];
+    provideTradingSnapshot(() => ({ positions }) as never);
+    const confirm = deferred<void>();
+    m.asked = () => confirm.promise;
+    await mount();
+    await click(button('啟用閃電下單'));
+    await click(button('平倉'));
+    positions = []; // 停損觸發並成交
+    await act(async () => { confirm.resolve(); });
+    expect(m.stop).toHaveBeenCalled();
+    expect(m.exit).not.toHaveBeenCalled();
+    expect(m.notify.mock.calls.map(c => (c[0] as { title: string; body: string }).body).join()).toContain('按下之後持倉或同方向的委託有變動');
 });
 
 it('a failed ticket order is also said in a notice, so it is not lost with the ticket; a cancelled confirmation is not', async () => {

@@ -5,6 +5,7 @@
 import { ChevronDown, ShieldCheck, ShieldOff, ShieldAlert, TriangleAlert } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { useEscClose } from '../hooks/use-esc-close';
+import { hasNoDailyLimits } from '../lib/no-limit';
 import { protectWarnings, summarizeWarnings, type ProtectQuote, type ProtectRow } from '../lib/flash-protect-ticks';
 import { DEFAULT_PROTECT, DEFAULT_TRAIL, flashProtectProblem, flashProtectText, PROTECT_MAX_TICKS, PROTECT_PCT_DECIMALS, protectTrailPartUsesPct, type FlashProtect } from '../lib/flash-trigger';
 import { pctToTicks } from '../lib/pct-ticks';
@@ -326,7 +327,7 @@ function ProtectMenu({ protect, background, quote, onClose, onSave }: { protect:
             <div className={styles.menuBackdrop} onClick={onClose} />
             <div className={styles.protectMenu} role='dialog' aria-label='自動停損停利設定' ref={dialogRef} tabIndex={-1}>
                 <div className={styles.protectHead}>
-                    <span>自動停損停利 <span className={styles.protectHint}>觸發後以市價出場</span></span>
+                    <span>自動停損停利 <span className={styles.protectHint}>觸發後以{hasNoDailyLimits(q?.contract) ? '限價' : '市價'}出場</span></span>
                     <Switch checked={d.on} label='自動停損停利（按套用才生效）' onChange={on => setD({ ...d, on })} />
                 </div>
                 <div className={styles.protectGrid}>
@@ -381,7 +382,7 @@ function ProtectMenu({ protect, background, quote, onClose, onSave }: { protect:
                     {/* 標籤｜一句：左邊對齊好掃，每句短到窄面板也一行 */}
                     <div className={styles.protectNoteGrid}>
                         {([
-                            ['出場', '先到價的市價出場，另一個取消'],
+                            ['出場', `先到價的${hasNoDailyLimits(q?.contract) ? '限價（這檔不收市價）' : '市價'}出場，另一個取消`],
                             ['保護', '只保護那一筆，照成交價算'],
                             ['移動停損', '獲利達啟動後，停損跟著獲利移'],
                             ['超出漲跌停', '今天不觸發，之後仍有效'],

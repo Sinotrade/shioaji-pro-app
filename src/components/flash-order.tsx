@@ -1,3 +1,4 @@
+import { hasNoDailyLimits, NO_LIMIT_TEXT } from '../lib/no-limit';
 import { canTrade } from '../lib/account-tradable';
 import { reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
@@ -64,6 +65,7 @@ import { noteOrderTraceEntry } from '../lib/order-trace';
 import { cancelOrders } from '../lib/shioaji';
 import { getAliasFor } from '../lib/stream';
 import { useTickBandsVersion } from '../lib/tick-bands';
+import { once, watchHeld } from '../lib/held-watch';
 import { realTrade, trialTick } from '../lib/trial-frame';
 import { notify, placeQuickOrder, placeStockExitByShares } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
@@ -1378,7 +1380,7 @@ function FlashOrderTw({
                     notify({
                         kind: 'ok',
                         title: `⚡ ${action === 'Buy' ? '買進' : '賣出'}已送出・附停損停利`,
-                        body: `${capturedContract.code} ${q} @ ${price === null ? '市價' : fmtPrice(price)}・${flashProtectText(prot.protect, ticks, background)}（成交後依成交價計算）${beyondText}`,
+                        body: `${capturedContract.code} ${q} @ ${price !== null ? fmtPrice(price) : hasNoDailyLimits(capturedContract) ? NO_LIMIT_TEXT.style : '市價'}・${flashProtectText(prot.protect, ticks, background)}（成交後依成交價計算）${beyondText}`,
                     });
                 } else if (!result.error.startsWith('進場單已送出')) {
                     // nothing was sent (the entry-out case was already notified)
@@ -1418,7 +1420,8 @@ function FlashOrderTw({
                 kind: 'ok',
                 title: `⚡ ${oddLot ? '零股' : ''}${label ?? ''}${action === 'Buy' ? '買進' : '賣出'}已送出`,
                 body: `${capturedContract.code} ${q}${oddLot ? ' 股' : ''} @ ${
-                    price === null ? '市價' : fmtPrice(price)
+                    price !== null ? fmtPrice(price) : !hasNoDailyLimits(capturedContract) ? '市價'
+                        : `限價${trade.order?.price ? ` ${fmtPrice(trade.order.price)}` : ''}（這檔不收市價；${NO_LIMIT_TEXT.rest}）`
                 }${conditions ? ` · ${conditions}` : ''}（${orderStatusWithNumber(trade)}）${
                     prot.protect.on ? ' · 減倉，未附加停損停利' : ''}`,
             });
@@ -1773,7 +1776,7 @@ function FlashOrderTw({
             notify({ kind: 'err', title: '⚡ 平倉未送出', body: CONTRACT_EXPIRED });
             return;
         }
-        const beforeSend = () => {
+        const panelCurrent = () => {
             if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
             if (expiredNow()) throw new Error(CONTRACT_EXPIRED);
             if (pausedRef.current) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
@@ -1781,6 +1784,10 @@ function FlashOrderTw({
         };
         const serverMode = captureServerMode();
         const action = pos.net > 0 ? 'Sell' : 'Buy';
+        // 確認視窗開著時停損可能已經成交：送出前持倉要和按下時一樣
+        const unchanged = watchHeld(account, [contract.code, contract.target_code].filter((x): x is string => !!x), action);
+        const firstUnchanged = once(unchanged);
+        const beforeSend = () => { panelCurrent(); firstUnchanged(); };
         const stock = account.account_type === 'S';
         // 權證（外國標的不收市價、沒有零股）：先確認能平倉，不能就不動停損停利
         const exitProblem = stock ? warrantExitBySharesProblem(contract, Math.abs(pos.net)) : null;
@@ -1798,9 +1805,11 @@ function FlashOrderTw({
         // 從點下去就不能切換（等鎖的期間也算）：鎖拿到後才卸載會先取消停損停利、平倉卻被擋下
         const release = hold();
         const ran = await withFlattenLock(`${account.account_type}:${account.broker_id}:${account.account_id}:${contract.target_code || contract.code}`, async () => {
-            let stop: Awaited<ReturnType<typeof flashStopProtections>> | null = null;
+            // the protections ended for this 平倉, once they are
+            const ended: { stop: Awaited<ReturnType<typeof flashStopProtections>> | null } = { stop: null };
+            const PROTECTIONS_NOT_ENDED = new Error('停損停利沒有確認取消，未送出平倉');
             // what an unfilled close puts back (futures only: a stock sell trigger without the shares could open a short)
-            const restoreFor = () => (stop && !stock ? stop.restore : []);
+            const restoreFor = () => (ended.stop && !stock ? ended.stop.restore : []);
             const watch = (readClose: () => Promise<{ final: boolean; filled: number } | null>) => {
                 const group = `restore-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
                 let n = 0;
@@ -1808,20 +1817,18 @@ function FlashOrderTw({
                     readClose,
                     readHeld: () => flashReadHeld(account, codes, false),
                     last: () => flashLastPrice(contract.code),
-                    envOk: () => flashEnvIs(stop?.env),
+                    envOk: () => flashEnvIs(ended.stop?.env),
                     // every restored protection its own OCO group (one firing never cancels another's legs)
                     restore: leg => flashRestoreProtection(restoreTriggers(leg, { code: contract.code, futures: true, odd: false,
                         group: `${group}-${++n}` }), contract, account),
                     notify,
                 });
             };
-            const stockWatch = () => (stop?.restore.length ? warnIfStillHeld(net, contract.code, { readHeld: () => flashReadHeld(account, codes, false), notify }) : Promise.resolve(false));
-            try {
-                // #216 停損停利 first: ended before the close goes out, so no exit can
-                // fire on top of it; an exit that is out or unknown blocks the close
-                // (the server mode before that: a close that cannot go out never costs the protections)
-                await ensureServerMode(serverMode, { notDone: '平倉沒有送出，停損停利維持不變' });
-                stop = await flashStopProtections(protectionScopeOf(account, true));
+            const stockWatch = () => (ended.stop?.restore.length ? warnIfStillHeld(net, contract.code, { readHeld: () => flashReadHeld(account, codes, false), notify }) : Promise.resolve(false));
+            // #216 停損停利 first: ended before the close goes out, so no exit can
+            // fire on top of it; an exit that is out or unknown blocks the close
+            const endProtections = async () => {
+                const stop = ended.stop = await flashStopProtections(protectionScopeOf(account, true));
                 if (stop.blocked.length || stop.failed.length) {
                     notify({ kind: 'err', title: '⚡ 平倉未送出', body: stop.blocked.length
                         ? `${stop.blocked.join('；')}。為避免重複出場，這筆沒有送出；請到條件單面板處理後再平倉`
@@ -1830,15 +1837,24 @@ function FlashOrderTw({
                     if (stop.stopped > 0) {
                         notify({ kind: 'err', title: '⚡ 部分停損停利已取消（未受保護）', body: `${contract.code}：已取消 ${stop.stopped} 張停損停利、其他取消未確認，平倉沒有送出，已取消的保護沒有恢復。請到條件單面板確認，必要時重新設定停損停利` });
                     }
-                    return;
+                    throw PROTECTIONS_NOT_ENDED;
                 }
+                unchanged();
+            };
+            try {
+                // the server mode first: a close that cannot go out never costs the protections
+                await ensureServerMode(serverMode, { notDone: '平倉沒有送出，停損停利維持不變' });
+                // a stock is priced and confirmed first: not going out, it keeps its 停損停利
+                if (!stock) await endProtections();
                 let closeId: string | null = null;
                 if (stock) {
-                    await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
+                    await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode, beforeOrders: endProtections });
                 } else {
                     const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
                     closeId = trade?.order?.id ?? null;
                 }
+                const stop = ended.stop;
+                if (!stop) return;
                 // quantities in the product's unit (口／張／股), not a count of orders
                 const lots = stop.restore.filter(r => !r.odd).reduce((n, r) => n + r.quantity, 0);
                 const shares = stop.restore.filter(r => r.odd).reduce((n, r) => n + r.quantity, 0);
@@ -1858,6 +1874,8 @@ function FlashOrderTw({
                 }
             } catch (error) {
                 if (stock) release();
+                if (error === PROTECTIONS_NOT_ENDED) return; // told above
+                const stop = ended.stop;
                 // 403＝金鑰沒有交易權限，sw 擋下、沒有送出（股票分單已送出一腳時會包成別的錯誤，不在此列）
                 const denied = isNoTradePermissionError(error);
                 const notStarted = !!(error as { mutationNotStarted?: boolean } | null)?.mutationNotStarted || denied;
@@ -2187,7 +2205,7 @@ function FlashOrderTw({
                             ? '目前沒有持倉'
                             : pos.safeExit
                                 ? market === 'S'
-                                    ? `平倉 ${maskMoney(fmtStockLots(Math.abs(pos.net)), privMoney)}（整張市價、零股以漲跌停價限價）`
+                                    ? `平倉 ${maskMoney(fmtStockLots(Math.abs(pos.net)), privMoney)}（${hasNoDailyLimits(contract) ? '整張與零股都是限價，這檔不收市價' : '整張市價、零股以漲跌停價限價'}）`
                                     : `市價平倉 ${maskMoney(String(Math.abs(pos.net)), privMoney)}`
                                 : '持倉方向或交易條件不明，請使用持倉面板確認'}
                     disabled={!pos || !!paused || !pos.safeExit || !armedView || !activeAccount || flattening}

@@ -329,12 +329,36 @@ describe('平倉：權證先確認能平倉，才取消停損停利', () => {
     });
 
     it('國內標的權證整張：照常先取消停損停利再市價平倉', async () => {
+        const sent = vi.fn();
+        mocks.stockExit.mockImplementation(async (...a: unknown[]) => { await (a[4] as { beforeOrders: () => Promise<void> }).beforeOrders(); sent(); return []; });
         const r = await mount(wrt, held(wrt, 2000));
         await arm(r);
         await act(async () => { await button(r, '平倉').props.onClick(); });
         expect(mocks.stop).toHaveBeenCalledOnce();
         expect(mocks.stockExit).toHaveBeenCalledWith(expect.objectContaining({ code: wrt.code }), 'Sell', 2000, accounts[0], expect.anything());
-        expect(mocks.stop.mock.invocationCallOrder[0]!).toBeLessThan(mocks.stockExit.mock.invocationCallOrder[0]!);
+        expect(sent).toHaveBeenCalledOnce();
+        expect(mocks.stop.mock.invocationCallOrder[0]!).toBeLessThan(sent.mock.invocationCallOrder[0]!);
+    });
+
+    it('使用者不同意價格、或查不到價格：停損停利不取消', async () => {
+        mocks.stockExit.mockRejectedValue(Object.assign(new Error('使用者取消委託'), { mutationNotStarted: true }));
+        const r = await mount(stk, held(stk, 2000));
+        await arm(r);
+        await act(async () => { await button(r, '平倉').props.onClick(); });
+        expect(mocks.stockExit).toHaveBeenCalledOnce();
+        expect(mocks.stop).not.toHaveBeenCalled();
+        expect(JSON.stringify(mocks.notify.mock.calls)).not.toContain('未受保護');
+    });
+
+    it('停損停利取消不了：不送出', async () => {
+        const sent = vi.fn();
+        mocks.stop.mockResolvedValue({ stopped: 0, blocked: ['出場委託處理中'], failed: [], restore: [] });
+        mocks.stockExit.mockImplementation(async (...a: unknown[]) => { await (a[4] as { beforeOrders: () => Promise<void> }).beforeOrders(); sent(); return []; });
+        const r = await mount(stk, held(stk, 2000));
+        await arm(r);
+        await act(async () => { await button(r, '平倉').props.onClick(); });
+        expect(sent).not.toHaveBeenCalled();
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '⚡ 平倉未送出', body: expect.stringContaining('出場委託處理中') }));
     });
     it('模式無法確認：平倉不送，停損停利不動', async () => {
         const r = await mount(wrt, held(wrt, 2000));

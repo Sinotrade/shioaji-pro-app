@@ -1,6 +1,7 @@
 // src/lib/pending-trigger-view.test.ts — plain-language 待確認 wording (#144).
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+vi.mock('./contracts-cache', () => ({ getCachedContract: (code: string) => code === '00646' ? { code, security_type: 'STK', limit_up: 99999.95, limit_down: 0.01 } : undefined }));
 import { actionLabel, conditionLabel, contractLabel, distanceLabel, endedReasonText, exitStyleLabel, kindLabel } from './pending-trigger-view';
 
 describe('pending trigger wording', () => {
@@ -30,6 +31,10 @@ describe('pending trigger wording', () => {
         expect(actionLabel({ action: 'Sell', quantity: 300, orderLot: 'IntradayOdd', account: { account_type: 'S', broker_id: 'b', account_id: 'a' } })).toBe('賣出 300 股');
         expect(exitStyleLabel({ orderLot: 'IntradayOdd' })).toBe('零股漲跌停限價');
         expect(exitStyleLabel({})).toBe('市價');
+        // 沒有漲跌幅限制的股票不會送市價
+        expect(exitStyleLabel({ code: '00646' })).toMatch(/^限價.*不收市價/);
+        expect(exitStyleLabel({ code: '00646', orderLot: 'IntradayOdd' })).toBe('零股限價');
+        expect(exitStyleLabel({ code: '2330' })).toBe('市價');
         expect(conditionLabel({ condition: 'above', price: 48151 })).toBe('漲到 48,151 以上');
         expect(conditionLabel({ condition: 'below', price: 47800 })).toBe('跌到 47,800 以下');
     });

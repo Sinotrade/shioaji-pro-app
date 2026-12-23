@@ -22,6 +22,7 @@ import { backgroundFills, backgroundFillsIncreased, orderCodeOf, orderConditions
 import { ensureContract } from '../contracts-cache';
 import { isMainWindow } from '../main-window-commands';
 import { currentProtectionEnv, onProtectionEnvChange } from '../protection-env';
+import { hasNoDailyLimits } from '../no-limit';
 import { pinQuote } from '../quote-ownership';
 import { getStreamStatus, onAnyBidAsk, onAnyTick, onOddLotTick, subscribeStatusStore } from '../stream';
 import { unknownExitText } from '../order-outcome';
@@ -506,7 +507,11 @@ function syncQuotes() {
         const hold: { release?: () => void } = {};
         quoteHolds.set(key, hold);
         void ensureContract(code).then(contract => {
-            if (quoteHolds.get(key) === hold) hold.release = pinQuote(contract, type, odd ? { oddLot: true } : undefined);
+            if (quoteHolds.get(key) !== hold) return;
+            const own = pinQuote(contract, type, odd ? { oddLot: true } : undefined);
+            // its exits are priced by the best bid / ask: closing a panel must not end that feed
+            const book = type !== 'BidAsk' && hasNoDailyLimits(contract) ? pinQuote(contract, 'BidAsk') : undefined;
+            hold.release = () => { own(); book?.(); };
         }).catch(() => { if (quoteHolds.get(key) === hold) quoteHolds.delete(key); });
     }
 }
@@ -526,6 +531,9 @@ const NOTICE_TEXT: Record<string, string> = {
     // 「可賣出現股僅 X 張…其餘 Y 張未保護」, as the main window says)
     sentLess: '背景觸價單已減量送出：可賣出現股不足',
     unknown: '背景觸價單送出結果不明（不會自動重送）',
+    // no market order is taken for the stock (no-limit.ts)
+    'sent.limit': '背景出場單改以限價送出',
+    'sent.rest': '背景出場單沒有全部成交',
     'session.lapsed': '背景觸價單：盤別已結束',
     expired: '背景條件單已到期或時間已過，沒有送出',
     'flatten.started': '收盤前平倉：背景執行開始全平並取消',
@@ -573,7 +581,7 @@ function unconfirmedText(o: { owner: OrderProgram | undefined; exit: boolean; cl
     };
 }
 
-const INFO_NOTICES = new Set(['fired', 'needsConfirm', 'expired', 'flatten.started', 'flatten.done', 'handled', 'bracket.rearmed', 'bracket.autoRearmed', 'protectedAgain']);
+const INFO_NOTICES = new Set(['fired', 'sent.limit', 'needsConfirm', 'expired', 'flatten.started', 'flatten.done', 'handled', 'bracket.rearmed', 'bracket.autoRearmed', 'protectedAgain']);
 
 let pendingInstalled = false;
 function onFirstStatus() {

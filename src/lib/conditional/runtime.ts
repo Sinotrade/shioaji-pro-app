@@ -17,6 +17,8 @@ import { notify } from '../trade';
 import { getDisplayTriggers, getExits, onTimedFlatten, removeTriggerStrict, setTriggerGroup, setTriggerPaused, type TriggerOrder } from '../trigger-engine';
 import type { AccountRef } from '../bracket-core';
 import { executeFlatten, inScope, quantityText, type FlattenResult, type FlattenScope } from './flatten';
+import { inStockClosingAuction } from './flatten-text';
+import { followFlattenCloses } from './flatten-follow';
 import { recordFlattenLeftovers } from './flatten-leftovers';
 export { remainingScopes } from './flatten-text';
 import { getConditionalSettings } from './settings';
@@ -82,7 +84,7 @@ export function flattenSummary(r: FlattenResult): string {
 export function remainingText(r: Pick<FlattenResult, 'remaining'>): string[] {
     return (r.remaining ?? []).map(o => o.unconfirmed
         ? `${o.code} 平倉結果未能確認，請到持倉核對`
-        : `${o.code} 仍有 ${o.action === 'Sell' ? '多單' : '空單'} ${secretMoney(quantityText(o.market, o.quantity))} 未平倉`);
+        : `${o.code} 仍有 ${o.action === 'Sell' ? '多單' : '空單'} ${secretMoney(quantityText(o.market, o.quantity))} 未平倉${o.market === 'stock' && inStockClosingAuction() ? '（13:30 收盤才撮合，請收盤後核對）' : ''}`);
 }
 
 export const IN_FLIGHT_WAIT_MS = 10_000;
@@ -174,7 +176,10 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
     const ended = Date.now();
     unsettled = [...unsettled.filter(u => ended - u.at < 24 * 3600_000), ...(r.unsettled ?? []).map(u => ({ ...u, at: ended }))];
     // what is still held after the read-back goes to 需要你處理 (with 再平倉)
-    if (r.sent.length || r.remaining.length) recordFlattenLeftovers(r.sent, r.remaining, env, ended, r.unsettled);
+    if (r.sent.length || r.remaining.length) {
+        recordFlattenLeftovers(r.sent, r.remaining, env, ended, r.unsettled, r.closes);
+        followFlattenCloses();
+    }
     // the 委託／持倉 panels show what the broker has now (QA 10/12: stale rows after a flatten)
     if (r.sent.length || r.cancelled || r.gone) void import('../trading-state').then(m => m.refreshTradingState('all')).catch(() => undefined);
     const bad = r.cancelFailed.length + r.notSent.length + r.skipped.length + r.remaining.length > 0 || !!r.ordersMayBePartial || !!r.noTrade?.length;

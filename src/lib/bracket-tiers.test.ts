@@ -38,6 +38,7 @@ const m = vi.hoisted(() => ({
     lockGranted: true,
     continuous: true,
     queued: null as ((lock: object | null) => unknown) | null,
+    quote: undefined as unknown,
 }));
 
 vi.mock('./runtime', () => ({ getApiBase: () => m.base }));
@@ -48,6 +49,7 @@ vi.mock('./stream', () => ({
     onAnyTick: (cb: typeof m.tick) => { m.tick = cb; return () => undefined; },
     onOddLotTick: (cb: typeof m.tick) => { m.oddTick = cb; return () => undefined; },
     onAnyBidAsk: (cb: (b: unknown) => void) => { (m as Record<string, unknown>).bidask = cb; return () => undefined; },
+    getQuote: () => m.quote, getLiveQuote: () => m.quote ?? {},
     onStreamEvent: (name: string, cb: () => void) => { if (name === 'heartbeat') m.heartbeat = cb; return () => undefined; },
 }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts, selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null,
@@ -662,6 +664,26 @@ describe('panel brackets — 時間出場', () => {
         expect(notices('時間出場結果待確認')).toHaveLength(1);
         expect(legsOf(id)).toEqual(LEGS);
         expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('a limit good for the day (a halt, no daily limits) rests: said once as waiting, not as unknown', async () => {
+        const { id, arrive } = await due();
+        const day = new Date((FILL_S + 8 * 3600) * 1000).toISOString().slice(0, 10);
+        m.quote = { bidask: { date: day, time: '09:30:00.000000', simtrade: true } };
+        m.ensure.mockResolvedValue({ ...TXF, security_type: 'STK', limit_up: 99999.95, limit_down: 0.01, reference: 100 });
+        try {
+            await arrive();
+            expect(m.place).toHaveBeenCalledTimes(1);
+            expect(m.place.mock.calls[0]![4]).toMatchObject({ orderType: 'ROD' });
+            m.refreshed.mockResolvedValue([exitRow('Submitted', [], 0)]);
+            await pass(180_000);
+            expect(notices('時間出場結果待確認')).toHaveLength(0);
+            expect(notices('時間出場單等待撮合')).toHaveLength(1);
+            expect(triggersOf(id).every(t => !!t.ocoLock)).toBe(true); // never two exits
+            m.refreshed.mockResolvedValue([exitRow('Cancelled', [], 1)]);
+            await pass(75_000);
+            expect(triggersOf(id).every(t => !t.ocoLock)).toBe(true);
+        } finally { m.quote = undefined; }
     });
 
     it('its reports were missed and the reads fail for a while: the first good one lets the stop / take watch again', async () => {

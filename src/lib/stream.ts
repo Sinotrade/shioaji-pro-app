@@ -362,6 +362,7 @@ function ingestOddTick(tick: SseTick) {
 }
 
 function ingestTick(tick: SseTick) {
+    frameEpochs.set(subscriptionKey(tick.code, 'Tick'), connectionEpoch);
     const state = nextTickState(quotes.get(tick.code), tick);
     quotes.set(tick.code, state);
     emitQuote(tick.code);
@@ -396,6 +397,7 @@ function handleBidAsk(raw: string) {
 }
 
 function ingestBidAsk(bidask: SseBidAsk) {
+    frameEpochs.set(subscriptionKey(bidask.code, 'BidAsk'), connectionEpoch);
     quotes.set(bidask.code, nextBidAskState(quotes.get(bidask.code), bidask));
     emitQuote(bidask.code);
     bidAskListeners.forEach((l) => l(bidask));
@@ -535,6 +537,30 @@ function subscriptionKey(code: string, quoteType: string, oddLot = false) {
 
 export function unregisterSubscription(code: string, quoteType: string, oddLot = false) {
     subscriptionRegistry.delete(subscriptionKey(code, quoteType, oddLot));
+    frameEpochs.delete(subscriptionKey(code, quoteType, oddLot));
+}
+
+/** The connection the last frame of a feed came on; gone with its subscription. */
+const frameEpochs = new Map<string, number>();
+/** Popouts: the feeds this window asked the main window to hold. */
+const wantedHere = new Set<string>();
+export function setQuoteWanted(code: string, quoteType: string, on: boolean) {
+    const key = subscriptionKey(code, quoteType);
+    // a frame from before may be old: the feed can have stopped in between
+    if (on === wantedHere.has(key)) return;
+    frameEpochs.delete(key);
+    if (on) wantedHere.add(key); else wantedHere.delete(key);
+}
+/** Only what the stream says now. `getQuote` keeps the last trade and book
+ * after the subscription ends or the stream drops; these are left out here. */
+export function getLiveQuote(code: string): Pick<QuoteState, 'tick' | 'bidask'> {
+    if (status !== 'live') return {};
+    const q = quotes.get(code);
+    const live = (type: string) => {
+        const key = subscriptionKey(code, type);
+        return (subscriptionRegistry.has(key) || wantedHere.has(key)) && frameEpochs.get(key) === connectionEpoch;
+    };
+    return { ...(q?.tick && live('Tick') ? { tick: q.tick } : {}), ...(q?.bidask && live('BidAsk') ? { bidask: q.bidask } : {}) };
 }
 
 /** Bodies replayed after a reconnect (diagnostics / tests). */
