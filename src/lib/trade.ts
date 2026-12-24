@@ -438,6 +438,8 @@ export async function placeStockExitByShares(
          * （實測審查發現：平倉 1500 股只會念出零股那筆，還少了「平倉」）。
          */
         voiceLabel?: string;
+        /** 確認之後、送出第一筆之前的非同步最後檢查；丟出錯誤就一筆都不送 */
+        afterConfirm?: () => Promise<void>;
         /** 按下當下記好的伺服器模式閘門；缺省為現在 */
         serverMode?: ServerModeGuard;
     },
@@ -483,6 +485,13 @@ export async function placeStockExitByShares(
         undefined,
         serverMode,
     );
+    if (opts?.afterConfirm) {
+        try {
+            await opts.afterConfirm();
+        } catch (e) {
+            throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
+        }
+    }
     assertTradingLive();
     if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
     if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
