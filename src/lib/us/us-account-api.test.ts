@@ -59,6 +59,13 @@ describe('normalization', () => {
         ]);
         expect(rows.map(r => r.net_amount)).toEqual(['512.25', '-1100.5']);
     });
+
+    it('keeps each settlement currency and never guesses a missing one (#745)', () => {
+        const row = { trade_date: '2026-12-24', settlement_date: '2026-12-28', net_amount: '-16258' };
+        const rows = api.normalizeSettlements([{ ...row, currency: 'TWD' }, { ...row, currency: 'USD' }, row, { ...row, currency: null }]);
+        expect(rows.map(r => r.currency)).toEqual(['TWD', 'USD', '', '']);
+        expect(rows[0]!.net_amount).toBe('-16258');
+    });
 });
 
 describe('unavailable service', () => {

@@ -8,7 +8,7 @@
 //   POST /portfolio/list_dividends       {account…, begin_date, end_date, region:"US"} → IntlDividend[]（beta；!509 改名 withholding_tax）
 //   POST /portfolio/position_detail      {account…, detail_id(數字), region:"US"} → IntlPositionDetail[]（beta）
 // 金額／數量都是 decimal 字串（舊版 sw 可能給數字，一律轉字串），日期是 YYYY-MM-DD。
-// 金額一律 USD，絕不和台幣相加。BC gtrade 未部署時回 503：當成「尚未開放」，不是錯誤。
+// 金額的幣別看各列的 currency，不同幣別絕不相加。BC gtrade 未部署時回 503：當成「尚未開放」，不是錯誤。
 
 import type { Account } from '../types/portfolio';
 import type { Action } from '../types/order';
@@ -31,6 +31,7 @@ export interface IntlSettlement {
     settlement_date: string;
     /** 含費用的淨額：正＝入帳、負＝扣款 */
     net_amount: string;
+    /** 實際交割幣別（台幣交割是 TWD）；API 沒給時是空字串＝未知，不猜 */
     currency: string;
 }
 
@@ -114,7 +115,7 @@ export function normalizeBalance(raw: unknown): IntlAccountBalance | null {
 export function normalizeSettlements(raw: unknown): IntlSettlement[] {
     return rows(raw).map(r => ({
         account_type: 'H' as const, trade_date: str(r.trade_date), settlement_date: str(r.settlement_date),
-        net_amount: dec(r.net_amount), currency: str(r.currency) || 'USD',
+        net_amount: dec(r.net_amount), currency: str(r.currency),
     })).sort((a, b) => a.settlement_date.localeCompare(b.settlement_date) || a.trade_date.localeCompare(b.trade_date));
 }
 

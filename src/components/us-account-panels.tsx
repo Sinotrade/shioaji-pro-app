@@ -5,7 +5,8 @@
 // - UsTodayPnlSection：帳務分頁的美股今日已實現損益（美東交易日；同台股今日區塊的互動）
 // - UsPositionDetail：庫存列展開的取得批次明細
 //
-// 金額一律 USD decimal 字串，絕不和台幣相加。服務未開放（503）顯示一行狀態，
+// 金額是 decimal 字串，不同幣別絕不相加、不換匯，也不和台股帳務加總。餘額與未交割款
+// 依 API 的 currency 顯示（台幣交割帳戶的未交割款是 TWD），損益與股利是 USD。服務未開放（503）顯示一行狀態，
 // 不跳錯誤。多帳戶批次查詢見 lib/us/us-account-batch.ts：同一批只用一種伺服器
 // 模式；某帳戶失敗時保留它上次的資料並標示，合計只算這次成功的帳戶。
 
@@ -14,7 +15,7 @@ import { Fragment, useCallback, useEffect, useState, useSyncExternalStore, type 
 import { useQuery } from '../hooks/use-query';
 import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
-import { decAdd, decCompare, decRound, fmtDec, fmtUsAvgPrice } from '../lib/us/decimal';
+import { decAdd, decCompare, decFractionDigits, decRound, fmtDec, fmtUsAvgPrice } from '../lib/us/decimal';
 import {
     fetchUsBalance,
     fetchUsDividends,
@@ -46,6 +47,7 @@ import {
     type PerAccount,
 } from '../lib/us/us-account-batch';
 import { TW_POSITION_DETAIL_MISMATCH } from '../lib/tw-account-detail';
+import { fmtNum, fmtSigned } from '../lib/utils/format';
 import { dateStrOffset } from '../lib/utils/kbars';
 import { getServerModeVersion, subscribeServerInfo } from '../lib/server-info-store';
 import { msToNextUsBoundary } from '../lib/us/us-session-view';
@@ -62,24 +64,44 @@ const acctKey = (a: Account) => `H:${a.broker_id}:${a.account_id}`;
 const usd = (v: string | null | undefined, priv: boolean) => (v === null || v === undefined || v === '' ? '—' : `${maskMoney(fmtDec(decRound(v, 2), { minFraction: 2, maxFraction: 2 }), priv)} USD`);
 const signedUsd = (v: string | null | undefined, priv: boolean) => (v === null || v === undefined || v === '' ? '—' : `${maskMoney(fmtUsPnl(v), priv)} USD`);
 
+/** 依 API 的幣別顯示。USD 固定兩位；其他幣別同台股交割款（整數、千分位跟設定），API 有小數就照原位數列出，不四捨五入 */
+function moneyOf(v: string | null, currency: string, priv: boolean, signed = false): string {
+    if (v === null || v === '') return '—';
+    if (currency === 'USD') return signed ? signedUsd(v, priv) : usd(v, priv);
+    const digits = decFractionDigits(v);
+    // 解析不了（-1）和 USD 一樣顯示「—」；負的位數傳給格式函式會拋 RangeError
+    const text = digits < 0 ? '—' : signed ? fmtSigned(v, digits) : fmtNum(Number(v), { max: digits });
+    return `${maskMoney(text, priv)} ${currency || '幣別未知'}`;
+}
+
+/** 未交割合計：每種幣別一筆，依幣別代碼排序，幣別未知（空字串）放最後 */
+function pendingByCurrency(settlements: IntlSettlement[]): [currency: string, total: string | null][] {
+    const totals = new Map<string, string | null>();
+    for (const { currency, net_amount } of settlements) {
+        const sum = totals.get(currency) ?? null;
+        totals.set(currency, decAdd(sum ?? '0', net_amount) ?? sum);
+    }
+    return [...totals].sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+}
+
 export const US_PARTIAL_FAILURE = '部分帳戶查詢失敗，合計不含這些帳戶';
 const STALE_MARK = '（上次查詢）';
 
-function UsHeader({ title, note }: { title: string; note?: string }) {
+function UsHeader({ title }: { title: string }) {
     return (
         <div className={dock.usNote}>
             <span className={dock.usTag}>美股</span>
             <span>{title}</span>
-            {note && <span>{note}</span>}
         </div>
     );
 }
 
-function FundRow({ label, value, dir }: { label: string; value: string; dir?: 'up' | 'down' | 'flat' }) {
+function FundRow({ label, value, dir }: { label: ReactNode; value: string; dir?: 'up' | 'down' | 'flat' }) {
     return (
-        <div className={dock.fundRow}>
-            <span className={dock.fundLabel}>{label}</span>
-            <span className={`${dock.fundValue} ${dir ? panel.dirText[dir] : ''}`}>{value}</span>
+        // 放不下時金額整個換到下一行靠右，幣別不會被切掉
+        <div className={dock.fundRow} style={{ flexWrap: 'wrap', rowGap: 0 }}>
+            <span className={dock.fundLabel} style={{ whiteSpace: 'normal' }}>{label}</span>
+            <span className={`${dock.fundValue} ${dir ? panel.dirText[dir] : ''}`} style={{ marginLeft: 'auto' }}>{value}</span>
         </div>
     );
 }
@@ -116,7 +138,7 @@ export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; 
     const unavailable = !!data && allUnavailable(data.balance) && allUnavailable(data.settlements);
     return (
         <section aria-label='美股帳務' className={dock.acctSection}>
-            <UsHeader title='美股帳務（USD）' note='不和台幣合計' />
+            <UsHeader title='美股帳務' />
             {accounts.length === 0 ? null
                 : !data ? <div className={dock.usNote} role='status'>{error ? usAccountErrorText(error) : loading ? '美股帳務查詢中…' : ' '}</div>
                 : unavailable ? <div className={dock.usNote} role='status'>{US_ACCOUNT_UNAVAILABLE}</div>
@@ -131,8 +153,6 @@ export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; 
                             const balance = rowsOf(b);
                             const settlements = rowsOf(st);
                             const held = balance ? usHeldAmount(balance) : null;
-                            let pending: string | null = null;
-                            for (const s of settlements ?? []) pending = decAdd(pending ?? '0', s.net_amount) ?? pending;
                             const failNote = (r: PerAccount<unknown>) => (r.state === 'stale' ? `${STALE_MARK}更新失敗：${r.error}` : '');
                             return (
                                 <Fragment key={acctKey(account)}>
@@ -140,9 +160,9 @@ export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; 
                                     {balance ? (
                                         <>
                                             {b.state === 'stale' && <div className={dock.usNote} role='status'>{failNote(b)}</div>}
-                                            <FundRow label='帳戶餘額' value={usd(balance.balance, privMoney)} />
-                                            <FundRow label='可下單金額' value={usd(balance.buying_power, privMoney)} />
-                                            <FundRow label='委託圈存' value={usd(held, privMoney)} />
+                                            <FundRow label='帳戶餘額' value={moneyOf(balance.balance, balance.currency, privMoney)} />
+                                            <FundRow label='可下單金額' value={moneyOf(balance.buying_power, balance.currency, privMoney)} />
+                                            <FundRow label='委託圈存' value={moneyOf(held, balance.currency, privMoney)} />
                                         </>
                                     ) : <FundRow label='帳戶餘額' value={b.state === 'unavailable' ? US_ACCOUNT_UNAVAILABLE : b.state === 'error' ? b.error : '—'} />}
                                     {settlements ? (
@@ -150,12 +170,21 @@ export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; 
                                             {st.state === 'stale' && <div className={dock.usNote} role='status'>{failNote(st)}</div>}
                                             {settlements.length === 0 ? <FundRow label='未交割款' value='無' /> : (
                                                 <>
-                                                    <FundRow label='未交割合計' value={signedUsd(pending, privMoney)} dir={usAmountDir(pending)} />
-                                                    {settlements.map(s => (
+                                                    {pendingByCurrency(settlements).map(([currency, total]) => (currency
+                                                        ? <FundRow key={currency} label='未交割合計' value={moneyOf(total, currency, privMoney, true)} dir={usAmountDir(total)} />
+                                                        // 幣別未知的款項彼此也可能不同幣別，不加總
+                                                        : <FundRow key='unknown' label='未交割合計' value='幣別未知，不合計' />
+                                                    ))}
+                                                    {settlements.map((s, row) => (
                                                         <FundRow
-                                                            key={`${s.trade_date}:${s.settlement_date}:${s.net_amount}`}
-                                                            label={`${s.settlement_date} 交割（${s.trade_date} 成交）`}
-                                                            value={signedUsd(s.net_amount, privMoney)}
+                                                            // 純顯示列用順序當 key：同日同額的款項可能不只一筆，也可能不同幣別
+                                                            key={row}
+                                                            label={<>
+                                                                <span className={dock.fundLabel}>{`${s.settlement_date} 交割`}</span>
+                                                                <wbr />
+                                                                <span className={dock.fundLabel}>{`（${s.trade_date} 成交）`}</span>
+                                                            </>}
+                                                            value={moneyOf(s.net_amount, s.currency, privMoney, true)}
                                                             dir={usAmountDir(s.net_amount)}
                                                         />
                                                     ))}
@@ -214,7 +243,7 @@ export function UsRealizedPnlSection({ accounts, days = 30 }: { accounts: Accoun
 
     return (
         <section aria-label='美股已實現損益' className={dock.acctSection}>
-            <UsHeader title={`美股 ${days} 日已實現損益（USD）`} note='不和台幣合計' />
+            <UsHeader title={`美股 ${days} 日已實現損益（USD）`} />
             {!data ? <div className={dock.usNote} role='status'>{error ? usAccountErrorText(error) : loading ? '美股損益查詢中…' : ' '}</div>
                 : unavailable ? <div className={dock.usNote} role='status'>{US_ACCOUNT_UNAVAILABLE}</div>
                 : (
@@ -392,7 +421,7 @@ export function UsTodayPnlSection({ accounts }: { accounts: Account[] }) {
 
     return (
         <section aria-label='美股今日已實現損益' className={dock.acctSection}>
-            <UsHeader title={`今日已實現損益（USD，美東 ${today.slice(5).replace('-', '/')}）`} note='不和台幣合計' />
+            <UsHeader title={`今日已實現損益（USD，美東 ${today.slice(5).replace('-', '/')}）`} />
             {body}
             {/* 部分帳戶失敗：合計不含它們（它們上次的列標「上次查詢」） */}
             {data && (partial || (failed && rows.length > 0)) && (

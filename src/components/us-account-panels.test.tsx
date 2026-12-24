@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({
     balance: vi.fn(), settlements: vi.fn(), pnl: vi.fn(), pnlDetail: vi.fn(), dividends: vi.fn(), posDetail: vi.fn(),
 }));
-vi.mock('../lib/privacy', () => ({ usePrivacyMode: () => false, usePrivacyMoney: () => false, maskAccountId: (id: string) => id, maskMoney: (t: string) => t }));
 vi.mock('../lib/us/us-account-api', async () => {
     const real = await vi.importActual<typeof import('../lib/us/us-account-api')>('../lib/us/us-account-api');
     return {
@@ -19,7 +18,8 @@ vi.mock('../lib/us/us-account-api', async () => {
 import { nyToday, US_PARTIAL_FAILURE, US_POSITION_DETAIL_MISMATCH, UsAccountSection, UsPositionDetail, UsRealizedPnlSection, UsTodayPnlSection } from './us-account-panels';
 import { notifyUsDealSettled, requestUsAccountRefresh, resetUsAccountBatchForTest } from '../lib/us/us-account-batch';
 import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
-import { usAccountErrorKind } from '../lib/us/us-account-api';
+import { normalizeSettlements, usAccountErrorKind } from '../lib/us/us-account-api';
+import { setPrivacyMode, setPrivacyMoney } from '../lib/privacy';
 
 const H = { account_type: 'H', person_id: 'P', broker_id: '9A95', account_id: '0000001', signed: true, username: 'u' };
 const H2 = { ...H, account_id: '0000002' };
@@ -59,6 +59,83 @@ it('lists balance, buying power, held amount and unsettled amounts in USD', asyn
     expect(t).toContain('未交割合計-588.25 USD');
     expect(t).toContain('2026-11-18 交割（2026-11-17 成交）-1,100.50 USD');
     expect(t).not.toContain('TWD');
+});
+
+describe('unsettled amounts follow the API currency (#745)', () => {
+    const row = (net_amount: string, currency?: string | null, day = '28') => ({ trade_date: '2026-12-24', settlement_date: `2026-12-${day}`, net_amount, currency });
+    // 走真的正規化，缺值案例才等於 API 實際回應
+    const show = async (rows: unknown[], balanceCurrency = 'USD') => {
+        m.balance.mockResolvedValue({ account_type: 'H', currency: balanceCurrency, balance: '10000', buying_power: '7500.5' });
+        m.settlements.mockResolvedValue(normalizeSettlements(rows));
+        await mount(createElement(UsAccountSection, { accounts: [acct()] }));
+        return all();
+    };
+    const totals = () => view!.root.findAll(n => n.type === 'div' && n.children.length === 2 && text(n).startsWith('未交割合計')).map(text);
+    afterEach(() => { setPrivacyMode(false); setPrivacyMoney(false); });
+
+    it('all TWD: one TWD total, whole dollars, decimals from the API are kept', async () => {
+        const t = await show([row('-16258', 'TWD'), row('6480.5', 'TWD', '29')]);
+        expect(totals()).toEqual(['未交割合計-9,777.5 TWD']);
+        expect(t).toContain('2026-12-28 交割（2026-12-24 成交）-16,258 TWD');
+        expect(t).toContain('2026-12-29 交割（2026-12-24 成交）+6,480.5 TWD');
+        expect(t).toContain('美股美股帳務[美]'); // 標題沒有幣別，也沒有副註
+    });
+
+    it('mixed currencies: one total each in a fixed order, never added together', async () => {
+        const rows = [row('-1000.5', 'USD'), row('-16258', 'TWD'), row('-200', 'CAD'), row('100', 'USD', '29')];
+        const want = ['未交割合計-200 CAD', '未交割合計-16,258 TWD', '未交割合計-900.50 USD'];
+        await show(rows);
+        expect(totals()).toEqual(want);
+        await act(async () => view?.unmount());
+        seq++;
+        await show([...rows].reverse());
+        expect(totals()).toEqual(want);
+    });
+
+    it('same day and amount in two currencies render as two rows without a duplicate key', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const t = await show([row('-500', 'TWD'), row('-500', 'USD'), row('-500', 'USD')]);
+        expect(t.match(/成交）-500 TWD/g)).toHaveLength(1);
+        expect(t.match(/成交）-500\.00 USD/g)).toHaveLength(2);
+        expect(error.mock.calls.flat().join(' ')).not.toContain('same key');
+        error.mockRestore();
+    });
+
+    it('missing currency: marked unknown, left out of every total', async () => {
+        const t = await show([row('-1000.5', 'USD'), row('-300'), row('-400', null), row('-50', '')]);
+        expect(totals()).toEqual(['未交割合計-1,000.50 USD', '未交割合計幣別未知，不合計']);
+        for (const amount of ['300', '400', '50']) expect(t).toContain(`成交）-${amount} 幣別未知`);
+        expect(t).not.toContain('300.00 USD');
+    });
+
+    it('masks amounts of every currency, and the account number', async () => {
+        setPrivacyMode(true);
+        setPrivacyMoney(true);
+        const t = await show([row('-1000.5', 'USD'), row('-16258', 'TWD'), row('-300')]);
+        expect(totals()).toEqual(['未交割合計••••• TWD', '未交割合計••••• USD', '未交割合計幣別未知，不合計']);
+        for (const unit of ['TWD', 'USD', '幣別未知']) expect(t).toContain(`成交）••••• ${unit}`);
+        expect(t).toContain('帳戶餘額••••• USD');
+        expect(t).not.toMatch(/16,?258|1,?000\.5|300|10,?000|7,?500|2,?499/);
+        expect(t).not.toContain(acct().account_id);
+    });
+
+    it('unreadable amounts show a dash with the currency, as USD does, instead of crashing', async () => {
+        const t = await show(['TWD', 'USD', undefined].flatMap(c => ['1e5', 1e-7, '.5'].map(v => row(v as string, c))));
+        for (const unit of ['TWD', 'USD', '幣別未知']) expect(t.split(`成交）— ${unit}`)).toHaveLength(4);
+        await act(async () => view?.unmount());
+        seq++;
+        m.balance.mockResolvedValue({ account_type: 'H', currency: 'TWD', balance: '1e5', buying_power: '.5' });
+        await mount(createElement(UsAccountSection, { accounts: [acct()] }));
+        expect(all()).toContain('帳戶餘額— TWD');
+        expect(all()).toContain('可下單金額— TWD');
+    });
+
+    it('balance rows use the currency the API returned', async () => {
+        const t = await show([], 'TWD');
+        expect(t).toContain('帳戶餘額10,000 TWD');
+        expect(t).toContain('可下單金額7,500.5 TWD');
+        expect(t).toContain('委託圈存2,499.5 TWD');
+    });
 });
 
 it('reports its query status (time, partial failure) to the dock status line', async () => {
@@ -261,7 +338,6 @@ describe('UsTodayPnlSection', () => {
         expect(m.pnl).toHaveBeenCalledWith(expect.objectContaining({ account_type: 'H' }), '2026-11-20', '2026-11-20');
         let t = all();
         expect(t).toContain('今日已實現損益（USD，美東 11/20）');
-        expect(t).toContain('不和台幣合計');
         expect(t).toContain('+12.31 USD');
         expect(t).toContain('2 筆');
         expect(t).not.toContain('999');
