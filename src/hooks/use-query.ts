@@ -52,8 +52,9 @@ import.meta.hot?.dispose(() => stopServerInfo?.());
 
 const empty: Result<unknown> = { error: null, loading: false, updatedAt: null };
 
-/** Session snapshot shared by scope; only first use and manual refresh query.
- * No focus/reconnect/timer refresh, no queued clicks, and failed refreshes keep data.
+/** Session snapshot shared by scope; only first use and refresh() query.
+ * No focus/reconnect/timer refresh of its own (the scanner ranking adds one with
+ * useAutoRefresh), no queued clicks, and failed refreshes keep data.
  */
 export function useQuery<T>(fetcher: () => Promise<T>, key: string, enabled = true, accounts?: readonly Account[]) {
     const accountScope = accounts?.map(a => `${a.account_type}:${a.broker_id}:${a.account_id}`).join('|');

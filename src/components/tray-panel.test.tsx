@@ -3,12 +3,12 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const m = vi.hoisted(() => ({ items: [] as unknown[], loading: false, retryLoad: vi.fn(), useQuote: vi.fn(), emit: vi.fn() }));
+const m = vi.hoisted(() => ({ items: [] as unknown[], loading: false, retryLoad: vi.fn(), useQuote: vi.fn(), emit: vi.fn(), refreshMovers: vi.fn(), movers: { updatedAt: 1 as number | null, error: null as string | null } }));
 vi.mock('../hooks/use-watchlist', () => ({
     useWatchlist: () => ({ items: m.items, loading: m.loading, loadError: null, retryLoad: m.retryLoad }),
 }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: m.useQuote }));
-vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ data: [], loading: false, error: null, updatedAt: 1, refresh: vi.fn() }) }));
+vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ data: [], loading: false, ...m.movers, refresh: m.refreshMovers }) }));
 vi.mock('../lib/trading-state', () => ({
     useTradingState: () => ({ positions: [], queries: { positions: { updatedAt: 1, error: null, needsReconcile: false, reasons: [] } } }),
 }));
@@ -182,4 +182,28 @@ it('puts the product logo in front of each watchlist row, following the logo swi
     await render();
     expect(view!.root.findAllByType(SymbolLogo)).toHaveLength(0);
     expect(text(row('2330'))).toBe('2330台積電SPARK1,010+1.00%');
+});
+
+// 排行：打開小視窗時名次舊了才重查；沒打開、剛查過、流量用完都不查
+it.each([
+    ['盤中超過 60 秒', '10:00:00', '10:02:00', null, 'visible', 1],
+    ['盤中 60 秒內', '10:00:00', '10:00:30', null, 'visible', 0],
+    ['沒有打開', '10:00:00', '10:02:00', null, 'hidden', 0],
+    ['流量用完', '10:00:00', '10:02:00', '今日 API 查詢流量已用完', 'visible', 0],
+    ['收盤後第一次打開，資料是盤中的', '10:00:00', '15:00:00', null, 'visible', 1],
+    ['收盤後已經查過', '14:00:00', '15:00:00', null, 'visible', 0],
+    ['上次沒查到', null, '10:02:00', '排行尚未取得', 'visible', 1],
+] as const)('refreshes the ranking when the tray is shown: %s', async (_name, at, now, error, visibilityState, times) => {
+    const taipei = (time: string) => new Date(`2026-12-21T${time}+08:00`).getTime();
+    vi.useFakeTimers({ toFake: ['Date'], now: taipei(now) });
+    m.items = [tw];
+    // 排行預設不顯示，要在小視窗的設定打開
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'sj-pro-tray-sections' ? '["movers"]' : null, setItem: () => undefined });
+    m.movers = { updatedAt: at && taipei(at), error };
+    try {
+        await render();
+        (document as unknown as { visibilityState: string }).visibilityState = visibilityState;
+        await act(async () => { window.dispatchEvent(new Event('focus')); });
+        expect(m.refreshMovers).toHaveBeenCalledTimes(times);
+    } finally { m.movers = { updatedAt: 1, error: null }; vi.useRealTimers(); }
 });
