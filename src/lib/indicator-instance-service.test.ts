@@ -1,3 +1,5 @@
+import { CustomFeed } from './custom-compute';
+import { runCustom } from './custom-runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEF_BY_TYPE } from './indicator-defs';
 import { customType, deleteCustom, saveCustom } from './custom-indicators';
@@ -130,7 +132,7 @@ describe('IndicatorInstanceService', () => {
         expect(service.resolvePanel('b')).toBe('b');
     });
 
-    it('mounts and retunes a custom chart definition against a hand-calculated numeric oracle', () => {
+    it('mounts and retunes a custom chart definition against a hand-calculated numeric oracle', async () => {
         const { service } = setup();
         saveCustom({ id: 'numeric-oracle', name: 'Oracle', short: 'OR', desc: '', category: 'overlay',
             params: [{ key: 'period', label: 'Period', min: 1, max: 10, def: 2 }],
@@ -138,9 +140,14 @@ describe('IndicatorInstanceService', () => {
             source: 'plot("mean", ta.sma(close, p.period));', updatedAt: 1 });
         const receipt = service.mount('a', customType('numeric-oracle'), { period: 2 });
         const bars = [2, 4, 8, 10].map((close, i) => ({ time: 1000 + i * 60, open: close, high: close, low: close, close, volume: 100 }));
-        const compute = () => DEF_BY_TYPE.get(receipt.instance.type)!.compute(bars, service.snapshot('a').instances[0]!.params).mean;
-        expect(compute()).toEqual([{ time: 1000 }, { time: 1060, value: 3 }, { time: 1120, value: 6 }, { time: 1180, value: 9 }]);
+        const compute = () => new Promise(resolve => {
+            const read = () => feed.read(receipt.instance.id, DEF_BY_TYPE.get(receipt.instance.type)!, bars,
+                service.snapshot('a').instances[0]!.params, 'bars', 1).points.mean;
+            const feed = new CustomFeed(() => resolve(read()), async (...args) => runCustom(...args));
+            read();
+        });
+        expect(await compute()).toEqual([{ time: 1000 }, { time: 1060, value: 3 }, { time: 1120, value: 6 }, { time: 1180, value: 9 }]);
         service.update('a', receipt.instance.id, { params: { period: 3 } });
-        expect(compute()).toEqual([{ time: 1000 }, { time: 1060 }, { time: 1120, value: 14 / 3 }, { time: 1180, value: 22 / 3 }]);
+        expect(await compute()).toEqual([{ time: 1000 }, { time: 1060 }, { time: 1120, value: 14 / 3 }, { time: 1180, value: 22 / 3 }]);
     });
 });

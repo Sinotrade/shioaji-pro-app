@@ -120,6 +120,7 @@ import {
 } from './indicator-dialog';
 // side-effect import順序：custom-indicators 在 module 載入時就把已存的
 // 自訂指標註冊進 DEF_BY_TYPE，loadInstances() 的型別過濾才不會把它們丟掉
+import { CustomFeed } from '../lib/custom-compute';
 import { subscribeCustoms } from '../lib/custom-indicators';
 import type { IndicatorPoint } from '../lib/indicators';
 import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
@@ -1791,6 +1792,15 @@ export function CandleChart({
         };
     }, [isUs, usIndex, quoteKey, usPick]);
 
+    // 自訂指標在背景計算（custom-compute.ts）：算好了再重畫一次，出錯的寫在圖例上
+    const [customResultVer, setCustomResultVer] = useState(0);
+    const [customErrors, setCustomErrors] = useState<Record<string, string>>({});
+    const customFeedRef = useRef<CustomFeed | null>(null);
+    useEffect(() => () => {
+        customFeedRef.current?.close();
+        customFeedRef.current = null;
+    }, []);
+
     // 自訂指標增刪改 → 重算指標 effect；被刪掉的型別把殘留實例一併清掉
     const [customVer, setCustomVer] = useState(0);
     useEffect(
@@ -1864,6 +1874,8 @@ export function CandleChart({
             ) as SeriesDataItemTypeMap['Line'][];
 
         let paneIdx = 1;
+        const customIds = new Set<string>();
+        const errors: Record<string, string> = {};
         legendMetaRef.current = new Map();
         for (const inst of instances) {
             const def = DEF_BY_TYPE.get(inst.type);
@@ -1879,7 +1891,15 @@ export function CandleChart({
             }
             let out: Record<string, IndicatorPoint[]>;
             try {
-                out = def.compute(bars, params);
+                if (def.customSource !== undefined) {
+                    customFeedRef.current ??= new CustomFeed(() => setCustomResultVer((v) => v + 1));
+                    const res = customFeedRef.current.read(inst.id, def, bars, params, drawnKeyRef.current, dataVersion);
+                    customIds.add(inst.id);
+                    if (res.error) errors[inst.id] = res.error;
+                    out = res.points;
+                } else {
+                    out = def.compute(bars, params);
+                }
             } catch {
                 continue; // a bad param combination must not kill the chart
             }
@@ -2103,6 +2123,8 @@ export function CandleChart({
                 }
             }
         }
+        customFeedRef.current?.retain(customIds);
+        setCustomErrors((prev) => (JSON.stringify(prev) === JSON.stringify(errors) ? prev : errors));
         // restore the remembered proportions（stretch factor 精確還原，
         // 含主圖；px 只當第一次出現的 pane 的預設值用）
         try {
@@ -2164,7 +2186,7 @@ export function CandleChart({
             paneRoRef.current?.disconnect();
             paneRoRef.current = null;
         };
-    }, [dataVersion, instancesKey, themeKey, tf.minutes, customVer]);
+    }, [dataVersion, instancesKey, themeKey, tf.minutes, customVer, customResultVer]);
 
     const commitInstances = (list: IndicatorInstance[]) => {
         if (panelService && panelId && panelState) {
@@ -2669,7 +2691,13 @@ export function CandleChart({
                                             此時框停用
                                         </span>
                                     )}
-                                    {!dimmed && (
+                                    {!dimmed && customErrors[inst.id] && (
+                                        <span className={styles.legendError} title={customErrors[inst.id]}>
+                                            <TriangleAlert aria-hidden className={icon.inline} />
+                                            <span className={styles.legendErrorText}>{customErrors[inst.id]}</span>
+                                        </span>
+                                    )}
+                                    {!dimmed && !customErrors[inst.id] && (
                                         <span className={styles.legendVals}>
                                             {vals.map((v, i) => (
                                                 <span

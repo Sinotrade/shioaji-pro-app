@@ -1,6 +1,6 @@
 // src/lib/custom-runtime.ts — compile & run user-written indicator source.
-// Pure module (no DOM / app imports) shared by the chart (sync compute) and
-// the validation Web Worker. User code runs via new Function against a ctx
+// Pure module (no DOM / app imports), run only inside custom-worker.ts — never
+// call it from the main window. User code runs via new Function against a ctx
 // of bar arrays + the ta.* helpers; plot() / hline() collect the outputs.
 
 import * as ta from './ta';
