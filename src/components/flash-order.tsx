@@ -50,6 +50,7 @@ import {
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { displayBook } from '../lib/display-book';
 import { beforeOpen, sessionPrices } from '../lib/session-price';
+import { tradingDayTrade } from '../lib/trading-day-price';
 import { flashOrderSummary, loadFlashOrderDefault, normalizeChartOrder, saveFlashOrderDefault } from '../lib/chart-order-settings';
 import { OrderSettingsButton } from './chart-order-popover';
 import { useBookLock } from '../hooks/use-book-lock';
@@ -827,7 +828,8 @@ function FlashOrderTw({
         ? (oddTrade?.volume ?? 0)
         : quote?.tick ? quote.tick.volume : 0;
     // ladder centre: the shown unit's last trade, else the regular-lot price
-    const centerPrice = last ?? lotLast;
+    // 開盤到日盤第一筆成交之間用昨晚夜盤的成交（同一個交易日），只影響置中
+    const centerPrice = (odd ? last : null) ?? lotPrices.last ?? tradingDayTrade(contract, quote, latestSnapshot) ?? lotLast;
     // 選擇權夜盤不知道漲跌停：0＝不限制（#659）
     const { up: limitUp, down: limitDown, reference: sessionRef } = useSessionValues(contract);
 

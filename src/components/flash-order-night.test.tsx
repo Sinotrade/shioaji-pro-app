@@ -6,11 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../hooks/use-flash-ladder', () => ({ useFlashLadder: () => ({ marks: new Map(), protectedQty: 0, background: false }) }));
 import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
-const m = vi.hoisted(() => ({ place: vi.fn() }));
+const m = vi.hoisted(() => ({ place: vi.fn(), quote: undefined as unknown, latest: undefined as unknown }));
 const accounts: Account[] = [{ account_type: 'F', broker_id: 'BR', account_id: 'F1', signed: true, person_id: '', username: '' }];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: null, selectedFutures: accounts[0] }) }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
-vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: { close: 502 }, book: undefined }) }));
+vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: m.quote, snapshot: m.latest ? undefined : { close: 502 }, latest: m.latest, book: undefined }) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), placeQuickOrder: m.place, placeStockExitByShares: vi.fn() }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
@@ -33,6 +33,7 @@ const arm = async () => {
 
 beforeEach(() => {
     vi.useFakeTimers();
+    m.quote = undefined; m.latest = undefined;
     m.place.mockReset().mockResolvedValue({ order: { id: '1' } });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
@@ -67,4 +68,15 @@ it('a changed limit locks an armed ladder at once: the click that follows sends 
     expect(m.place).not.toHaveBeenCalled();
     await act(async () => { view.update(el(fut)); }); // 換回來也不會自己恢復
     expect(armed()).toBe(false);
+});
+
+it('from the day open to the first day trade the ladder centres on the trade of last night, not the reference (#712)', async () => {
+    at('2026-12-23T08:45:08');
+    const c = { ...TXO, code: 'TXO44000A7', reference: 152, limit_up: 4010, limit_down: 1, update_date: '2026-12-23' } as unknown as ContractInfo;
+    m.latest = { code: c.code, close: 112, change_price: -40, total_volume: 14, datetime: '2026-12-23T04:41:00' };
+    m.quote = { bidask: { code: c.code, date: '2026-12-23', time: '08:45:01', bid_price: ['110'], bid_volume: [1], ask_price: ['113'], ask_volume: [1] } };
+    await act(async () => { view = create(el(c)); });
+    await arm();
+    expect(prices()).toContain(112);
+    expect(prices()).not.toContain(152);
 });
