@@ -352,10 +352,10 @@ export const legendNote = style({
 export const legendError = style({
     display: 'inline-flex',
     alignItems: 'center',
-    gap: '3px',
+    gap: vars.space[1],
     minWidth: 0,
     fontFamily: vars.font.body,
-    fontSize: '0.62rem',
+    fontSize: vars.fontSize[1],
     color: vars.color.danger,
 });
 

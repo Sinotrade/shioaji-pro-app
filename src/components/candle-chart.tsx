@@ -2693,7 +2693,7 @@ export function CandleChart({
                                     )}
                                     {!dimmed && customErrors[inst.id] && (
                                         <span className={styles.legendError} title={customErrors[inst.id]}>
-                                            <TriangleAlert size={11} aria-hidden />
+                                            <TriangleAlert aria-hidden className={icon.inline} />
                                             <span className={styles.legendErrorText}>{customErrors[inst.id]}</span>
                                         </span>
                                     )}

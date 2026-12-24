@@ -3,6 +3,7 @@
 
 import { TriangleAlert } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { icon } from './controls.css';
 import * as styles from './pasted-code-notice.css';
 
 export function usePastedCodeNotice(): { onPaste: () => void; notice: ReactNode } {
@@ -11,7 +12,7 @@ export function usePastedCodeNotice(): { onPaste: () => void; notice: ReactNode 
         onPaste: () => setPasted(true),
         notice: pasted ? (
             <div className={styles.box} role='status'>
-                <TriangleAlert size={16} className={styles.icon} aria-hidden />
+                <TriangleAlert className={`${icon.md} ${styles.icon}`} aria-hidden />
                 <div>
                     <div className={styles.title}>貼上別人的程式碼前，請先確認來源</div>
                     它只能用 K 棒計算，不能連線或下單，但結果可能是錯的。

@@ -6,17 +6,17 @@ import { tint } from '../ui/tint';
 
 export const box = style({
     display: 'flex',
-    gap: '8px',
+    gap: vars.space[4],
     fontFamily: vars.font.body,
-    fontSize: '0.74rem',
+    fontSize: vars.fontSize[2],
     lineHeight: 1.6,
     color: vars.color.foreground,
     background: tint('warning', 0.08),
     border: `1px solid ${tint('warning', 0.4)}`,
     borderRadius: vars.radius.md,
-    padding: '8px 12px',
+    padding: `${vars.space[4]} ${vars.space[5]}`,
 });
 
-export const icon = style({ flex: 'none', marginTop: '2px', color: vars.color.warning });
+export const icon = style({ marginTop: vars.space[1], color: vars.color.warning });
 
 export const title = style({ fontWeight: 600 });
