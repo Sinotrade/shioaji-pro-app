@@ -1,9 +1,8 @@
 // src/lib/isolated-worker.ts — 執行使用者程式碼（自訂指標、回測策略）的背景執行緒。
 //
-// 一般 Worker 仍和 App 同源：能連網、能用 BroadcastChannel 對其他視窗說話、能 import() 網址，
-// 其中 import() 是語法，刪全域變數擋不掉。所以分三層：
-//   1. sandbox iframe（不給 allow-same-origin）：不同源，碰不到 App 的儲存空間與頻道。
-//   2. iframe 的 CSP（default-src 'none'）：Worker 繼承，所有網路連線與 import() 都載不到。
+// 這些程式碼只需要 K 棒做計算，所以分三層，每層都只留計算要用的東西：
+//   1. sandbox iframe（不給 allow-same-origin）：和 App 不同源。
+//   2. iframe 的 CSP（default-src 'none'）：Worker 繼承，載不到任何網址。
 //   3. Worker 裡只留計算需要的全域變數（ALLOWED_GLOBALS），其餘在使用者程式碼執行前刪掉。
 // 使用者程式碼只在 Worker 裡跑，不在 iframe 本身（桌面版的 iframe 可能被注入 App 的腳本）。
 // 隔離環境起不來就回報錯誤，不退回主執行緒。
