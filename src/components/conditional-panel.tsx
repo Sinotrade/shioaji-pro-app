@@ -177,7 +177,8 @@ function PriceCell({ row }: { row: CondRow }) {
 }
 
 function SideText({ side }: { side: CondRow['side'] }) {
-    return <span title={side.text} className={side.dir === 'Buy' ? styles.up : side.dir === 'Sell' ? styles.down : undefined}>{side.text}</span>;
+    const text = useRevealText()(side.text);
+    return <span title={text} className={side.dir === 'Buy' ? styles.up : side.dir === 'Sell' ? styles.down : undefined}>{text}</span>;
 }
 
 function AccountText({ row }: { row: CondRow }) {
@@ -282,7 +283,7 @@ function RowActions({ row, expanded, onToggle, compact }: {
             await ensureServerMode(captureServerMode(), { notDone: '沒有再平倉' });
             if (currentProtectionEnv() !== src.leftover.env) throw new Error('伺服器或模擬／正式模式與全平時不同，未送出');
             if (isCloseUnknown(o, src.leftover.env)) throw new Error('前一張平倉結果不明，請先核對委託；未送出');
-            const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account });
+            const r = await runFlatten({ type: 'code', codes: [o.code], account: o.account }, o.doubt ? { confirmed: [o] } : {});
             if (r.remaining.length || r.notSent.length || r.cancelFailed.length) throw new Error(flattenSummary(r));
         }, '已再次平倉');
     };
@@ -592,7 +593,7 @@ function Expanded({ row, onClose }: { row: CondRow; onClose: () => void }) {
                 <div className={styles.paneTitle}>
                     {src.type === 'pendingConfirm' ? <TriangleAlert size={13} aria-hidden /> : <Pencil size={13} aria-hidden />}
                     {editTitle(row)}
-                    <span className={styles.muted} style={{ fontWeight: 400 }}>{row.side.text} · <AccountText row={row} /></span>
+                    <span className={styles.muted} style={{ fontWeight: 400 }}>{reveal(row.side.text)} · <AccountText row={row} /></span>
                 </div>
                 <div className={`${styles.statusFull} ${styles.tone[row.status.tone]}`} data-testid='cond-status-full'>{reveal(row.status.text)}</div>
                 {left}

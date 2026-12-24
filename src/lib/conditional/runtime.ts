@@ -16,7 +16,8 @@ import { SHARED_ORDERS_PARTIAL } from '../shared-order';
 import { notify } from '../trade';
 import { getDisplayTriggers, getExits, onTimedFlatten, removeTriggerStrict, setTriggerGroup, setTriggerPaused, type TriggerOrder } from '../trigger-engine';
 import type { AccountRef } from '../bracket-core';
-import { executeFlatten, inScope, quantityText, type FlattenResult, type FlattenScope } from './flatten';
+import { executeFlatten, inScope, quantityText, type FlattenHooks, type FlattenResult, type FlattenScope } from './flatten';
+import { doubtText } from './flatten-text';
 import { recordFlattenLeftovers } from './flatten-leftovers';
 export { remainingScopes } from './flatten-text';
 import { getConditionalSettings } from './settings';
@@ -82,6 +83,7 @@ export function flattenSummary(r: FlattenResult): string {
 export function remainingText(r: Pick<FlattenResult, 'remaining'>): string[] {
     return (r.remaining ?? []).map(o => o.unconfirmed
         ? `${o.code} 平倉結果未能確認，請到持倉核對`
+        : o.doubt ? `${o.code} ${doubtText(o)}`
         : `${o.code} 仍有 ${o.action === 'Sell' ? '多單' : '空單'} ${secretMoney(quantityText(o.market, o.quantity))} 未平倉`);
 }
 
@@ -135,15 +137,18 @@ let unsettled: { account: AccountRef; code: string; at: number }[] = [];
 let engineBusyAt = 0;
 export const FLATTEN_SETTLE_MS = 3000;
 
+/** `confirmed`: closes the user confirmed though recent fills may be missing from the positions. */
+type FlattenOptions = Pick<FlattenHooks, 'confirmed'>;
+
 /** Pressed by the user: with the mode unknown nothing is touched (stops stay armed) until /info has
  * confirmed the same mode. A 收盤前平倉 (automatic) does not come through here. */
-export async function runFlatten(scope: FlattenScope): Promise<FlattenResult> {
+export async function runFlatten(scope: FlattenScope, options: FlattenOptions = {}): Promise<FlattenResult> {
     await ensureServerMode(captureServerMode(), { notDone: '沒有刪單也沒有平倉，條件單照舊' });
-    return flattenNow(scope) as Promise<FlattenResult>; // only a 收盤前平倉 can be off
+    return flattenNow(scope, undefined, options) as Promise<FlattenResult>; // only a 收盤前平倉 can be off
 }
 
 /** `timed`: a 收盤前平倉 set for `at`; `begin` as in onTimedFlatten (null: resolves null, nothing done). */
-async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () => number | null }): Promise<FlattenResult | null> {
+async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () => number | null }, options: FlattenOptions = {}): Promise<FlattenResult | null> {
     let env = currentProtectionEnv();
     const r = await exclusively(async () => {
         // one 全平並取消 at a time with the background engine's 收盤前平倉 too
@@ -159,7 +164,7 @@ async function flattenNow(scope: FlattenScope, timed?: { at: number; begin: () =
             if (closeAt === null) return null;
             env = currentProtectionEnv();
             return await executeFlatten(scope, { stopConditional: canClose => stopConditionalInScope(scope, canClose), waitInFlight: () => waitInFlight(scope),
-                stillOwned: stillHoldingFlatten,
+                stillOwned: stillHoldingFlatten, ...options,
                 ...(timed && closeAt !== undefined ? {
                     closed: () => Date.now() >= closeAt,
                     // what an earlier run left unknown while this one waited is never closed twice

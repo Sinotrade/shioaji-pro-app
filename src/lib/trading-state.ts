@@ -21,7 +21,8 @@ import { projectOrderReport, projectTradeDeal } from './order-projection';
 import { noteOrderReport } from './order-trace';
 import { onOrderCodeHintsChanged, orderCodeHint } from './order-code-hints';
 import { adoptLedgerSnapshot, LEDGER_TRUST_MS, ledgerDealInRows, noteLedgerDeal, resetPositionLedger } from './position-ledger';
-import { noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, stockDealsMissed } from './stock-holdings';
+import { noteExchangeTime, noteStockDeal, noteStockRead, resetStockHoldings, settleStockRows, stockDealsMissed } from './stock-holdings';
+import { noteListedDeals } from './conditional/position-reads';
 import { stockOrderRequestPending } from './stock-order-conditions';
 import { parseEventId, reportLedger } from './report-ledger';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
@@ -1114,6 +1115,7 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                         const startedAt = Date.now();
                         const trades = await timed(`${accountLabel(account, accounts)} orders`, () => fetchTrades(account.account_type as 'S' | 'F', queryAccount(account), { refresh: true }));
                         queryAccount(account);
+                        if (account.account_type === 'S') noteListedDeals(account, trades);
                         const awaiting = ordersAwaitedByDeals(account);
                         // A kept (not rebuilt) view resolves nothing.
                         if (!mergeOrders(account, trades, accounts, problems.orders)) { ordersOk = false; failed.add('orders'); }
@@ -1897,6 +1899,7 @@ function start() {
         ensurePositionEnvironment();
         eventSequence++;
         noteOrderChange();
+        if (report.market === 'stock' && report.kind === 'deal' && report.ts) noteExchangeTime(report.ts * 1000);
         if (queryEvents && queryEvents.length >= 1000) queryOverflow = true;
         // A nonempty ID outside the supported v1 format cannot show gaps; keep
         // the report but say so. Empty IDs (pre-1.7.6/history) use legacy paths.
@@ -2034,6 +2037,8 @@ function start() {
         gapTimers.add(timer);
     });
     const stopTicks = onAnyTick(tick => {
+        // day ticks of the Taiwan market only: their date is the calendar's
+        if (!tick.us && tick.time >= '08:45' && tick.time < '14:30') noteExchangeTime(Date.parse(`${tick.date.replaceAll('/', '-')}T${tick.time.slice(0, 8)}+08:00`));
         const price = Number(tick.close);
         if (!Number.isFinite(price) || price <= 0 || tick.simtrade) return;
         if (lastTicks.size >= 2000 && !lastTicks.has(tick.code)) lastTicks.clear();

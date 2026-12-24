@@ -54,6 +54,20 @@ const reads = new Map<string, Read[]>();
 const deals = new Map<string, Map<string, Reported>>();
 /** Every deal since then (performance.now()) was reported here. */
 let completeFrom = 0;
+/** The latest time of the exchange heard of (ms), and when (performance.now()). */
+let exchange = { time: 0, got: 0 };
+
+/** A tick or a stock deal states the exchange's time: it is at least that now.
+ * Only of the day session: one wrong time ahead would stay the latest. */
+export function noteExchangeTime(time: number): void {
+    const got = performance.now(), minute = Math.floor(time / 60_000 + 8 * 60) % 1440;
+    if (!(minute >= 8 * 60 + 45 && minute < 14 * 60 + 30)) return;
+    if (!exchange.time ? time > 0 : time > exchange.time + got - exchange.got) exchange = { time, got };
+}
+
+/** By then (performance.now()) a deal of `ts` was done for certain, whatever
+ * the computer's clock says; Infinity: no exchange time was heard of. */
+export const dealDoneBy = (ts: number): number => exchange.time ? exchange.got + ts - exchange.time : Infinity;
 
 const ownerKey = (a: Owner) => `${a.account_type}:${a.broker_id}:${a.account_id}`;
 const condOf = (r: Row) => r.cond || 'Cash';
@@ -67,6 +81,7 @@ export function resetStockHoldings(): void {
     reads.clear();
     deals.clear();
     completeFrom = 0;
+    exchange = { time: 0, got: 0 };
 }
 
 /** Positions of a stock account, asked for at `asked` (performance.now()) and just answered. */
@@ -107,7 +122,7 @@ function heldOf(rows: readonly Row[], code: string, cond: string): number | null
 }
 
 /** The usable reads of an account today, oldest first. */
-const readsOf = (account: Owner) => {
+export const stockReads = (account: Owner) => {
     const today = taipeiDay(Date.now());
     return (reads.get(ownerKey(account)) ?? []).filter(r => r.same() && taipeiDay(r.at) === today);
 };
@@ -115,8 +130,9 @@ const readsOf = (account: Owner) => {
 /** What the last read shows (long +, short -) and what is held by the deals
  * (`total`; null: no read to count from). `sure`: of what it shows, the part
  * that is held for certain; `certain`: the numbers explain what it shows.
- * `again`: read again this long (ms) after the last read; null: no need. */
-export interface Held { shown: number; total: number | null; sure: number; certain: boolean; again: number | null }
+ * `again`: read again this long (ms) after the last read; null: no need.
+ * `settling`: one more equal read then settles it. */
+export interface Held { shown: number; total: number | null; sure: number; certain: boolean; again: number | null; settling?: boolean }
 
 /** Some of the deals after `held` give `shown`. Too many ways to tell: no. */
 function explains(held: number, open: readonly HeldDeal[], shown: number): boolean {
@@ -224,7 +240,8 @@ export function heldBy(list: readonly Read[], code: string, cond: string, deals:
         }
         const gone = open.reduce((a, d) => a + (d.shares * held < 0 ? d.shares : 0), 0);
         const known = all !== null && !weak;
-        result = { shown: held, total: known ? all : null, sure: atMost(held, known ? all : held + gone), certain: false, again };
+        const settling = byTime && (all === null ? same.shown : same.settled) !== null;
+        result = { shown: held, total: known ? all : null, sure: atMost(held, known ? all : held + gone), certain: false, again, settling };
     });
     return result;
 }
@@ -239,7 +256,7 @@ function atMost(n: number, most: number): number {
  * its shares may be gone. `again`: when to read again (ms from now), if ever. */
 export function settleStockRows<T extends object>(account: Owner, rows: readonly T[]): { rows: (T & { doubtful?: number })[]; again: number | null } {
     const today = taipeiDay(Date.now());
-    const all = readsOf(account);
+    const all = stockReads(account);
     const reported = deals.get(ownerKey(account));
     const books = new Map<string, Reported[]>();
     for (const [key, d] of reported ?? []) {
@@ -267,7 +284,7 @@ export function settleStockRows<T extends object>(account: Owner, rows: readonly
 /** Shares of a book in the last read (long +, short -), when it was asked for
  * after every deal of it was reported; 0: none, unclear, or from before one. */
 export function sharesAsRead(account: Owner, code: string, cond = 'Cash'): number {
-    const read = readsOf(account).at(-1);
+    const read = stockReads(account).at(-1);
     if (!read) return 0;
     for (const d of deals.get(ownerKey(account))?.values() ?? []) if (d.code === code && d.cond === cond && d.got > read.asked) return 0;
     return heldOf(read.rows, code, cond) ?? 0;

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounts } from '../lib/account-store';
 import type { AccountRef } from '../lib/bracket-core';
 import { accountTag, type CondRow } from '../lib/conditional/rows';
-import { closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
+import { CONFIRM_DOUBTFUL_CLOSE, closeHowText, loadFlattenPreview, noTradeAccounts, planFlatten, quantityText, workingInScope, ordersMayBePartial, inScope, type FlattenPreviewData, type FlattenResult, type FlattenScope } from '../lib/conditional/flatten';
 import { flattenSummary, remainingText, runFlatten } from '../lib/conditional/runtime';
 import { isCloseUnknown, useFlattenLeftovers } from '../lib/conditional/flatten-leftovers';
 import { remainingScopes } from '../lib/conditional/flatten-text';
@@ -21,7 +21,7 @@ import { BRACKET_POLICY_TEXT, DEFAULT_BRACKET_POLICY } from '../lib/execution/br
 import { conditionalDemoActive, demoFlattenState } from '../lib/conditional/demo';
 import { getCachedContract } from '../lib/contracts-cache';
 import { backgroundSupported } from '../lib/execution/background';
-import { maskAccountId, usePrivacyMode } from '../lib/privacy';
+import { maskAccountId, secretMoney, usePrivacyMode } from '../lib/privacy';
 import { useRevealText } from '../lib/privacy-text';
 import { setRiskSettings, useRiskSettings } from '../lib/risk';
 import { useTradingState } from '../lib/trading-state';
@@ -208,6 +208,12 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
     const uncheckedCloses = closes.filter(o => isCloseUnknown(o, currentProtectionEnv()));
     const retryRemaining = () => {
         if (!result?.remaining.length || !settled()) return;
+        // the positions may miss a fill: the quantity is confirmed with a second press
+        const doubts = result.remaining.filter(o => o.doubt && !isCloseUnknown(o, runEnv.current));
+        if (doubts.length && CONFIRM_DOUBTFUL_CLOSE) {
+            if (!armed) { setArmed(true); return; }
+            setArmed(false);
+        }
         // only where it ran: another server / mode never gets these closes
         if (runEnv.current !== currentProtectionEnv()) {
             setError('伺服器或模擬／正式模式已和全平時不同，未再平倉；請重新開啟全平並取消預覽');
@@ -222,7 +228,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
             const merged: FlattenResult = { stopped: 0, cancelled: 0, cancelFailed: [], sent: [], notSent: [], skipped: [], remaining: [...left] };
             // one run per account, only its remaining products (never 全部帳戶)
             for (const scope of remainingScopes(again)) {
-                const r = await runFlatten(scope);
+                const r = await runFlatten(scope, { confirmed: doubts });
                 for (const k of ['cancelFailed', 'sent', 'notSent', 'skipped', 'remaining'] as const) (merged[k] as unknown[]).push(...r[k]);
                 merged.stopped += r.stopped;
                 merged.cancelled += r.cancelled;
@@ -240,7 +246,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                     {result.remaining.length > unchecked.length && (
                         <button type='button' className={styles.button.dangerSolid} disabled={busy} onClick={retryRemaining}
                             title='重新查詢委託與持倉後，平倉剩餘部位'>
-                            {busy ? '處理中…' : '再平倉剩餘部位'}
+                            {busy ? '處理中…' : armed ? '再按一次：依上列數量平倉' : '再平倉剩餘部位'}
                         </button>
                     )}
                     <button type='button' className={styles.button.plain} onClick={onClose}>關閉</button>
@@ -265,6 +271,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         {/* 未平倉的部位只在下面那行寫一次 */}
                         {reveal(flattenSummary({ ...result, remaining: [] }))}
                         {result.remaining.length > 0 && <><br /><b className={styles.tone.err}>{reveal(remainingText(result).join('；'))}</b>（已列入需要你處理）</>}
+                        {armed && <><br />請先核對券商庫存，再按一次才會送出</>}
                         {unchecked.length > 0 && <><br /><b className={styles.tone.warn}>{codes(unchecked)} 前一張平倉結果不明，請先核對委託</b>（在條件單面板按「我已核對」後才能再平倉）</>}
                     </span>
                 </div>
@@ -280,7 +287,7 @@ export function FlattenDialog({ contract: given, rows, onClose }: { contract: Co
                         ② 刪除 <b>{preview.working.length}</b> 張未成交委託
                         {preview.kept.length > 0 && <span className={styles.tone.warn}>；{[...new Set(preview.kept.map(t => t.contract.target_code || t.contract.code))].join('、')} 未刪單 {preview.kept.length} 筆（{SHARED_ORDER_REASON}），該商品不平倉</span>}<br />
                         ③ 平倉 {closes.length ? closes.map((o, i) => (
-                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {quantityText(o.market, o.quantity)}</b>（{closeHowText(o.market, o.quantity)}）</span>
+                            <span key={`${o.account.account_id}:${o.code}`}>{i > 0 && '、'}<b className={styles.up}>{o.code} {o.action === 'Sell' ? '多單' : '空單'} {reveal(secretMoney(quantityText(o.market, o.quantity)))}</b>（{closeHowText(o.market, o.quantity)}）</span>
                         )) : <b>{preview.plan.orders.length ? '沒有可平倉的商品' : '目前沒有部位'}</b>}（只平掉持有的口數，不會反手開倉）
                         {uncheckedCloses.length > 0 && <><br /><b className={styles.tone.err}>{codes(uncheckedCloses)} 前一張平倉結果不明，可能已成立，請先核對委託；確認全平會再送一次</b></>}
                         {preview.plan.skipped.length > 0 && <><br /><span className={styles.tone.warn}>不會平倉：{preview.plan.skipped.map(s => `${s.code}（${s.reason}）`).join('、')}</span></>}
