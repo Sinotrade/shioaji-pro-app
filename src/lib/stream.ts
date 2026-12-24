@@ -3,6 +3,7 @@
 // via useSyncExternalStore without prop drilling.
 
 import { getApiBase, getStreamBase } from './runtime';
+import type { QuoteProbe } from './quote-timing';
 import { serverUrlBlocked } from './server-read-gate';
 import { apiPost } from './api';
 import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
@@ -129,6 +130,9 @@ const QUOTE_FLUSH_MS = 50;
 const dirtyQuoteCodes = new Set<string>();
 const dirtyOddQuoteCodes = new Set<string>();
 let quoteFlushTimer: ReturnType<typeof setTimeout> | null = null;
+/** 開發量測用（quote-timing.ts）：正式版永遠是 null */
+let quoteProbe: QuoteProbe | null = null;
+export function setQuoteProbe(probe: QuoteProbe | null) { quoteProbe = probe; }
 
 function flushDirty(dirty: Set<string>, listeners: Map<string, Set<Listener>>) {
     const codes = Array.from(dirty);
@@ -148,12 +152,19 @@ function flushDirty(dirty: Set<string>, listeners: Map<string, Set<Listener>>) {
 
 function flushQuoteEmits() {
     quoteFlushTimer = null;
+    if (quoteProbe) {
+        const shown = (dirty: Set<string>, listeners: Map<string, Set<Listener>>) => [...dirty].filter(code => listeners.get(code)?.size);
+        const regular = shown(dirtyQuoteCodes, quoteListeners), odd = shown(dirtyOddQuoteCodes, oddQuoteListeners);
+        quoteProbe.notified(regular, false);
+        quoteProbe.notified(odd, true);
+    }
     flushDirty(dirtyQuoteCodes, quoteListeners);
     flushDirty(dirtyOddQuoteCodes, oddQuoteListeners);
 }
 
 function emitQuote(code: string, oddLot = false) {
     (oddLot ? dirtyOddQuoteCodes : dirtyQuoteCodes).add(code);
+    quoteProbe?.received(code, oddLot);
     if (quoteFlushTimer === null) {
         quoteFlushTimer = setTimeout(flushQuoteEmits, QUOTE_FLUSH_MS);
     }
