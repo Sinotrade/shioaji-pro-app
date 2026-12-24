@@ -205,7 +205,7 @@
 - 解除安裝在 GitHub 的 Windows 機器上實際跑過，沒有用真的 Windows 10 電腦測過。
 - 本版沒有在正式環境下單驗證，也還沒有在 Linux 實機操作過。
 - 標準看盤與自選清單的截圖是測試資料，價格、清單與帳號都是編的。
-- 內建 Shioaji 為 1.8.1；本版 private runtime pin 為 `shioaji-pro-desktop@13de1d5`。
+- 內建 Shioaji 為 1.8.1；本版 private runtime pin 為 `shioaji-pro-desktop@132610e`。
 
 ## v0.1.67 - 緊急修正：券商沒有及時回覆時，委託不再被當成「沒有送出」，避免重複下單
 
