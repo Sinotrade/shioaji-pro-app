@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase } from '../lib/types/contract';
 import { Sparkline } from './sparkline';
 
-const mocks = vi.hoisted(() => ({ kbars: vi.fn(), usKbars: vi.fn(), retry: vi.fn((..._a: unknown[]) => () => {}), usage: vi.fn() }));
+const mocks = vi.hoisted(() => ({ kbars: vi.fn(), usKbars: vi.fn(), retry: vi.fn((..._a: unknown[]) => () => {}), usage: vi.fn(), snapshot: vi.fn() }));
+vi.mock('../lib/market-snapshot-store', () => ({ getMarketSnapshot: mocks.snapshot }));
 vi.mock('../lib/history-retry', () => ({ OPEN_GRACE_S: 300, scheduleRetry: mocks.retry }));
 vi.mock('../lib/api', () => ({ apiGet: mocks.usage }));
 vi.mock('../lib/shioaji', () => ({ fetchKbars: mocks.kbars }));
@@ -19,6 +20,7 @@ vi.mock('../theme.css', () => ({
 // the last stroke of the current frame is the price line (the baseline is stroked first)
 let line: { points: number; color: string } | null = null;
 let points = 0;
+let strokes = 0;
 const ctx = {
     strokeStyle: '',
     globalAlpha: 1,
@@ -27,6 +29,7 @@ const ctx = {
     setTransform() {},
     setLineDash() {},
     clearRect() {
+        strokes = 0;
         line = null;
     },
     beginPath() {
@@ -39,6 +42,7 @@ const ctx = {
         points++;
     },
     stroke() {
+        strokes++;
         line = { points, color: ctx.strokeStyle };
     },
 };
@@ -67,6 +71,7 @@ describe('Sparkline', () => {
         mocks.kbars.mockReset();
         mocks.usKbars.mockReset();
         mocks.retry.mockClear();
+        mocks.snapshot.mockReset();
         mocks.usage.mockReset().mockRejectedValue(new Error('503'));
         startVisible = true;
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: new Date('2026-12-04T09:01:00+08:00') });
@@ -229,6 +234,90 @@ describe('Sparkline', () => {
             datetime: ['2026-12-04 13:45:00', '2026-12-04 15:01:00', '2026-12-04 23:59:00', '2026-12-05 00:01:00', '2026-12-05 05:00:00'] });
         await mount({ contract: contract('NIGHT', 'FUT') });
         expect(line!.points).toBe(4);
+    });
+
+    describe('期貨只畫最近一個時段', () => {
+        const bars = (...rows: [string, number][]) => ({ datetime: rows.map(([at]) => at), Close: rows.map(([, close]) => close) });
+        // 12/03 週四夜盤 → 12/04 週五日盤 → 週五夜盤
+        const night: [string, number][] = [['2026-12-03 23:59:00', 1], ['2026-12-04 00:01:00', 2], ['2026-12-04 05:00:00', 3]];
+        const day: [string, number][] = [['2026-12-04 08:46:00', 4], ['2026-12-04 13:45:00', 5]];
+        const drawn = async (code: string, now: string, rows: [string, number][], extra = {}) => {
+            vi.setSystemTime(new Date(`${now}+08:00`));
+            mocks.kbars.mockResolvedValue(bars(...rows));
+            await mount({ contract: { ...contract(code, 'FUT'), ...extra } });
+            return line?.points;
+        };
+
+        it('日盤不含凌晨的夜盤', async () => {
+            expect(await drawn('TXFDAY', '2026-12-04T13:50:00', [...night, ...day])).toBe(2);
+        });
+        it('晚上只畫今晚的夜盤，不含凌晨與日盤', async () => {
+            const tonight: [string, number][] = [['2026-12-04 15:01:00', 6], ['2026-12-04 15:02:00', 7], ['2026-12-04 15:03:00', 8]];
+            expect(await drawn('TXFNIGHT', '2026-12-04T15:03:30', [...night, ...day, ...tonight])).toBe(3);
+        });
+        it('凌晨的夜盤從前一晚開始', async () => {
+            expect(await drawn('TXFLATE', '2026-12-04T05:00:30', [['2026-12-03 13:45:00', 9], ...night])).toBe(3);
+        });
+        it('日盤到 16:15 的商品，15:00 後仍是同一段', async () => {
+            expect(await drawn('TGFDAY', '2026-12-04T15:30:00', [...night, ...day, ['2026-12-04 15:30:00', 6]], { underlying_kind: 'C' })).toBe(3);
+        });
+        it('這個時段只有一筆：收盤後畫成平線', async () => {
+            expect(await drawn('TXO1', '2026-12-04T14:45:00', [...night, ['2026-12-04 10:00:00', 4]], { security_type: 'OPT' })).toBe(2);
+        });
+        it('還沒有歷史、只有現價時不畫線', async () => {
+            mocks.kbars.mockResolvedValue(bars());
+            await mount({ contract: contract('TXO0', 'OPT'), last: 5 });
+            expect(line).toBeNull();
+        });
+        describe('線照自己那個時段的參考價上色', () => {
+            // 日盤收 90：對日盤的參考價 100 是跌，對夜盤的 80 是漲
+            const down: [string, number][] = [['2026-12-04 08:46:00', 95], ['2026-12-04 13:45:00', 90]];
+            const snap = (datetime: string, close: number, change_price: number) => ({ datetime, close, change_price });
+            const open = async (now: string, rows: [string, number][], props: ComponentProps<typeof Sparkline>) => {
+                vi.setSystemTime(new Date(`${now}+08:00`));
+                mocks.kbars.mockResolvedValue(bars(...rows));
+                await mount(props);
+            };
+
+            it('夜盤試撮時才打開：用日盤的快照推', async () => {
+                mocks.snapshot.mockReturnValue(snap('2026-12-04T13:44:59', 90, -10));
+                await open('2026-12-04T14:56:00', down, { contract: contract('TXFTRIAL', 'FUT'), reference: 80 });
+                expect(line?.color).toBe('--down');
+                expect(strokes).toBe(2);
+            });
+            it('一直開著：快照是別的時段時，沿用日盤當時的參考價', async () => {
+                mocks.snapshot.mockReturnValue(snap('2026-12-03T10:00:00', 70, 1));
+                const c = contract('TXFKEEP', 'FUT');
+                await open('2026-12-04T13:46:00', down, { contract: c, last: 90, reference: 100 });
+                expect(line?.color).toBe('--down');
+                vi.setSystemTime(new Date('2026-12-04T14:56:00+08:00'));
+                act(() => renderer!.update(el({ contract: c, reference: 80 })));
+                expect(line?.color).toBe('--down');
+                expect(strokes).toBe(2);
+            });
+            it('不知道那個時段的參考價：不畫參考線，也不用新的參考價', async () => {
+                await open('2026-12-04T14:56:00', down, { contract: contract('TXFNONE', 'FUT'), reference: 80 });
+                expect(line?.color).toBe('--down');
+                expect(strokes).toBe(1);
+            });
+            it('股票開盤前試撮：昨天的線用昨天的參考價', async () => {
+                mocks.snapshot.mockReturnValue(snap('2026-12-03T14:30:00', 90, -10));
+                await open('2026-12-04T08:31:00', [['2026-12-03 09:01:00', 95], ['2026-12-03 13:30:00', 90]], { contract: contract('STKPRE'), reference: 80 });
+                expect(line?.color).toBe('--down');
+            });
+        });
+        it('開著 App 從夜盤到日盤：日盤第一筆重新畫', async () => {
+            expect(await drawn('TXFOPEN', '2026-12-04T05:00:30', night)).toBe(3);
+            const c = contract('TXFOPEN', 'FUT');
+            act(() => renderer!.update(el({ contract: c, last: 3 })));
+            await dwell();
+            vi.setSystemTime(new Date('2026-12-04T08:45:10+08:00'));
+            act(() => renderer!.update(el({ contract: c, last: 4 })));
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            act(() => renderer!.update(el({ contract: c, last: 5 })));
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(line?.points).toBe(3); // 4、5 與現價，沒有凌晨的三點
+        });
     });
 
     it('連續月換月後，前一個月份留下的價格不畫在新的走勢上', async () => {

@@ -9,7 +9,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { queueVisibleLoad, useOnScreen } from '../hooks/use-visible-load';
 import { OPEN_GRACE_S, scheduleRetry } from '../lib/history-retry';
-import { CLOSE_GRACE, pickIntradayWindow, sessionKindOf, sessionNow, sessionWindowFor } from '../lib/intraday-session';
+import { CLOSE_GRACE, futuresHoursOf, pickIntradayWindow, sessionKindOf, sessionNow, sessionWindowFor } from '../lib/intraday-session';
+import { windowQuoteReference } from '../lib/limit-state';
+import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { checkQuoteQuota, onQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import { fetchKbars } from '../lib/shioaji';
@@ -24,7 +26,7 @@ const MAX_POINTS = 90;
 const CACHE_TTL = 5 * 60_000;
 /** 一般假日查不到時最多往回找幾天（含春節連假） */
 const LOOK_BACK_DAYS = 15;
-/** 期貨日夜盤之間最多休 3 小時 45 分；隔更久的成交就是新的交易日 */
+/** 美股：隔這麼久的成交就是新的交易日 */
 const NEW_SESSION_GAP = 6 * 3600;
 
 /** 美股當天沒有資料（假日、剛開盤）時往回幾天：假日接週末也找得到前一個交易日 */
@@ -50,6 +52,20 @@ const isUs = (contract: ContractBase) => contract.region === 'US';
 /** 商品所在市場現在的牆鐘秒（台股台北、美股紐約），與 K 棒時間同一種編碼 */
 const wallNow = (contract: ContractBase) => sessionNow(sessionKindOf(contract));
 
+/** 台股 time 那個時段的起點，界線取在休市中間。期貨、選擇權的日盤與夜盤各一段，跨午夜的夜盤算前一天 */
+function sessionFrom(contract: ContractBase, time: number): number {
+    const midnight = time - (time % 86400);
+    const hours = futuresHoursOf(sessionKindOf(contract));
+    if (!hours) return midnight;
+    const morning = midnight + 6 * 3600;
+    const evening = midnight + (hours.dayClose + hours.nightOpen) * 30; // 分鐘，取中間
+    return time < morning ? evening - 86400 : time < evening ? morning : evening;
+}
+
+/** 曲線最後一點（end）之後已經換了時段：不接在一起 */
+const newSession = (contract: ContractBase, end: number, now: number) =>
+    end > 0 && (isUs(contract) ? now - end > NEW_SESSION_GAP : sessionFrom(contract, end) !== sessionFrom(contract, now));
+
 /** 美股最近一個已開盤的交易日；只查這一天，一列一次查詢約 390 根 */
 function usSessionDay(): string {
     const { phase, date, lastPost } = usMarketPhase(Date.now());
@@ -71,10 +87,7 @@ async function fetchLatestSession(contract: ContractBase, lookBack: boolean): Pr
     const k = await fetchKbars(contract, dateStrOffset(days), dateStrOffset(-1));
     const last = k.datetime[k.datetime.length - 1] ?? '';
     const end = last ? wallClockToUtc(last) : 0;
-    // keep only the latest session day; 停在午夜後的夜盤從前一天的夜盤開盤算起
-    const midnight = end - (end % 86400);
-    const night = (contract.security_type === 'FUT' || contract.security_type === 'OPT') && end - midnight < 6 * 3600;
-    const start = night ? sessionWindowFor(sessionKindOf(contract), midnight).start : midnight;
+    const start = sessionFrom(contract, end);
     const closes = k.Close.filter((c, i) => c && wallClockToUtc(k.datetime[i]!) > start);
     return { closes, end };
 }
@@ -164,6 +177,8 @@ export function Sparkline({
     const source = useRef<string>(undefined);
     /** 換月或換伺服器後還留在行情 store 的前一個價格，不畫在新的走勢上 */
     const held = useRef<number>(undefined);
+    /** 畫面上那個時段的參考價，換時段後還要用 */
+    const own = useRef({ from: 0, reference: 0 });
 
     useEffect(() => {
         setPts([]);
@@ -171,6 +186,7 @@ export function Sparkline({
         const next = sourceOf(contract);
         if (source.current !== undefined && source.current !== next) held.current = lastRef.current;
         source.current = next;
+        own.current = { from: 0, reference: 0 };
         // extend the curve from live ticks, one close a minute: kbars count against Shioaji's 270/day intraday cap
         let seen = lastRef.current;
         const t = setInterval(() => {
@@ -186,8 +202,8 @@ export function Sparkline({
                 if (now <= win.start || now > win.end + CLOSE_GRACE) return;
                 if (traded) usTradedDay = usSessionDay();
             }
-            // 掛著過了一夜或週末：新的交易日重新畫，不接在上一個交易日後面
-            const gap = end.current > 0 && now - end.current > NEW_SESSION_GAP;
+            // 開著 App 換了時段（過一夜、週末、期貨日夜盤）：重新畫，不接在上一段後面
+            const gap = newSession(contract, end.current, now);
             if (gap && !traded) return;
             if (traded) end.current = now;
             setPts((p) => (gap ? [v] : [...p, v]));
@@ -257,7 +273,18 @@ export function Sparkline({
         if (!cv) return;
         if (last !== held.current) held.current = undefined;
         const raf = requestAnimationFrame(() => {
-            const stale = end.current > 0 && wallNow(contract) - end.current > NEW_SESSION_GAP;
+            const stale = newSession(contract, end.current, wallNow(contract));
+            // 線還是上一個時段的，傳進來的參考價卻可能已經換新（試撮時）：用那個時段自己的，不知道就不畫參考線
+            let base = reference;
+            if (!isUs(contract) && end.current > 0) {
+                const from = sessionFrom(contract, end.current);
+                if (!stale) own.current = { from, reference: reference ?? 0 };
+                else {
+                    const win = sessionWindowFor(sessionKindOf(contract), end.current - CLOSE_GRACE);
+                    base = windowQuoteReference(contract, win, { snapshot: getMarketSnapshot(contract) })
+                        ?? (own.current.from === from && own.current.reference || undefined);
+                }
+            }
             const all =
                 last !== undefined && Number.isFinite(last) && !stale && last !== held.current
                     ? [...pts, last]
@@ -265,6 +292,8 @@ export function Sparkline({
             // downsample at draw time so loaded and appended points stay evenly spaced
             const step = Math.max(1, all.length / MAX_POINTS);
             const data = all.filter((_, i) => i === all.length - 1 || i % step < 1);
+            // 這個時段只成交過一筆：畫成平線
+            if (data.length === 1 && pts.length) data.push(data[0]!);
             const cssW = stretch ? cv.clientWidth || width : width;
             const cssH = height;
             const dpr = window.devicePixelRatio || 1;
@@ -280,9 +309,9 @@ export function Sparkline({
 
             let min = Math.min(...data);
             let max = Math.max(...data);
-            if (reference) {
-                min = Math.min(min, reference);
-                max = Math.max(max, reference);
+            if (base) {
+                min = Math.min(min, base);
+                max = Math.max(max, base);
             }
             if (max === min) {
                 max += 1;
@@ -296,14 +325,14 @@ export function Sparkline({
                 cssH - ((v - min) / (max - min)) * (cssH - 2) - 1;
 
             const foreground = inheritColor ? getComputedStyle(cv).color : undefined;
-            if (reference !== undefined && reference > 0) {
+            if (base !== undefined && base > 0) {
                 ctx.strokeStyle = foreground ?? cssColor(cv, vars.color.mutedForeground);
                 ctx.globalAlpha = 0.55;
                 ctx.lineWidth = 0.6;
                 ctx.setLineDash([2, 2]);
                 ctx.beginPath();
-                ctx.moveTo(0, y(reference));
-                ctx.lineTo(cssW, y(reference));
+                ctx.moveTo(0, y(base));
+                ctx.lineTo(cssW, y(base));
                 ctx.stroke();
                 ctx.setLineDash([]);
                 ctx.globalAlpha = 1;
@@ -311,7 +340,7 @@ export function Sparkline({
 
             // 美股開盤前那一列是昨收、線停在上一個交易日：顏色仍照列上的價格
             const lastV = isUs(contract) && last !== undefined ? last : data[data.length - 1]!;
-            const d = lastV - (reference || data[0]!);
+            const d = lastV - (base || data[0]!);
             ctx.strokeStyle = foreground ?? cssColor(
                 cv,
                 d > 0 ? vars.color.up : d < 0 ? vars.color.down : vars.color.flat,
