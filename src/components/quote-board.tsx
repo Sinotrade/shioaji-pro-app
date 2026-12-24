@@ -27,10 +27,12 @@ import {
 import {
     CLOSE_GRACE,
     findKbarGap,
+    futuresHoursOf,
+    sessionKindOf,
     sessionWindowFor,
-    supportsSessionSplit,
     type ChartSessionMode,
 } from '../lib/intraday-session';
+import { minuteText } from '../lib/futures-hours';
 import type { ContractInfo } from '../lib/types/contract';
 import { amountProgress, breadthOf, breadthTitle, type Breadth } from '../lib/index-breadth';
 import {
@@ -272,14 +274,17 @@ export function QuoteBoard({
     // 全盤的開高低（使用者指定）：K 線是全盤時，有夜盤的期貨、選擇權開盤價用交易日第一筆（前一個交易日 15:00 夜盤開盤），
     // 最高、最低也含夜盤；K 線切到僅日盤時照日盤。只有日盤時段（含 08:30 試撮、收盤後）的報價要補夜盤，
     // 夜盤時段的即時成交本來就從 15:00 算起。
-    // shortcut: 日盤到 16:15 的匯率、黃金等期權（K 線也沒有僅日盤可選）照日盤，要補再依商品時段框夜盤
+    // 時段照商品自己的交易時間（匯率、黃金等夜盤 17:25 開）
+    const sessionKind = sessionKindOf(contract);
+    const hours = futuresHoursOf(sessionKind);
+    const nightOpen = hours ? minuteText(hours.nightOpen) : '';
     const quoteAt = tick ? (tick.date && tick.time ? `${tick.date} ${tick.time}` : undefined) : snapshot?.datetime;
     const quoteT = quoteAt ? wallClockToUtc(quoteAt) : undefined;
     const sessionWin =
-        quoteT !== undefined && supportsSessionSplit(contract) && sessionMode !== 'day'
-            ? sessionWindowFor(contract.security_type, quoteT - CLOSE_GRACE)
+        quoteT !== undefined && hours && sessionMode !== 'day'
+            ? sessionWindowFor(sessionKind, quoteT - CLOSE_GRACE)
             : undefined;
-    const nightWin = sessionWin && !sessionWin.night ? nightWindowOf(sessionWin.start) : undefined;
+    const nightWin = hours && sessionWin && !sessionWin.night ? nightWindowOf(sessionWin.start, hours.nightOpen) : undefined;
     // App 隔夜開著時，最後一筆夜盤成交本身就是整段夜盤的開高低（含凌晨），先拿來用：
     // 08:30 試撮進來、夜盤 K 還沒抓回來時，區間軌不會先換成數字欄再換回來
     const lastNight = useRef<{ code: string; end: number; t: number; open: number; high: number; low: number; volume?: number }>(undefined);
@@ -309,7 +314,7 @@ export function QuoteBoard({
                 // 只看夜盤時段內的 K 判斷凌晨尾段有沒有缺（findKbarGap 有密度門檻，冷門合約不會誤判）
                 // 不含 05:00 後的收盤定盤寬限：那幾根會被 findKbarGap 歸到當天日盤自成一組，收盤後被誤判成缺尾段
                 const times = k.datetime.map(wallClockToUtc).filter((t) => t > nightWin!.start && t <= nightWin!.end);
-                return ohl && { ...ohl, partial: findKbarGap(times, contract.security_type, nowWallClockUtc())?.startsWith('tail') === true };
+                return ohl && { ...ohl, partial: findKbarGap(times, sessionKind, nowWallClockUtc())?.startsWith('tail') === true };
             }),
         `night-ohl:${nightKey}:${nightPhase}`,
         // 隔夜開著、最後一筆落在夜盤最後 5 分鐘：開盤前直接用它，不抓 K；開盤後仍抓一次，
@@ -333,8 +338,8 @@ export function QuoteBoard({
         ? undefined
         : night
           ? nightPartial
-              ? '開盤為前一交易日 15:00 夜盤開盤；夜盤資料尚未齊全，高低與量可能不完整'
-              : '開盤為前一交易日 15:00 夜盤開盤，高低與量含夜盤'
+              ? `開盤為前一交易日 ${nightOpen} 夜盤開盤；夜盤資料尚未齊全，高低與量可能不完整`
+              : `開盤為前一交易日 ${nightOpen} 夜盤開盤，高低與量含夜盤`
           : nightQuery.error
             ? `${quotaMessage(nightQuery.error) ?? '夜盤資料取得失敗'}，開高低與量為日盤`
             : nightQuery.updatedAt !== null ? '夜盤時段沒有成交，開高低與量為日盤' : undefined;

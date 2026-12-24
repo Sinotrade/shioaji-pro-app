@@ -15,7 +15,7 @@ import {
     parseIntradaySessionMode,
     pastSessionReference,
     pickIntradayWindow,
-    supportsSessionSplit,
+    sessionKindOf,
     sessionMinutes,
     sessionWindowFor,
     tickBucket,
@@ -410,37 +410,31 @@ describe('pickIntradayWindow (日盤/夜盤手動切換)', () => {
     });
 });
 
-describe('supportsSessionSplit (只開給日盤 08:45–13:45 的期/選)', () => {
-    it('index/stock futures & options qualify', () => {
-        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'I' })).toBe(true);
-        expect(supportsSessionSplit({ security_type: 'OPT', underlying_kind: 'I' })).toBe(true);
-        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'S' })).toBe(true);
-        expect(supportsSessionSplit({ security_type: 'FUT' })).toBe(true);
+describe('長日盤的期貨、選擇權（匯率、黃金、東證、國外 ETF）', () => {
+    const day = (dt: string) => wallClockToUtc(`2026-12-22T${dt}:00`);
+    const label = (c: Parameters<typeof sessionKindOf>[0], dt: string) => isDaySessionLabel(sessionKindOf(c), day(dt));
+
+    it('下午的 K 棒屬於日盤，16:15 收盤後到 17:25 不屬於任何時段', () => {
+        const gold = { security_type: 'FUT' as const, code: 'TGFL6' };
+        expect([label(gold, '08:46'), label(gold, '13:50'), label(gold, '15:30'), label(gold, '16:15')]).toEqual([true, true, true, true]);
+        expect([label(gold, '08:30'), label(gold, '16:30'), label(gold, '17:26')]).toEqual([false, false, false]);
+        const night = sessionWindowFor('FUT_LONG', day('17:26'));
+        expect(night).toEqual({ start: day('17:25'), end: day('05:00') + 86400, night: true });
+        expect(sessionWindowFor('FUT_LONG', day('02:00'))).toEqual({ start: day('17:25') - 86400, end: day('05:00'), night: true });
     });
 
-    it('longer day sessions (FX, commodities) and non-derivatives do not', () => {
-        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'E' })).toBe(false);
-        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'C' })).toBe(false);
-        expect(supportsSessionSplit({ security_type: 'FUT', root: 'TGF' })).toBe(false);
-        expect(supportsSessionSplit({ security_type: 'FUT', category: 'RTF' })).toBe(false);
-        for (const root of ['TGO', 'RHO', 'RTO']) {
-            expect(supportsSessionSplit({ security_type: 'OPT', root })).toBe(false);
-        }
-        expect(supportsSessionSplit({ security_type: 'STK' })).toBe(false);
-        expect(supportsSessionSplit({ security_type: 'IND' })).toBe(false);
+    it('東證從 08:00 開始；台指期照舊 13:45 收', () => {
+        expect(label({ security_type: 'FUT', code: 'TJFL6' }, '08:01')).toBe(true);
+        expect(label({ security_type: 'FUT', code: 'TXFL6' }, '08:01')).toBe(false);
+        expect(label({ security_type: 'FUT', code: 'TXFL6' }, '13:45')).toBe(true);
+        expect(label({ security_type: 'FUT', code: 'TXFL6' }, '15:01')).toBe(false);
     });
 
-    it('Brent crude closes at 13:45, unlike the other commodities', () => {
-        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'C', root: 'BRF' })).toBe(true);
-        expect(supportsSessionSplit({ security_type: 'FUT', category: 'BRF' })).toBe(true);
-        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'C', root: 'GDF' })).toBe(false);
-    });
-
-    it('TOPIX and foreign-stock ETF futures trade until 16:15', () => {
-        expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'I', root: 'TJF' })).toBe(false);
-        for (const root of ['RZF', 'OAF', 'USF']) expect(supportsSessionSplit({ security_type: 'FUT', underlying_kind: 'S', root })).toBe(false);
-        expect(supportsSessionSplit({ security_type: 'OPT', underlying_kind: 'S', root: 'OAO' })).toBe(false);
-        for (const root of ['CDF', 'NYF', 'SRF', 'UDF']) expect(supportsSessionSplit({ security_type: 'FUT', root })).toBe(true);
+    it('走勢選到的是完整的日盤，按鈕說明寫商品自己的時間', () => {
+        const times = [day('08:46'), day('13:45'), day('15:01'), day('15:30')];
+        expect(pickIntradayWindow('FUT_LONG', times, 'auto', day('15:31'))).toEqual({ start: day('08:45'), end: day('16:15'), night: false });
+        expect(pickIntradayWindow('FUT', times, 'auto', day('15:31')).night).toBe(true);
+        expect([daySessionLabel('FUT'), daySessionLabel('FUT_LONG'), daySessionLabel('FUT_TOPIX')]).toEqual(['08:45–13:45', '08:45–16:15', '08:00–16:15']);
     });
 });
 

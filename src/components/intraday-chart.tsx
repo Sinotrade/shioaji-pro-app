@@ -61,6 +61,7 @@ import { useSnapshotBaseline } from '../hooks/use-display-book';
 import {
     CLOSE_GRACE,
     followsSession,
+    hasNightSession,
     isReviewingPastSession,
     normalizeIntradaySessionMode,
     parseIntradaySessionMode,
@@ -74,7 +75,6 @@ import {
     sessionWindowFor,
     tickBucket,
     type IntradaySessionMode,
-    supportsSessionSplit,
     type SessionWindow,
 } from '../lib/intraday-session';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
@@ -378,7 +378,7 @@ export function IntradayChart({
     const usContract = contract.region === 'US';
     // 美股指數（SDK 1.8.1）：只有一般盤、沒有逐筆成交 — 即時由 quote_idx 併入（同台股指數），不開盤別選單
     const usIndex = usContract && contract.security_type === 'IND';
-    const canPickSession = (usContract && !usIndex) || supportsSessionSplit(contract);
+    const canPickSession = (usContract && !usIndex) || hasNightSession(sessionKindOf(contract));
     const pickedMode: IntradaySessionMode = canPickSession
         ? onSessionModeChange
             ? (propMode ?? 'auto')

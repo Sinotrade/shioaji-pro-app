@@ -107,13 +107,12 @@ import { IndicatorInstanceContext } from '../lib/indicator-instance-context';
 import {
     daySessionLabel,
     filterDaySession,
+    hasNightSession,
     isDaySessionLabel,
     sessionKindOf,
     normalizeChartSessionMode,
     parseChartSessionMode,
     type ChartSessionMode,
-    supportsSessionSplit,
-    type SessionContractLike,
 } from '../lib/intraday-session';
 import {
     IndicatorDialog,
@@ -366,7 +365,7 @@ export function CandleChart({
     };
     const favoriteIntervals = useChartFavorites();
     // 僅日盤：aggregate 前濾掉夜盤 1 分 K、live 夜盤 tick 不入圖，指標
-    // 也就只吃日盤 K 棒。只開給日盤 08:45–13:45 的期/選，其他商品一律全盤
+    // 也就只吃日盤 K 棒。只開給期貨、選擇權（日盤時間照商品），其他商品一律全盤
     // 存檔值只認已知值，其餘退回全盤
     // 美股：五個盤別（us-chart-session）— 一般盤＝預設 all，全時段＝ext（舊版的
     // 含盤前盤後），盤前 pre、盤後 after、夜盤 overnight。用獨立的值，台股的 all
@@ -383,7 +382,7 @@ export function CandleChart({
         (onSessionModeChange ? propMode : localSessionMode) ?? 'all',
         usContract,
     );
-    const canDayOnly = supportsSessionSplit(contract as SessionContractLike);
+    const canDayOnly = hasNightSession(sessionKindOf(contract));
     const dayOnly = canDayOnly && sessionPick === 'day';
     // 美股盤別：歷史帶對應的 sessions；即時成交依 session 欄位併入（美股指數只有一般盤）
     const usPick = usChartSessionOf(usContract && !usIndex ? sessionPick : undefined);
@@ -391,7 +390,7 @@ export function CandleChart({
     const [usSessionMenuOpen, setUsSessionMenuOpen] = useState(false);
     // N 分 K 起算點（全域設定，#421）：從開盤起算時的時段種類（null＝整點對齊）。歷史 aggregate、即時成交、
     // 成交標記用同一個；只有 2–240 分 K、商品有時段表時才有作用，其他情況切換設定不必重建
-    const anchorPref = bucketAnchorKind(useChartBucketAnchor(), usContract ? usSessionKind(usPick) : sessionKindOf(contract), contract as SessionContractLike);
+    const anchorPref = bucketAnchorKind(useChartBucketAnchor(), usContract ? usSessionKind(usPick) : sessionKindOf(contract));
     const anchorKind = intervalMinutes(interval) > 1 && intervalMinutes(interval) < 1440 ? anchorPref : null;
     // 載入／即時判斷用的時段鍵（全盤、僅日盤、美股盤別）＋起算點：換切法要整組重建 K 棒
     //（歷史快取與重抓記號用另外的 historyKey，不分週期與起算點，#552）
@@ -535,8 +534,8 @@ export function CandleChart({
               active: dayOnly,
               label: '日盤',
               title: dayOnly
-                  ? `僅日盤（${daySessionLabel(contract.security_type)}），指標也只用日盤計算 — 點擊切回全盤`
-                  : `全盤（日盤＋夜盤）— 點擊改為僅日盤 ${daySessionLabel(contract.security_type)}`,
+                  ? `僅日盤（${daySessionLabel(sessionKindOf(contract))}），指標也只用日盤計算 — 點擊切回全盤`
+                  : `全盤（日盤＋夜盤）— 點擊改為僅日盤 ${daySessionLabel(sessionKindOf(contract))}`,
               next: dayOnly ? 'all' : 'day',
           };
     const kind = usContract ? usSessionKind(usPick) : sessionKindOf(contract);
@@ -1245,7 +1244,7 @@ export function CandleChart({
         const toRaw = (k: Parameters<typeof kbarsToCandles>[0]) => {
             const raw = kbarsToCandles(k);
             return dayOnly
-                ? filterDaySession(contract.security_type, raw)
+                ? filterDaySession(sessionKindOf(contract), raw)
                 : raw;
         };
         lastBarRef.current = null;

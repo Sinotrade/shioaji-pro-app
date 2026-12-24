@@ -122,6 +122,24 @@ it('follow stops and notifies when its account becomes unusable', async () => {
     expect(text(btn('動態跟隨'))).toBe('動態跟隨現價');
 });
 
+// 不重送結果不明的單（sessionStart）以 08:45、15:00 換時段，跟隨不能跑得比它久：日盤較長的商品也照這兩個時刻停（#703）
+it.each([
+    ['黃金 15:00', { code: 'TGFL6', category: 'TGF', underlying_kind: 'C' }, '2026-12-22T14:59:53', true],
+    ['東證 08:45', { code: 'TJFL6', category: 'TJF', underlying_kind: 'I' }, '2026-12-22T08:44:53', true],
+    ['東證 08:00', { code: 'TJFL6', category: 'TJF', underlying_kind: 'I' }, '2026-12-22T07:59:53', false],
+])('follow stops where every futures contract does: %s', async (_, product, start, stops) => {
+    vi.setSystemTime(new Date(`${start}+08:00`));
+    await act(async () => { view = create(createElement(GridTicket, { contract: { ...contract, ...product } as ContractInfo, trades: [] })); });
+    await act(async () => { btn('解鎖鋪單').props.onClick(); });
+    await act(async () => { learn(true); btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_500); });
+    expect(text(btn('動態跟隨'))).toContain('動態跟隨中');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+    if (!stops) { expect(text(btn('動態跟隨'))).toContain('動態跟隨中'); return; }
+    expect(text(btn('動態跟隨'))).toBe('動態跟隨現價');
+    expect(operationNotice(m.notify, '鋪單跟隨已停止')).toMatchObject({ body: expect.stringContaining('交易時段已經換了') });
+});
+
 it('follow refills respect the risk kill switch', async () => {
     await render();
     await act(async () => { learn(true); btn('動態跟隨現價').props.onClick(); });

@@ -1,46 +1,37 @@
 import { nightWindowOf } from './day-range';
-import { CLOSE_GRACE, hasNightSession, sessionWindowFor, tickBucket, type SessionKind } from './intraday-session';
+import { minuteText, NIGHT_CLOSE } from './futures-hours';
+import { CLOSE_GRACE, futuresHoursOf, hasNightSession, sessionWindowFor, tickBucket, type SessionKind } from './intraday-session';
 import type { Candle } from './types/market';
 
 type Close = Pick<Candle, 'time' | 'close'>;
 type Point = Close & { x: number };
 const DAY = 86400;
-const HOUR = 3600;
 
 // 休市帶不按實際經過時間伸展，週五夜盤和週一日盤也留相同的間隔。
 export const nightEnd = 0.51;
 export const dayStart = 0.57;
 
-function windowOf(kind: SessionKind, time: number, longDay: boolean) {
-    const midnight = Math.floor(time / DAY) * DAY;
-    if (hasNightSession(kind)) {
-        const close = midnight + (longDay ? 16.25 : 13.75) * HOUR;
-        if (time >= midnight + 8.75 * HOUR && time <= close + CLOSE_GRACE) {
-            return { start: midnight + 8.75 * HOUR, end: close, night: false };
-        }
-        if (time <= midnight + 5 * HOUR + CLOSE_GRACE) {
-            const win = sessionWindowFor(kind, midnight);
-            return longDay ? { ...win, start: win.start + 2.25 * HOUR } : win;
-        }
-        if (longDay) return { start: midnight + 17.25 * HOUR, end: midnight + DAY + 5 * HOUR, night: true };
-    }
-    return sessionWindowFor(kind, time);
+// 收盤定盤寬限內的分鐘仍屬剛收的那一段
+function windowOf(kind: SessionKind, time: number) {
+    const win = sessionWindowFor(kind, time);
+    if (!hasNightSession(kind) || time > win.start) return win;
+    const closed = sessionWindowFor(kind, time - CLOSE_GRACE);
+    return time <= closed.end + CLOSE_GRACE ? closed : win;
 }
 
-export function liveMinute(kind: SessionKind, time: number, longDay: boolean) {
-    const win = windowOf(kind, time, longDay);
+export function liveMinute(kind: SessionKind, time: number) {
+    const win = windowOf(kind, time);
     return time >= win.start && time <= win.end + CLOSE_GRACE ? tickBucket(win, time) : undefined;
 }
 
-export function chartPoints(kind: SessionKind, bars: readonly Close[], session: 'all' | 'day', longDay = false) {
+export function chartPoints(kind: SessionKind, bars: readonly Close[], session: 'all' | 'day') {
     const day: Point[] = [], night: Point[] = [];
     const full = hasNightSession(kind) && session === 'all';
     for (let i = bars.length - 1; i >= 0; i--) {
         const { time, close } = bars[i]!;
-        const win = windowOf(kind, time, longDay);
+        const win = windowOf(kind, time);
         if (!(close > 0) || time <= win.start || time > win.end + CLOSE_GRACE || (win.night && !full)) continue;
-        const previous = nightWindowOf(win.start);
-        const overnight = win.night ? win : { ...previous, start: previous.start + (longDay ? 2.25 * HOUR : 0) };
+        const overnight = win.night ? win : nightWindowOf(win.start, futuresHoursOf(kind)?.nightOpen ?? 0);
         for (let j = i; j >= 0; j--) {
             const b = bars[j]!;
             if (b.time <= (full ? overnight.start : win.start)) break;
@@ -62,12 +53,12 @@ export function chartPoints(kind: SessionKind, bars: readonly Close[], session: 
  * 只看日盤時，畫面上的漲跌與參考價在夜盤開始後屬於夜盤，不能拿來配日盤的走勢。最新一筆是夜盤時，
  * 傳回前一個日盤的收盤（沒有結算價可用，和個股走勢回看日盤一樣），查詢範圍內沒有就是 0；其他情況傳回 undefined。
  */
-export function dayLineReference(kind: SessionKind, bars: readonly Close[], longDay: boolean): number | undefined {
+export function dayLineReference(kind: SessionKind, bars: readonly Close[]): number | undefined {
     if (!hasNightSession(kind)) return undefined;
     let shown: number | undefined, night = false;
     for (let i = bars.length - 1; i >= 0; i--) {
         const { time, close } = bars[i]!;
-        const win = windowOf(kind, time, longDay);
+        const win = windowOf(kind, time);
         if (!(close > 0) || time <= win.start || time > win.end + CLOSE_GRACE) continue;
         if (win.night) night = true;
         else if (!night) return undefined;
@@ -84,16 +75,16 @@ function tradingDay(win: { start: number; night: boolean }) {
 
 /** 成交帶的開高低，期貨夜盤與日盤各一份；time 是那筆成交的分鐘（liveMinute） */
 export type SessionPrices = { time: number; open: number; high: number; low: number };
-export const sessionStart = (kind: SessionKind, time: number, longDay: boolean) => windowOf(kind, time, longDay).start;
+export const sessionStart = (kind: SessionKind, time: number) => windowOf(kind, time).start;
 
 // 卡片的日 K 只彙整已載入的分鐘，不為切換呈現另外查詢。行情一批只看得到最後一筆，
 // 所以即時收到的時段另外併入成交帶的開高低。
-export function dailyBars(kind: SessionKind, bars: readonly Candle[], session: 'all' | 'day', longDay: boolean, sessions: readonly SessionPrices[] = []) {
+export function dailyBars(kind: SessionKind, bars: readonly Candle[], session: 'all' | 'day', sessions: readonly SessionPrices[] = []) {
     const result: Candle[] = [];
     const full = hasNightSession(kind) && session === 'all';
     let complete = !full, night = false;
     for (const bar of bars) {
-        const win = windowOf(kind, bar.time, longDay);
+        const win = windowOf(kind, bar.time);
         if (bar.time <= win.start || bar.time > win.end + CLOSE_GRACE || (win.night && session === 'day')) continue;
         const time = tradingDay(win);
         night ||= win.night;
@@ -107,7 +98,7 @@ export function dailyBars(kind: SessionKind, bars: readonly Candle[], session: '
         } else result.push({ ...bar, time });
     }
     for (const { time, open, high, low } of sessions) {
-        const win = windowOf(kind, time, longDay);
+        const win = windowOf(kind, time);
         const candle = result.find(c => c.time === tradingDay(win));
         if (!candle || (win.night && session === 'day')) continue;
         if (win.night && candle === result[0]) complete = true;
@@ -123,16 +114,19 @@ export function dailyBars(kind: SessionKind, bars: readonly Candle[], session: '
 /** 時間刻度：[文字, 位置 0–1, 對齊 0 左 0.5 中 1 右, 幾級：0 兩端、1 主要、2 次要] */
 export type AxisLabel = [text: string, x: number, anchor: number, level: number];
 
-export function timeAxis(kind: SessionKind, session: 'all' | 'day', longDay: boolean): AxisLabel[] {
-    if (hasNightSession(kind)) {
-        const close = longDay ? '16:15' : '13:45';
+export function timeAxis(kind: SessionKind, session: 'all' | 'day'): AxisLabel[] {
+    const hours = futuresHoursOf(kind);
+    if (hours) {
+        const { dayOpen, dayClose, nightOpen } = hours;
+        const open = minuteText(dayOpen), close = minuteText(dayClose);
         if (session === 'all') return [
-            [longDay ? '17:15' : '15:00', 0, 0, 0],
-            ['22:00', nightEnd * (longDay ? 4.75 / 11.75 : 0.5), 0.5, 2],
-            ['08:45', dayStart, 0, 1], [close, 1, 1, 0],
+            [minuteText(nightOpen), 0, 0, 0],
+            ['22:00', nightEnd * (22 * 60 - nightOpen) / (24 * 60 + NIGHT_CLOSE - nightOpen), 0.5, 2],
+            [open, dayStart, 0, 1], [close, 1, 1, 0],
         ];
-        return longDay ? [['08:45', 0, 0, 0], ['11', 0.3, 0.5, 1], ['14', 0.7, 0.5, 1], [close, 1, 1, 0]]
-            : [['08:45', 0, 0, 0], ['10', 0.25, 0.5, 2], ['12', 0.65, 0.5, 1], [close, 1, 1, 0]];
+        const at = (h: number) => (h * 60 - dayOpen) / (dayClose - dayOpen);
+        return dayClose > 15 * 60 ? [[open, 0, 0, 0], ['11', at(11), 0.5, 1], ['14', at(14), 0.5, 1], [close, 1, 1, 0]]
+            : [[open, 0, 0, 0], ['10', at(10), 0.5, 2], ['12', at(12), 0.5, 1], [close, 1, 1, 0]];
     }
     if (kind === 'US') return [['09:30', 0, 0, 0], ['12:00', 2.5 / 6.5, 0.5, 1], ['16:00', 1, 1, 0]];
     return ['09', '10', '11', '12', '13'].map((text, i) => [text, i / 4.5, i ? 0.5 : 0, i % 4 ? i % 2 + 1 : 0]);

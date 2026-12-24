@@ -10,7 +10,7 @@
 
 import { taipeiInstant, taipeiParts } from './conditional/session';
 import { isStockFuture } from './flash-link';
-import { supportsSessionSplit } from './intraday-session';
+import { futuresHours } from './futures-hours';
 import type { ContractInfo } from './types/contract';
 import { marketTime } from './display-book';
 import type { Snapshot, SseBidAsk, SseTick } from './types/market';
@@ -153,15 +153,15 @@ export function sessionStart(now = Date.now()): number {
         : taipeiInstant(p.y, p.mo, p.d - 1, 15, 0);
 }
 
-type OpenContract = Pick<ContractInfo, 'security_type'> & Partial<Pick<ContractInfo, 'underlying_kind' | 'underlying_code' | 'spec_kind' | 'root' | 'category'>>;
+type OpenContract = Pick<ContractInfo, 'security_type'> & Partial<Pick<ContractInfo, 'code' | 'underlying_kind' | 'underlying_code' | 'spec_kind' | 'root' | 'category'>>;
 
-/** 一天裡的開盤時刻（台北，分鐘）。日盤到 16:15 的商品（匯率、黃金等）夜盤 17:25 才開，東證期貨日盤 08:00 開。
+/** 一天裡的開盤時刻（台北，分鐘），期貨選擇權照 futures-hours。
  * 個股期多半沒有夜盤，只算日盤 */
 function openMinutes(c: OpenContract): number[] {
     if (c.security_type !== 'FUT' && c.security_type !== 'OPT') return [9 * 60];
     if (isStockFuture(c)) return [DAY_OPEN];
-    if (supportsSessionSplit(c)) return [DAY_OPEN, OPTION_VALUES_TO];
-    return [(c.root || c.category || '').toUpperCase() === 'TJF' ? 8 * 60 : DAY_OPEN, 17 * 60 + 25];
+    const { dayOpen, nightOpen } = futuresHours(c);
+    return [dayOpen, nightOpen];
 }
 
 /** 這個商品前後幾天的開盤時刻（週末不算；國定假日不知道，照平日算） */
@@ -177,7 +177,8 @@ export const lastOpen = (c: OpenContract, now = Date.now()): number => opens(c, 
 
 export const nextOpen = (c: OpenContract, now = Date.now()): number => opens(c, now).find(t => t > now)!;
 
-/** 自動送單跨時段要停的下一個時刻：08:45，以及 15:00（期貨選擇權）或 13:45（沒有夜盤的商品） */
+/** 自動送單跨時段要停的下一個時刻：08:45，以及 15:00（期貨選擇權）或 13:45（沒有夜盤的商品）。
+ * 期貨選擇權一律照這兩個時刻，不查 futures-hours：要和 sessionStart（不重送結果不明的單）一起改（#703） */
 export function nextSessionChange(type: ContractInfo['security_type'] | undefined, now = Date.now()): number {
     const p = taipeiParts(now);
     const at = (minute: number, days = 0) => taipeiInstant(p.y, p.mo, p.d + days, 0, minute);

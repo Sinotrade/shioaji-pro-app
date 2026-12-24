@@ -470,14 +470,21 @@ describe('IntradayChart session toggle', () => {
         expect(r2.root.findAll((n) => n.type === 'button' && n.props['aria-haspopup'] === 'menu')).toHaveLength(1);
     });
 
-    it('long day-session products (gold, underlying C) keep a plain label', async () => {
-        setNow('2026-09-25T20:00:30');
-        fetchMock.mockResolvedValue(DATA);
-        const r = mount({ contract: { ...fut, code: 'TGFR1', underlying_kind: 'C' }, sessionMode: 'day', onSessionModeChange: () => {} });
+    it('long day-session products (gold, underlying C): the afternoon stays in the day session until 16:15', async () => {
+        const gold = { ...fut, code: 'TGFR1', underlying_kind: 'C' };
+        const day: Parameters<typeof kbars>[0][number] = ['2026-09-25T08:45:00', '2026-09-25T15:30:00', () => 22500];
+        const span = () => [0, -1].map((i) => iso((price().last as any[]).at(i).time));
+        setNow('2026-09-25T15:30:30');
+        fetchMock.mockResolvedValue(kbars([day]));
+        mount({ contract: gold });
         await flush();
-        expect(r.root.findAll((n) => n.type === 'button' && n.props['aria-haspopup'] === 'menu')).toHaveLength(0);
-        // 手動值被忽略 — 照自動畫夜盤
-        expect(iso((price().last as any[])[0].time)).toBe('2026-09-25T15:01');
+        expect(span()).toEqual(['2026-09-25T08:46', '2026-09-25T15:30']);
+        // 夜盤 17:25 開；晚上仍可鎖回日盤複盤
+        setNow('2026-09-25T20:00:30');
+        fetchMock.mockResolvedValue(kbars([['2026-09-25T08:45:00', '2026-09-25T16:15:00', () => 22500], ['2026-09-25T17:25:00', '2026-09-25T20:00:00', () => 22800]]));
+        mount({ contract: gold, sessionMode: 'day', onSessionModeChange: () => {} });
+        await flush();
+        expect(span()).toEqual(['2026-09-25T08:46', '2026-09-25T16:15']);
     });
 
     it('popout: the inherited session is only an initial value', async () => {

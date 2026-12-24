@@ -2,10 +2,9 @@
 //
 // 整點對齊（clock，預設）：每天 00:00 牆鐘起每 N 分切一根（utils/kbars barTimeOfLabel，#444）。
 // 從開盤起算（session）：每個時段從開盤起每 N 分切一根，最後一根截到收盤：
-//   - 期貨／選擇權：日盤 08:45、夜盤 15:00（跨午夜不重新起算，到 05:00）
+//   - 期貨／選擇權：商品自己的日盤與夜盤開盤（futures-hours），例如 08:45、15:00（跨午夜不重新起算，到 05:00）
 //   - 股票、權證、指數：09:00（收盤定盤 13:31–13:33 併進最後一根）
 //   - 美股：各盤別從自己的開盤起算 — 夜盤 21:00（到 04:00）、盤前 04:00、一般盤 09:30、盤後 16:00
-// 日盤較長的期貨／選擇權（匯率、黃金、東證等，到 16:15）時段表沒有正確時間，照整點對齊。
 // 不在任何時段內的標籤也照整點對齊，不丟資料。1 分 K、日 K 不受影響。
 // 偏好本身（全域 sj-pro-chart-bucket-anchor）在 chart-interval.ts，和其他 K 線全域偏好放一起。
 //
@@ -13,11 +12,8 @@
 
 import {
     CLOSE_GRACE,
-    hasNightSession,
     isUsSessionKind,
     sessionWindowFor,
-    supportsSessionSplit,
-    type SessionContractLike,
     type SessionKind,
 } from './intraday-session';
 import { usSessionFrame } from './us/us-quotes';
@@ -28,19 +24,9 @@ export type ChartBucketAnchor = 'clock' | 'session';
 const H = 3600;
 const DAY = 86400;
 
-/**
- * 這張圖實際要用的「從開盤起算」時段種類；null＝整點對齊。
- * 偏好是 session 而商品沒有可靠的時段表（日盤較長的期貨／選擇權）時也回 null。
- */
-export function bucketAnchorKind(
-    anchor: ChartBucketAnchor,
-    kind: SessionKind,
-    contract: SessionContractLike,
-): SessionKind | null {
-    if (anchor !== 'session') return null;
-    if (isUsSessionKind(kind)) return kind;
-    if (hasNightSession(kind) && !supportsSessionSplit(contract)) return null;
-    return kind;
+/** 這張圖實際要用的「從開盤起算」時段種類；null＝整點對齊 */
+export function bucketAnchorKind(anchor: ChartBucketAnchor, kind: SessionKind): SessionKind | null {
+    return anchor === 'session' ? kind : null;
 }
 
 interface Frame {

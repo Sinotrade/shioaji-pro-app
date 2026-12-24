@@ -1,6 +1,6 @@
 import { anchoredBarTime } from './chart-bucket-anchor';
 import { scopedFlashRows } from './flash-account';
-import { CLOSE_GRACE, isDaySessionTick, sessionWindowFor, supportsSessionSplit, type SessionContractLike, type SessionKind } from './intraday-session';
+import { CLOSE_GRACE, isDaySessionTick, sessionKindOf, sessionWindowFor, type SessionKind } from './intraday-session';
 import { stockQtyUnit } from './odd-lot';
 import { orderRowId } from './shared-order';
 import type { ContractBase } from './types/contract';
@@ -89,17 +89,10 @@ function sameMarket(a: ContractBase, b: ContractBase) {
 // the closing-auction print at 13:30:00.x would be labelled 13:31, a bar that never exists.
 // Same rule as intraday-session (isDaySessionLabel): prints within CLOSE_GRACE after the close
 // belong to the session's last bar. Anything later (after-hours lots) stays unmatched.
-// Futures/options whose day session runs to 16:15 (FX, gold, TOPIX) close at 16:15 and 05:00 instead.
+// Futures/options: the product's own hours (futures-hours), e.g. FX and gold close at 16:15.
 function closeLabel(contract: ContractBase, label: number) {
-    const secType = contract.security_type;
-    if (!secType) return label;
-    const t = label - CLOSE_GRACE;
-    let end = sessionWindowFor(secType, t).end;
-    if ((secType === 'FUT' || secType === 'OPT') && !supportsSessionSplit(contract as SessionContractLike)) {
-        const d0 = Math.floor(t / DAY) * DAY;
-        const tod = t - d0;
-        end = tod <= 5 * HOUR ? d0 + 5 * HOUR : tod <= 16.25 * HOUR ? d0 + 16.25 * HOUR : d0 + DAY + 5 * HOUR;
-    }
+    if (!contract.security_type) return label;
+    const { end } = sessionWindowFor(sessionKindOf(contract), label - CLOSE_GRACE);
     return label > end && label <= end + CLOSE_GRACE ? end : label;
 }
 
@@ -215,7 +208,7 @@ function scanDeals(entry: TradeRows, deals: readonly Deal[], { contract, minutes
         if (!nonempty(deal.seq) || !positive(deal.price) || !positive(deal.quantity)
             || !Number.isSafeInteger(deal.quantity) || !positive(deal.ts) || deal.ts < entry.from || deal.ts >= entry.until) continue;
         const local = deal.ts + TAIPEI_OFFSET;
-        if (dayOnly && !isDaySessionTick(contract.security_type, local)) continue;
+        if (dayOnly && !isDaySessionTick(sessionKindOf(contract), local)) continue;
         // Bars are labelled by minute end and N-minute/daily bars are built from those 1-minute
         // labels (utils/kbars aggregate): so 23:59:xx (label 00:00) joins the next day's bar.
         // A bar built from live ticks (candle-chart) buckets the raw tick time instead, so until
@@ -234,7 +227,7 @@ function scanDeals(entry: TradeRows, deals: readonly Deal[], { contract, minutes
             history: minutes >= 1440 ? Math.floor(label / DAY) * DAY : anchoredBarTime(anchorKind, label, minutes),
             live: minutes >= 1440 ? Math.floor(local / DAY) * DAY : anchoredBarTime(anchorKind, Math.floor(local / 60) * 60 + 60, minutes),
             // 股票的盤後定價、盤後零股不會有分 K；期貨、選擇權沒有盤後時段，日 K 當天那根一定會開出來
-            waits: futures || minutes >= 1440 || isDaySessionTick(contract.security_type, local),
+            waits: futures || minutes >= 1440 || isDaySessionTick(sessionKindOf(contract), local),
         });
     }
     entry.deals = deals;
@@ -280,10 +273,9 @@ export function projectChartFills(input: ChartFillsInput, cache: ProjectionCache
             times: new Set(bars.map(bar => bar.time)), last: bars.reduce((max, bar) => Math.max(max, bar.time), -Infinity) });
     }
     const { times, last } = derived;
-    const session = contract as Partial<SessionContractLike>;
     const owners = accounts ?? (account ? [account] : []);
     const contextKey = [minutes, dayOnly, anchorKind ?? 'clock', contract.security_type, contract.exchange, contract.code, contract.target_code,
-        session.underlying_kind, session.root, session.category, ...owners.map(o => `${o.account_type}:${o.broker_id}:${o.account_id}`)].join('|');
+        contract.security_type && sessionKindOf(contract), ...owners.map(o => `${o.account_type}:${o.broker_id}:${o.account_id}`)].join('|');
     const { contexts } = cache;
     const previous = contexts.get(contextKey);
     const tradesNow = new Map<string, TradeRows>();
