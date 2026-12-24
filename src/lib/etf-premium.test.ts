@@ -90,7 +90,7 @@ describe('ETF 溢價排行', () => {
         expect(v[1]).toMatchObject({ displayName: '00909基金', yPrem: null, amount: null, late: true });
     });
 
-    it('排序：溢價、折價、偏離；篩選類型、成交值、搜尋；沒有折溢價的排最後', () => {
+    it('排序：溢價、折價、差距；篩選類型、成交值、搜尋；沒有折溢價的排最後', () => {
         const v = buildViews(
             [row('A1', 1), row('A2', -4), row('A3', 2.5), row('00679B', 0.2), row('A4', null)],
             new Map(),

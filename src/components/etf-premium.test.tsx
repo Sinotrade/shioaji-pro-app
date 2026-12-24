@@ -10,6 +10,7 @@ vi.mock('../lib/etf-premium', async (importOriginal) => ({
     loadEtfPremium: mocks.load,
 }));
 vi.mock('../lib/stock-index', () => ({ loadStockCatalog: mocks.catalog }));
+vi.mock('../ui', () => import('../ui/test-double'));
 vi.mock('../lib/shioaji', () => ({ fetchSnapshots: mocks.snapshots }));
 
 import { EtfPremiumPanel } from './etf-premium';
@@ -47,6 +48,9 @@ async function mount(onPick = vi.fn()) {
 
 const text = () => JSON.stringify(renderer!.toJSON());
 const rows = () => renderer!.root.findAll((n) => n.type === 'tr' && n.props.tabIndex === 0);
+/** 按「篩選」選單裡的選項 */
+const pickMenu = (label: string) =>
+    act(() => renderer!.root.find((n) => n.type === 'button' && n.props.role === 'menuitemradio' && n.children[0] === label).props.onClick());
 
 describe('ETF 溢價排行面板', () => {
     it('依溢價排序，名稱用股票目錄；點一列或按 Enter 換商品', async () => {
@@ -65,10 +69,24 @@ describe('ETF 溢價排行面板', () => {
     it('類型篩選存起來，下次打開照用', async () => {
         mocks.load.mockResolvedValue(DATA);
         await mount();
-        const kind = renderer!.root.find((n) => n.type === 'select' && n.props['aria-label'] === 'ETF 類型');
-        act(() => kind.props.onChange({ target: { value: 'bond' } }));
+        pickMenu('債券');
         expect(rows()).toHaveLength(1);
         expect(JSON.parse(localStorage.getItem('sj-pro-etfprem-v1')!)).toMatchObject({ kind: 'bond' });
+        expect(renderer!.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '篩選：債券')).toHaveLength(1);
+    });
+
+    it('預設精簡只列三欄；選「完整」列出全部欄位並存起來', async () => {
+        mocks.load.mockResolvedValue({
+            ...DATA,
+            rows: DATA.rows.map((r) => (r.code === '0050' ? { ...r, time: '10:05:30' } : r)),
+        });
+        await mount();
+        const heads = () => renderer!.root.findAll((n) => n.type === 'th').map((n) => n.children[0]);
+        expect(heads()).toEqual(['ETF', '市價', '折溢價']);
+        expect(text()).toContain('10:05 淨值\u00a0');
+        pickMenu('完整');
+        expect(heads()).toEqual(['ETF', '折溢價', '市價', '預估淨值', '昨日溢價', '漲跌', '成交值', '時間']);
+        expect(JSON.parse(localStorage.getItem('sj-pro-etfprem-v1')!)).toMatchObject({ view: 'full' });
     });
 
     it('讀不到時顯示原因，不顯示空表格', async () => {

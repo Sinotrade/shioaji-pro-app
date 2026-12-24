@@ -197,7 +197,7 @@ export type EtfSort = 'prem' | 'disc' | 'abs';
 export const ETF_SORTS: { value: EtfSort; label: string }[] = [
     { value: 'prem', label: '溢價' },
     { value: 'disc', label: '折價' },
-    { value: 'abs', label: '偏離' },
+    { value: 'abs', label: '差距' },
 ];
 
 export const MIN_AMOUNTS: { value: number; label: string }[] = [
@@ -214,7 +214,7 @@ export interface EtfFilter {
     query: string;
 }
 
-/** 溢價：溢價最多的在前；折價：折價最多的在前；偏離：離淨值最遠的在前。沒有折溢價的排最後 */
+/** 溢價：溢價最多的在前；折價：折價最多的在前；差距：離淨值最遠的在前。沒有折溢價的排最後 */
 export function filterSort(views: readonly EtfView[], f: EtfFilter, sort: EtfSort): EtfView[] {
     const q = f.query.trim().toUpperCase();
     const out = views.filter((v) => {
