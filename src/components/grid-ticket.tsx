@@ -8,6 +8,8 @@
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../lib/trade-permission';
 import { captureServerMode, knownServerInfo, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
+import { exchangeNow } from '../lib/exchange-clock';
+import { futuresGapProblem, nextFuturesGap } from '../lib/futures-gap';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode } from '../lib/auto-send-mode';
 import { canTrade } from '../lib/account-tradable';
@@ -294,6 +296,11 @@ export function GridTicket({
             notify({ kind: 'err', title: '風控阻擋', body: blocked });
             return;
         }
+        const gap = futuresGapProblem(contract);
+        if (gap) {
+            notify({ kind: 'err', title: '鋪單未送出', body: gap });
+            return;
+        }
         const prices = desiredPrices(last);
         // 鋪單帳戶在確認前固定（#139），確認後比對，變了就整批不送
         const gridAccount = captureSelectedAccount(
@@ -473,7 +480,13 @@ export function GridTicket({
         missingSince.current.clear();
         // 換時段就停：新時段的第一筆成交可能離很遠，不自動照它撤補，由使用者重新啟動
         const until = nextSessionChange(followContract.security_type);
+        // 收盤就停，不等到開始收單：那時鋪的檔位是照上一盤最後的價格
+        const closes = nextFuturesGap(followContract, until);
         const sessionOver = () => {
+            if (closes < until && exchangeNow() >= closes) {
+                stop('已收盤，跟隨已停止；要繼續請重新啟動');
+                return true;
+            }
             if (Date.now() < until) return false;
             stop('交易時段已經換了，跟隨不會延續到新的時段；要繼續請重新啟動');
             return true;

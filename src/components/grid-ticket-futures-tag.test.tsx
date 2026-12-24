@@ -29,7 +29,8 @@ const row = (id: string, price: number, tag: string, seqno = `s-${id}`) => ({ ac
     order: { id, seqno, account, action: 'Buy', price, quantity: 1, custom_field: tag }, status: { status: 'Submitted' } }) as unknown as Trade;
 // `server`: what stands there; the App shows it with the tag blanked, as production does for futures
 let blank = '';
-const el = () => createElement(GridTicket, { panelId: 'p1', contract, trades: server.map(t => ({ ...t, order: { ...t.order, custom_field: blank } })) });
+let shown = contract;
+const el = () => createElement(GridTicket, { panelId: 'p1', contract: shown, trades: server.map(t => ({ ...t, contract: { ...t.contract, code: shown.code }, order: { ...t.order, custom_field: blank } })) });
 const relist = () => act(async () => { view.update(el()); });
 const stopped = () => m.notify.mock.calls.map(c => c[0]).filter(n => n.title === '鋪單跟隨已停止');
 
@@ -42,6 +43,7 @@ beforeEach(() => {
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
     server = [];
     blank = '';
+    shown = contract;
     m.last = '100';
     let n = 0;
     m.futures.mockImplementation(async (_c: unknown, req: { price: number }) => {
@@ -77,6 +79,38 @@ it.each(['sjgrid', ''])('an unmoved price: each of the 5 levels is sent once in 
     await run(120);
     expect(prices()).toEqual(LADDER);
     expect(stopped()).toEqual([]);
+});
+
+const CDF = { ...contract, code: 'CDFA7', underlying_code: '2330', underlying_kind: 'S' } as ContractInfo;
+const day = (time: string) => vi.setSystemTime(new Date(`2026-12-23T${time}+08:00`));
+it.each([['TMF', contract], ['CDF', CDF]])('%s: the close stops follow; nothing is sent when orders are taken again nor at the open', async (_name, c) => {
+    shown = c;
+    day('13:44:30');
+    await open();
+    await press('動態跟隨現價');
+    await run(20);
+    expect(prices()).toEqual(LADDER);
+    expect(stopped()).toEqual([]);
+    server = []; // the day orders ended with the session
+    await run(80); // 13:46
+    expect(stopped()).toEqual([expect.objectContaining({ body: '已收盤，跟隨已停止；要繼續請重新啟動' })]);
+    m.last = '120';
+    for (const t of ['14:49:59', '14:59:59', '17:14:59', '17:24:59']) { day(t); await run(20); }
+    expect(prices()).toEqual(LADDER);
+    expect(m.cancel).not.toHaveBeenCalled();
+    expect(stopped()).toHaveLength(1);
+});
+
+it('asleep over the close, awake at 14:52: stopped, not laid again', async () => {
+    day('13:30:00');
+    await open();
+    await press('動態跟隨現價');
+    await run(20);
+    server = [];
+    day('14:52:00');
+    await run(20);
+    expect(prices()).toEqual(LADDER);
+    expect(stopped()).toHaveLength(1);
 });
 
 it('全撤 cancels the orders of this panel when the list has no tag, and nobody else\'s', async () => {

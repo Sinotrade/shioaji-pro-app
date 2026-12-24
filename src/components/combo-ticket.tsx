@@ -46,6 +46,7 @@ import {
 } from '../lib/shioaji';
 import { checkOrderAllowed } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { futuresGapProblem } from '../lib/futures-gap';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode, type AutoSendModePin } from '../lib/auto-send-mode';
 import { assertTradingLive, notify } from '../lib/trade';
@@ -566,7 +567,8 @@ export function ComboTicket() {
             return;
         }
         watchHeldRef.current = false;
-        if (!hit) return;
+        // 收盤後不收單：不觸發、不算一次嘗試，繼續監控
+        if (!hit || buildOrderCombo().legs.some(l => futuresGapProblem(l as import('../lib/types/contract').ContractBase))) return;
         const w = watchRef.current;
         if (w.firing || Date.now() - w.lastFire < COOLDOWN_MS) return;
         if (attempts >= MAX_ATTEMPTS) {

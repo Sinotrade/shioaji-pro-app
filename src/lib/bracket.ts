@@ -467,6 +467,13 @@ function resumeAfterTimeExit(rec: ExitRecord): boolean {
 
 function onExit(rec: ExitRecord) {
     if (!rec.bracketId) return;
+    if (rec.undone) {
+        // nothing went out: the plan is protected as before
+        if (exitIds.get(rec.bracketId) !== rec.id) return;
+        exitIds.delete(rec.bracketId);
+        update(rec.bracketId, p => ({ ...p, exit: null, updatedAt: Date.now() }));
+        return;
+    }
     if (rec.timed && rec.released && resumeAfterTimeExit(rec)) return;
     exitIds.set(rec.bracketId, rec.id);
     update(rec.bracketId, p => {

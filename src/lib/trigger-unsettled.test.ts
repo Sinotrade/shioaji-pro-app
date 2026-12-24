@@ -10,9 +10,10 @@ const F1: Account = { account_type: 'F', broker_id: 'fixture', account_id: 'a', 
 const TMF = { code: 'TMFR1', target_code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX', multiplier: 10 };
 const m = vi.hoisted(() => ({
     order: new Set<(r: OrderEventReport) => void>(),
-    tick: new Set<(t: { code: string; close: number }) => void>(),
+    tick: new Set<(t: { code: string; close: number; date?: string; time?: string }) => void>(),
     response: new Set<(v: unknown) => void>(),
     accounts: [] as Account[],
+    beat: new Set<() => void>(),
     positions: vi.fn(), place: vi.fn(), notify: vi.fn(),
 }));
 vi.mock('./account-store', () => {
@@ -29,8 +30,8 @@ vi.mock('./shioaji', () => ({ fetchPositions: m.positions, fetchTrades: async ()
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('./stream', () => ({ ensureStream: vi.fn(), getStreamStatus: () => 'live', isStreamOwner: () => false,
     onOrderEvent: (cb: (r: OrderEventReport) => void) => { m.order.add(cb); return () => m.order.delete(cb); },
-    onAnyTick: (cb: (t: { code: string; close: number }) => void) => { m.tick.add(cb); return () => m.tick.delete(cb); },
-    onOddLotTick: () => () => undefined, onAnyBidAsk: () => () => undefined, onStreamEvent: () => () => undefined, subscribeStatusStore: () => () => undefined }));
+    onAnyTick: (cb: (t: { code: string; close: number; date?: string; time?: string }) => void) => { m.tick.add(cb); return () => m.tick.delete(cb); },
+    onOddLotTick: () => () => undefined, onAnyBidAsk: () => () => undefined, onStreamEvent: (type: string, cb: () => void) => { if (type === 'heartbeat') m.beat.add(cb); return () => m.beat.delete(cb); }, subscribeStatusStore: () => () => undefined }));
 vi.mock('./protection-env', () => ({
     currentProtectionEnv: () => 'http://sim.invalid|simulation', refreshProtectionEnv: async () => undefined, onProtectionEnvChange: () => () => undefined,
     envBase: (env: string) => env.slice(0, env.lastIndexOf('|')), reportEnvMatches: () => true, watchProtectionEnv: () => undefined,
@@ -63,14 +64,19 @@ const orderReply = (quantity: number) => act(async () => {
 const deal = (quantity: number, id = 'hand', action = 'Sell', full = '') => emit('FuturesDeal', { event_id: `v1:FD:S:R:${++seq}`, trade_id: id, seqno: id, ordno: id, exchange_seq: `f${seq}`,
     broker_id: F1.broker_id, account_id: F1.account_id, action, code: full ? 'TMF' : 'TMFL6', full_code: full, price: 22950, quantity, ts: Date.now() / 1000 });
 const tick = (close: number) => act(async () => { m.tick.forEach(cb => cb({ code: 'TMFR1', close })); await vi.advanceTimersByTimeAsync(0); });
+/** A real tick: it says when it traded. */
+const stamped = (close: number, at: string) => act(async () => {
+    m.tick.forEach(cb => cb({ code: 'TMFR1', close, date: at.slice(0, 10), time: at.slice(11) }));
+    await vi.advanceTimersByTimeAsync(0);
+});
 const rows = (quantity: number) => quantity ? [{ id: 1, code: 'TMFL6', direction: 'Buy', quantity, price: 23000, last_price: 23000, pnl: 0 }] : [];
 const reasons = () => store.getTradingState().queries.positions.reasons;
 const sent = () => m.place.mock.calls.map(c => c[3]);
 const pending = () => engine.getTriggers().map(t => !!t.pending);
 
 /** `held` lots long and confirmed, a stop of `quantity` lots at 22900. */
-async function boot(held = 2, quantity = 2) {
-    vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(start);
+async function boot(held = 2, quantity = 2, at = start) {
+    vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(at);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('BroadcastChannel', undefined); vi.stubGlobal('location', { search: '' });
     const kept = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); } });
@@ -78,7 +84,7 @@ async function boot(held = 2, quantity = 2) {
         const cb = (typeof a === 'function' ? a : b) as (lock: object | null) => unknown;
         if (typeof a === 'function' || !(a as { ifAvailable?: boolean }).ifAvailable) return new Promise(() => undefined);
         const r = cb({}); return Promise.resolve(r instanceof Promise ? undefined : r); } } });
-    m.order.clear(); m.tick.clear(); m.response.clear(); m.accounts = [F1];
+    m.order.clear(); m.tick.clear(); m.beat.clear(); m.response.clear(); m.accounts = [F1];
     m.notify.mockReset();
     m.place.mockReset().mockImplementation(async () => ({ order: { id: 'stop-1' }, status: { status: 'PendingSubmit' } }));
     m.positions.mockReset().mockImplementation(async (type: string) => type === 'F' ? rows(held) : []);
@@ -357,6 +363,39 @@ describe('a futures stop in the second after a manual close', () => {
             expect(ms, String(after)).toBeLessThanOrEqual(700);
         }
     });
+
+    // [touched, the next session's first trade], Taipei time
+    for (const [name, touched, opens] of [
+        ['day', '2026-12-22T13:44:59.500', '2026-12-22T15:00:00.100'],
+        ['night', '2026-12-23T04:59:59.500', '2026-12-23T08:45:00.100'],
+    ] as const) for (const answers of [true, false]) {
+        it(`touched just before the ${name} session closes, the position ${answers ? 'answers after it' : 'never answers'}: not sent, armed for the next session`, async () => {
+            await close();
+            await boot(2, 2, new Date(`${touched}+08:00`).getTime() - 2000); // boot takes 2 s
+            if (answers) slowRead(() => 1, 1200);
+            else m.positions.mockRejectedValue(new Error('offline'));
+            await deal(1);
+            await stamped(22900, touched);
+            await wait(6000);
+            expect(sent()).toEqual([]);
+            expect(pending()).toEqual([false]);
+            expect(engine.getTriggers()[0]!.history?.at(-1)?.text).toBe('已收盤，沒有送出，繼續盯價');
+
+            await orderReport(1);
+            await orderReply(1);
+            m.positions.mockImplementation(async (type: string) => type === 'F' ? rows(1) : []);
+            await act(async () => { await store.refreshTradingState('positions'); });
+            // connected all the time: no 待確認 for a lost connection
+            for (const end = new Date(`${opens}+08:00`).getTime(); Date.now() < end;) {
+                vi.setSystemTime(Math.min(end, Date.now() + 20_000));
+                m.beat.forEach(cb => cb());
+            }
+            await stamped(22880, opens);
+            await wait(3000);
+            await stamped(22870, opens);
+            expect(sent()).toEqual([1]);
+        });
+    }
 
     it('a close already applied, then replaced by a read that does not count it: never the old count', async () => {
         await wait(1600);
