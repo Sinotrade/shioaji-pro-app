@@ -477,6 +477,12 @@ describe('NewConditionalDialog', () => {
     // no opening risk checks such as 當日虧損上限), as on the flash ladder;
     // more than can be closed, or unknown holdings, stay entries
     describe('stocks: closing orders are exits (#403)', () => {
+        // 固定在盤中：「一分鐘前的先賣」在台北時間剛過午夜時會變成昨天的
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-10-08T02:00:00Z')); // Thu 10:00 台北
+        });
+        afterEach(() => { vi.useRealTimers(); });
         const roleOf = (call = 0) => (m.add.mock.calls[call]![0] as { role?: string }).role;
         const trigger = async (action: '買進' | '賣出', qty: string, odd = false) => {
             const r = render(STK);
