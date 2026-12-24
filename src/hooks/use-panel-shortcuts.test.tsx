@@ -18,7 +18,7 @@ vi.mock('../lib/us/us-trading-state', () => ({ usRemaining: () => '0' }));
 import { OrderEditor } from '../components/bottom-dock-orders';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { trackFocusedPanel } from '../lib/shortcuts/guards';
-import { useDockTabRequest } from '../lib/shortcuts/panels';
+import { useDockTabRequest, whenPanelShown } from '../lib/shortcuts/panels';
 import { __setShortcutPlatformForTests, resetAllBindings, setBinding } from '../lib/shortcuts/store';
 import { useChartShortcuts } from './use-chart-shortcuts';
 import { TICKET_ACTION_EVENT, useHotkeys } from './use-hotkeys';
@@ -185,6 +185,42 @@ it('快捷鍵切面板直接跳過去，不平滑捲動', () => {
     const app = readFileSync('src/App.tsx', 'utf8');
     expect(app).toContain("scrollToBlock(id, 'instant')");
     expect(app).toContain('usePanelShortcuts(jumpToBlock)');
+});
+
+it('「新增面板」與指令面板加完面板，直接跳到新面板；已經打開的單一面板跳到那一個', () => {
+    const app = readFileSync('src/App.tsx', 'utf8');
+    expect(app).toContain('onAddPanel={addBlockAndJump}');
+    expect(app).toContain('onAdd={addBlockAndJump}');
+    expect(app).toContain('const id = addBlock(type) ?? workspace.blocks.find((b) => b.type === type)?.id;');
+    expect(app).toContain('if (id) jumpToBlock(id);');
+    // 「查看條件單管理」與自選清單的「開啟 K 線」也直接跳，不平滑捲動
+    expect(app).toContain("openConditionalRef.current = () => addBlockAndJump('conditional');");
+    expect(app).toMatch(/if \(alert\) setAlertChart\(id\);\s+jumpToBlock\(id\);/);
+});
+
+describe('剛加的面板要等格線再更新一次才畫出來', () => {
+    const frames = async (n: number) => {
+        for (let i = 0; i < n; i++) await new Promise((r) => requestAnimationFrame(r));
+    };
+    it('第一次還找不到就再找，畫出來後只處理一次', async () => {
+        const run = vi.fn();
+        whenPanelShown('new', run);
+        await frames(3);
+        expect(run).not.toHaveBeenCalled();
+        const el = document.createElement('div');
+        el.dataset.blockId = 'new';
+        document.body.append(el);
+        await frames(3);
+        expect(run.mock.calls).toEqual([[el]]);
+        el.remove();
+    });
+    it('一直沒有這個面板：找 30 次就停', async () => {
+        const find = vi.spyOn(document, 'querySelector');
+        whenPanelShown('gone', () => {});
+        await frames(35);
+        expect(find.mock.calls.filter(([s]) => s === '[data-block-id="gone"]')).toHaveLength(30);
+        find.mockRestore();
+    });
 });
 
 it('分頁：下一個、上一個，頭尾相接', async () => {
