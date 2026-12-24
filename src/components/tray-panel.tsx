@@ -5,6 +5,7 @@ import { RefreshButton } from './refresh-button';
 
 import { Maximize2, Settings2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isRankingStale } from '../hooks/use-auto-refresh';
 import { useQuery } from '../hooks/use-query';
 import { useQuote } from '../hooks/use-stream';
 import { useUsMarketClock } from '../hooks/use-us-market-clock';
@@ -16,7 +17,7 @@ import { useWatchPrefs } from '../lib/watchlist-prefs';
 import { contractLinkKey } from '../lib/contract-key';
 import { quoteReference, sessionReference } from '../lib/limit-state';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
-import { confirmEmpty, noRows, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
+import { confirmEmpty, isQuotaUsedText, noRows, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { isTauri } from '../lib/runtime';
 import {
     fetchScanner
@@ -144,6 +145,19 @@ function WatchMini({ item, spark, logo }: { item: WatchItem; spark: boolean; log
     );
 }
 
+/** 每次打開小視窗時執行；傳回取消 */
+function onTrayShown(run: () => void) {
+    const onShow = () => {
+        if (document.visibilityState === 'visible') run();
+    };
+    window.addEventListener('focus', onShow);
+    document.addEventListener('visibilitychange', onShow);
+    return () => {
+        window.removeEventListener('focus', onShow);
+        document.removeEventListener('visibilitychange', onShow);
+    };
+}
+
 export function TrayPanel() {
     const [sections, setSections] = useState<Set<SectionKey>>(loadSections);
     const [spark, setSpark] = useState(
@@ -159,15 +173,7 @@ export function TrayPanel() {
     const watchlistIdle = !watchlistLoading && (items.length === 0 || items.some((item) => failedLookups.has(item.contract)));
     useEffect(() => {
         if (!watchlistIdle) return;
-        const onShow = () => {
-            if (document.visibilityState === 'visible') retryLoad({ auto: true });
-        };
-        window.addEventListener('focus', onShow);
-        document.addEventListener('visibilitychange', onShow);
-        return () => {
-            window.removeEventListener('focus', onShow);
-            document.removeEventListener('visibilitychange', onShow);
-        };
+        return onTrayShown(() => retryLoad({ auto: true }));
     }, [watchlistIdle, retryLoad]);
 
     const portfolio = useTradingState();
@@ -183,6 +189,15 @@ export function TrayPanel() {
         'tray-movers', sections.has('movers'),
     );
     useReloadAfterQuotaReset(moversPoll.error, () => void moversPoll.refresh());
+    // 打開時名次舊了才重查；開著或藏著都不輪詢。流量用完由上一行在恢復後補查
+    const { updatedAt: moversAt, refresh: refreshMovers } = moversPoll;
+    const moversPaused = !sections.has('movers') || isQuotaUsedText(moversPoll.error);
+    useEffect(() => {
+        if (moversPaused) return;
+        return onTrayShown(() => {
+            if (moversAt === null || isRankingStale(moversAt)) void refreshMovers();
+        });
+    }, [moversPaused, moversAt, refreshMovers]);
 
     const positions = portfolio.positions;
     const positionsState = queryDisplayState(positionsQuery);
