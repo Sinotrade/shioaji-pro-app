@@ -1,103 +1,143 @@
 // src/components/odd-rank.css.ts — 零股撿便宜排行榜
 //
-// 按鈕、輸入框、下拉選單、分頁、表格、標籤用 controls.css.ts；這裡只放版面與文字顏色，
+// 按鈕、輸入框、下拉選單、分頁、表格用 controls.css.ts；這裡只放版面與文字顏色，
 // 值一律用設計變數（docs/design/ui-design-system.md，UI-KIT-1）。
+//
+// 主次只有三級：折價（字最大、加粗）→ 名稱與現價 → 其他（次要文字色）。
 
 import { style, styleVariants } from '@vanilla-extract/css';
 import { TOUCH } from '../lib/breakpoints';
-import { vars } from '../theme.css';
+import { ROOT_PX, vars } from '../theme.css';
+import { numCell } from './controls.css';
+
+const rem = (px: number) => `${px / ROOT_PX}rem`;
+// 左右內距和面板標題列（panelTitle）同一個值：標題、分頁、表格、風險提醒的左右邊都在同一條線上
+const edge = vars.space.md;
+// 列左右各縮這麼多：左邊是內距，右邊是一直留著的捲軸（theme.css.ts 的 8px），捲軸出現時字不會移位
+const gutter = '8px';
+const cellEdge = `calc(${edge} - ${gutter})`;
 
 export const shell = style({
     display: 'flex',
     flexDirection: 'column',
-    gap: vars.space[3],
     height: '100%',
     minHeight: 0,
-    padding: vars.space[3],
-    boxSizing: 'border-box',
     fontSize: vars.fontSize[2],
     color: vars.color.foreground,
     containerType: 'inline-size',
 });
 
-// 面板窄於這個寬度：表格每檔排成兩行，範圍與時間換到分頁的下一列
-const NARROW = '(max-width: 29.2rem)';
-const narrow = (rule: Record<string, string | number>) => ({ '@container': { [NARROW]: rule } });
-
-// 工具列：放不下時整個控制項換到下一列，不擠成兩行（〈寬度不夠時〉）
-export const toolbar = style({
+// 上面一列：左邊兩個排行，右邊時間與設定。放不下時（窄面板又放大字級）右邊整組換到下一行
+export const tabsHeader = style({ gap: vars.space[3], padding: `${vars.space[4]} ${edge}` });
+// 選中的分頁：強調色外框＋淡底，不滑動（和底部面板一樣）。用 aria-selected 提高優先序，蓋過 tab({ on: true }) 的透明外框
+export const tabOn = style({
+    selectors: { '&[aria-selected="true"]': { borderColor: vars.color.accent, background: vars.color.accentDim } },
+});
+export const status = style({
     display: 'flex',
-    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: `${vars.space[3]} ${vars.space[6]}`,
-});
-
-export const spacer = style({ flex: 1 });
-
-// 「前 N 名」「更新」「市值 ≥ … 億」「買零賣整」：文字＋控制項。開關本身不放大，觸控時整個 label 至少 44px 高（〈觸控〉）
-export const field = style({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: vars.space[2],
+    gap: vars.space[3],
+    marginLeft: 'auto',
     color: vars.color.mutedForeground,
+    // 時間是數字，用等寬字型；「已收盤」是中文，接內文字型
+    fontFamily: `${vars.font.mono}, ${vars.font.body}`,
+    fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
-    '@media': { [TOUCH]: { minHeight: '44px' } },
+});
+// 圖示（不是按鈕的外框）對齊右邊那條線
+export const settingsButton = style({ marginRight: `calc((${vars.iconSize.sm} - ${vars.controlHeight.sm}) / 2)` });
+
+// 分頁的外層與內容：表格只在這裡面捲動，不撐出面板（字級 150% 也一樣）
+export const tabs = style({ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 });
+export const tabPanel = style({ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 });
+// 列高：名稱在上、代碼在下，和自選清單的標準條列一樣（預設字級 40px），跟著字級縮放。觸控時是 44px 的按鈕加 1px 底線
+const rowHeight = rem(40);
+const touchRowHeight = `max(45px, ${rowHeight})`;
+// 高度取整：表頭加剛好幾列，最下面不會露出半列（下面還有的話看捲軸）
+const headHeight = vars.controlHeight.sm;
+const wholeRows = (height: string) => `calc(${headHeight} + round(down, 100% - ${headHeight}, ${height}))`;
+export const tableWrap = style({
+    flex: 1,
+    minHeight: 0,
+    maxHeight: wholeRows(rowHeight),
+    overflowX: 'auto',
+    overflowY: 'scroll',
+    paddingLeft: gutter,
+    '@media': { [TOUCH]: { maxHeight: wholeRows(touchRowHeight) } },
 });
 
-// 原生下拉選單預設跟著容器撐滿；工具列裡只要選項的寬度
-export const fitSelect = style({ width: 'auto' });
-export const capInput = style({ width: '5em' });
+// 只有標的寫寬度，數字欄平均分剩下的。欄少，最窄的面板也是這一張表，不另外排；比 minWidth 還窄才左右捲，數字不會疊在一起
+export const table = style({ tableLayout: 'fixed', minWidth: rem(200) });
+// 表頭固定在上方（〈表格〉）
+export const stickyHead = style({ position: 'sticky', top: 0, zIndex: 1, background: vars.color.panel });
+export const right = style({ textAlign: 'right' });
+export const symCell = style({ width: '36%', paddingLeft: cellEdge });
+export const pctCell = style({ paddingRight: cellEdge });
+// 等寬字型的數字在行框裡偏高約 1px，上面多留 2px 才在列的正中間
+export const num = style([numCell, { paddingTop: vars.space[1] }]);
+export const row = style({ height: rowHeight, cursor: 'pointer', '@media': { [TOUCH]: { height: touchRowHeight } } });
+// 選中的列底色比較亮：次要文字換成主要文字色，對比才有 4.5:1
+const onSelected = { [`${row}[aria-selected="true"] &`]: { color: vars.color.foreground } };
+// 按鈕有 1px 的透明外框，往左讓 1px，名稱才和欄名、風險提醒對齊
+export const symButton = style({ height: 'auto', marginLeft: '-1px', padding: 0, maxWidth: '100%', '@media': { [TOUCH]: { minWidth: '44px', justifyContent: 'flex-start' } } });
+export const sym = style({ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0, lineHeight: 1.25 });
+export const name = style({ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: vars.fontSize[3], fontWeight: 600 });
+export const code = style({ color: vars.color.mutedForeground, fontFamily: vars.font.mono, fontVariantNumeric: 'tabular-nums', fontWeight: 400, selectors: onSelected });
+// 主數字：排行照它排，字最大、加粗，欄名有排序箭頭。行高 0：字比較大也不撐高那一行，和現價的字底線才會對齊
+export const pct = style({ fontSize: vars.fontSize[4], fontWeight: 600, lineHeight: 0 });
+// 箭頭排在欄名左邊：欄名才和下面的數字靠右對齊
+export const sorted = style({ display: 'flex', flexDirection: 'row-reverse', alignItems: 'center', gap: vars.space[1] });
+// 買零賣整：不是漲跌，不用漲跌色；賺的用主要文字色，賠的用次要文字色。面板太窄、四欄放不下時不顯示，折價才不會被擠到看不見
+const netCol = style({ '@container': { '(max-width: 17rem)': { display: 'none' } } });
+export const net = styleVariants({
+    head: [netCol],
+    gain: [netCol, { color: vars.color.foreground }],
+    loss: [netCol, { color: vars.color.mutedForeground, selectors: onSelected }],
+});
+// 數字欄是等寬字型，中文字改回內文字型。行高 0 的理由同 pct
+export const word = style({ fontFamily: vars.font.body, lineHeight: 0 });
+export const empty = style({ display: 'flex', justifyContent: 'center', padding: vars.space[6] });
 
-// 範圍與時間：和分頁同一列、靠右；窄的時候換到下一列、靠左
-export const scope = style([
-    {
-        display: 'flex',
-        flex: 1,
-        justifyContent: 'flex-end',
-        gap: vars.space[4],
-        color: vars.color.mutedForeground,
-        fontVariantNumeric: 'tabular-nums',
-        whiteSpace: 'nowrap',
-    },
-    narrow({ order: 1, flex: '1 0 100%', flexWrap: 'wrap', justifyContent: 'flex-start' }),
-]);
-export const nowrap = style({ whiteSpace: 'nowrap' });
-export const paused = style([{ visibility: 'hidden', selectors: { '&[data-on]': { visibility: 'visible' } } }, narrow({ order: 1 })]);
-export const strong = style({
-    color: vars.color.foreground,
-    fontFamily: vars.font.mono,
-    fontVariantNumeric: 'tabular-nums',
-    fontWeight: 600,
+// 收盤集合競價的提示
+export const notice = style({ padding: `${vars.space[2]} ${edge}`, lineHeight: 1.5, color: vars.color.warningForeground, background: vars.color.warningBg });
+
+// 表格下面固定顯示的範圍與風險提醒，後面接「說明」。換行只斷在標點，每行差不多長，「說明」不會自己一行。
+// 上面不畫線：和最後一列之間有空白，已經分得開
+export const footnote = style({
+    margin: 0,
+    textWrap: 'balance',
+    wordBreak: 'keep-all',
+    overflowWrap: 'anywhere',
+    padding: `${vars.space[4]} ${edge}`,
+    color: vars.color.mutedForeground,
+    lineHeight: 1.5,
 });
 
 // 說明（HoverPopover 裡）：多行說明的行高 1.5
-export const help = style({
-    display: 'flex',
-    flexDirection: 'column',
-    gap: vars.space[3],
-    fontSize: vars.fontSize[2],
-    lineHeight: 1.5,
-});
+export const help = style({ display: 'flex', flexDirection: 'column', gap: vars.space[3], fontSize: vars.fontSize[2], lineHeight: 1.5 });
 export const helpText = style({ margin: 0 });
 export const helpTitle = style({ fontWeight: 600 });
 
-// 設定（前幾名、市值、更新、熱門名單）：展開鈕寫出改過的設定，連一整列都放不下才截斷（滑過看得到全文）
-export const settingsTrigger = style({ minWidth: 0, maxWidth: '100%' });
-export const settingsText = style({ overflow: 'hidden', textOverflow: 'ellipsis' });
-// 展開後的內容留內距，焦點外框不會被切掉
-export const settingsPanel = style({
+// 設定（對話框裡）：一項一列，左邊名稱、右邊控制項
+export const setting = style({
     display: 'flex',
-    flexDirection: 'column',
-    gap: vars.space[3],
-    padding: vars.space[3],
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space[4],
+    minHeight: vars.controlHeight.lg,
+    '@media': { [TOUCH]: { minHeight: '44px' } },
 });
-export const hotHead = style({ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: vars.space[3] });
+export const control = style({ display: 'inline-flex', alignItems: 'center', gap: vars.space[2], color: vars.color.mutedForeground });
+// 原生下拉選單預設跟著容器撐滿；這裡只要選項的寬度
+export const fitSelect = style({ width: 'auto' });
+export const capInput = style({ width: '5em' });
+export const hot = style({ display: 'flex', flexDirection: 'column', gap: vars.space[3], marginTop: vars.space[4] });
 export const hotText = style({
     boxSizing: 'border-box',
     width: '100%',
-    minHeight: '4.5em',
     padding: `${vars.space[3]} ${vars.space[4]}`,
-    resize: 'vertical',
+    // 不給拉大：深色主題的拉大把手是一個白色小方塊
+    resize: 'none',
     fontFamily: vars.font.mono,
     fontSize: vars.fontSize[2],
     lineHeight: 1.5,
@@ -118,132 +158,6 @@ export const hotText = style({
         boxShadow: `0 0 0 3px ${vars.color.ring}`,
     },
 });
-export const hotActions = style({
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: vars.space[3],
-    color: vars.color.mutedForeground,
-});
-
-// 帶入下單匣、集合競價、收盤的提示
-const noticeBase = {
-    padding: `${vars.space[2]} ${vars.space[4]}`,
-    borderRadius: vars.radius.sm,
-    lineHeight: 1.5,
-} as const;
-export const notice = styleVariants({
-    info: { ...noticeBase, color: vars.color.infoForeground, background: vars.color.infoBg },
-    warn: { ...noticeBase, color: vars.color.warningForeground, background: vars.color.warningBg },
-});
-
-export const tabsHeader = style({ gap: `${vars.space[2]} ${vars.space[3]}` });
-// 選中的分頁：強調色外框＋淡底，不滑動（和底部面板一樣）。用 aria-selected 提高優先序，蓋過 tab({ on: true }) 的透明外框
-export const tabOn = style({
-    selectors: { '&[aria-selected="true"]': { borderColor: vars.color.accent, background: vars.color.accentDim } },
-});
-
-// 分頁的外層與內容：表格只在這裡面捲動，不撐出面板（字級 150% 也一樣）
-export const tabs = style({
-    display: 'flex',
-    flexDirection: 'column',
-    flex: 1,
-    minHeight: 0,
-});
-export const tabPanel = style({
-    display: 'flex',
-    flexDirection: 'column',
-    gap: vars.space[3],
-    flex: 1,
-    minHeight: 0,
-    paddingTop: vars.space[3],
-});
-export const tableWrap = style({
-    flex: 1,
-    minHeight: 0,
-    overflow: 'auto',
-});
-
-// 七欄（買零賣整要在設定打開才有）排成一列要 28.1rem；不夠時每檔排成兩行，不用左右捲就看得到折價、買零賣整與「帶入」：
-//   標的     零股委賣   折價       帶入
-//   委賣量   整股現價   買零賣整
-export const table = style(narrow({ display: 'block' }));
-export const head = style(narrow({ display: 'block', position: 'sticky', top: 0, zIndex: 1, background: vars.color.panel }));
-export const body = style(narrow({ display: 'block' }));
-export const cells = style(
-    narrow({
-        display: 'grid',
-        gridTemplateColumns: 'minmax(4.8rem, 1fr) 4.2rem 3.5rem 2.7rem',
-        gridTemplateAreas: '"sym ask pct act" "vol ref net act"',
-        alignItems: 'center',
-        minHeight: vars.rowHeight.base,
-        borderBottom: `1px solid ${vars.color.border}`,
-    }),
-);
-// 買零賣整打開時：折價那一欄的第二行要放得下「轉賣 賠 0.11%」
-export const withNet = style(narrow({ gridTemplateColumns: 'minmax(4.8rem, 1fr) 4.2rem 4.9rem 2.7rem' }));
-// 表頭固定在上方（〈表格〉）
-export const stickyHead = style({
-    position: 'sticky',
-    top: 0,
-    zIndex: 1,
-    background: vars.color.panel,
-});
-export const right = style({ textAlign: 'right' });
-// 窄版第二行沒有表頭：數字前後自己寫清楚是什麼（data-before、data-after）
-const labelText = { fontFamily: vars.font.body, color: vars.color.mutedForeground };
-const labelBefore = style({ '@container': { [NARROW]: { '::before': { ...labelText, content: 'attr(data-before)', marginRight: vars.space[2] } } } });
-const labelAfter = style({ '@container': { [NARROW]: { '::after': { ...labelText, content: 'attr(data-after)', marginLeft: vars.space[2] } } } });
-export const wideHead = style(narrow({ display: 'none' }));
-const place = (gridArea: string, rule: Record<string, string | number> = {}) =>
-    style(narrow({ gridArea, position: 'static', height: 'auto', borderBottom: 'none', ...rule }));
-export const cell = {
-    sym: place('sym', { overflow: 'hidden' }),
-    ask: place('ask'),
-    pct: place('pct'),
-    act: place('act', { padding: 0, textAlign: 'center' }),
-    // 參考用的數字：次要文字色
-    vol: style([{ color: vars.color.mutedForeground }, labelBefore, labelAfter, place('vol', { textAlign: 'left', paddingRight: 0 })]),
-    ref: style([labelBefore, place('ref', { color: vars.color.mutedForeground })]),
-    // 顏色照 net（賺／賠）
-    net: style([labelBefore, place('net')]),
-};
-// 兩行的列高（預設字級 44px），跟著字級縮放
-export const row = style([{ cursor: 'pointer' }, narrow({ minHeight: '2.4rem', alignContent: 'center' })]);
-// 代號和表頭「標的」對齊，窄的時候股名多一點空間：拿掉按鈕的左右內距
-export const symButton = style({ padding: 0, maxWidth: '100%' });
-export const sym = style({
-    display: 'inline-flex',
-    alignItems: 'baseline',
-    gap: vars.space[3],
-    minWidth: 0,
-});
-export const code = style({
-    fontFamily: vars.font.mono,
-    fontVariantNumeric: 'tabular-nums',
-    fontWeight: 600,
-});
-export const name = style({
-    color: vars.color.mutedForeground,
-    maxWidth: '8em',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-});
-// 主數字：排行照它排，數字裡只有它加粗，欄名有排序箭頭
-export const pct = style({ fontWeight: 600 });
-export const sorted = style({ display: 'inline-flex', alignItems: 'center', gap: vars.space[1] });
-// 買零賣整：不是漲跌，不用漲跌色；賺的用主要文字色，賠的用次要文字色
-export const net = styleVariants({
-    gain: { color: vars.color.foreground },
-    loss: { color: vars.color.mutedForeground },
-});
-// 數字欄是等寬字型，中文字改回內文字型
-export const word = style({ fontFamily: vars.font.body });
-export const empty = style({
-    display: 'flex',
-    justifyContent: 'center',
-    padding: vars.space[6],
-});
-
-// 風險提醒：表格下面固定顯示的一句
-export const risk = style({ margin: 0, color: vars.color.mutedForeground, lineHeight: 1.5 });
+export const hint = style({ margin: 0, fontSize: vars.fontSize[2], color: vars.color.mutedForeground });
+export const hotActions = style({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: vars.space[3], fontSize: vars.fontSize[2] });
+export const spacer = style({ flex: 1 });

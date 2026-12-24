@@ -763,28 +763,27 @@ export function Menu({ label, triggerRef, tooltip, trigger, triggerLabel, trigge
 }
 
 // 點一下展開／收起；預設收起
-export function Collapsible({ label, triggerClassName, panelClassName, inRow = false, children }: CollapsibleProps) {
+export function Collapsible({ label, triggerClassName, panelClassName, children }: CollapsibleProps) {
     return (
-        <BCollapsible.Root className={inRow ? css.collapsibleInRow : undefined}>
+        <BCollapsible.Root>
             <BCollapsible.Trigger className={triggerClassName}>
                 {label}
                 <ChevronDown size={14} aria-hidden className={css.chevron} />
             </BCollapsible.Trigger>
-            <BCollapsible.Panel className={inRow ? `${css.collapsiblePanel} ${css.collapsiblePanelInRow}` : css.collapsiblePanel}>
+            <BCollapsible.Panel className={css.collapsiblePanel}>
                 <div className={panelClassName}>{children}</div>
             </BCollapsible.Panel>
         </BCollapsible.Root>
     );
 }
 
-// 滑過去出現、點一下固定（套件內建：openOnHover）。modal：固定之後外面多一層透明底層擋點擊（滑過出現時沒有）
-export function HoverPopover({ label, modal = false, children }: HoverPopoverProps) {
+// 滑過去出現、點一下固定（套件內建：openOnHover）
+export function HoverPopover({ label, children }: HoverPopoverProps) {
     const [open, setOpen] = useState(false);
     useEscClose(() => setOpen(false), open);
     return (
         <BPopover.Root
             open={open}
-            modal={modal}
             onOpenChange={(next, details) => {
                 if (!next && details.reason === 'escape-key') {
                     details.cancel();
@@ -796,7 +795,7 @@ export function HoverPopover({ label, modal = false, children }: HoverPopoverPro
             <BPopover.Trigger openOnHover delay={200} closeDelay={150} className={css.linkTrigger}>
                 {label}
             </BPopover.Trigger>
-            <BPopover.Portal className={modal ? css.menuLayer : undefined}>
+            <BPopover.Portal>
                 <BPopover.Positioner sideOffset={spacePx(4)} collisionPadding={spacePx(6)} className={css.positioner}>
                     <BPopover.Popup className={css.popup} aria-label={label}>{children}</BPopover.Popup>
                 </BPopover.Positioner>

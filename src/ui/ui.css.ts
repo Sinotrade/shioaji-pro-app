@@ -130,9 +130,6 @@ export const collapsiblePanel = style({
     selectors: { '&[data-starting-style], &[data-ending-style]': { height: 0, opacity: 0 } },
     '@media': { [REDUCED_MOTION]: { transition: 'opacity 0.22s' } },
 });
-// inRow：外層不參與排版，展開鈕直接排進頁面那一列；內容排到最後、自己占一整列
-export const collapsibleInRow = style({ display: 'contents' });
-export const collapsiblePanelInRow = style({ order: 1, flex: '1 0 100%' });
 
 // 分頁列：指示線以這裡為基準定位
 export const tabList = style({ position: 'relative' });
@@ -633,7 +630,7 @@ export const menuItemEnd = style({
     marginLeft: 'auto',
 });
 
-// 選單與 HoverPopover（modal）的 portal：自己一層（popover），外面擋點擊的透明底層也在這層裡，蓋得過對話框
+// 選單的 portal：自己一層（popover），選單外面擋點擊的透明底層也在這層裡，蓋得過對話框
 export const menuLayer = style({ position: 'relative', zIndex: vars.z.popover });
 
 export const menuShortcut = style({ fontFamily: vars.font.mono, fontSize: vars.fontSize[1], fontWeight: 400, color: vars.color.mutedForeground });
