@@ -19,8 +19,8 @@ import { stockTaxRate } from './utils/contract-cost';
 export type CheapTab = 'cheap' | 'futures';
 
 export const CHEAP_TABS: { key: CheapTab; label: string; title: string }[] = [
-    { key: 'cheap', label: '零股比整股便宜排行', title: '零股委賣一比整股最新成交價便宜的股票，便宜越多排越前面' },
-    { key: 'futures', label: '股期與零股正價差排行', title: '有個股期貨的股票：股期近月最新成交價比零股委賣一高（正價差），差越多排越前面' },
+    { key: 'cheap', label: '比整股便宜', title: '零股委賣一比整股最新成交價便宜的股票，便宜越多排越前面' },
+    { key: 'futures', label: '股期正價差', title: '有個股期貨的股票：股期近月最新成交價比零股委賣一高（正價差），差越多排越前面' },
 ];
 
 /** 一檔股票的零股委賣一（現在掛著最便宜的零股賣單）與那一檔的量（股） */

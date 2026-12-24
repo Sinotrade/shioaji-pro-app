@@ -232,6 +232,8 @@ export interface CollapsibleProps {
     triggerClassName: string;
     /** 展開後內容的樣式（內距等）；高度的動畫由元件處理。外層是 overflow: hidden，要留內距，貼邊的焦點外框才不會被切掉 */
     panelClassName?: string;
+    /** 展開鈕和別的控制項排在同一列（外層要是會換行的 flex），展開的內容排在下面、自己占一整列 */
+    inRow?: boolean;
     /** 展開後的內容 */
     children: ReactNode;
 }
@@ -264,7 +266,7 @@ export interface SelectProps {
 }
 
 /**
- * 必要資訊不得只放這裡；點外面不擋，下單相關畫面要用時先在 src/ui 加參數（UX-TRADE-10）
+ * 必要資訊不得只放這裡；下單相關畫面要給 modal（UX-TRADE-10）
  * @example
  * ```tsx
  * <span className={css.hint}>
@@ -278,6 +280,8 @@ export interface SelectProps {
 export interface HoverPopoverProps {
     /** 觸發文字，例如「看圖解」 */
     label: string;
+    /** 點一下固定之後，點外面只關閉，不會點到底下的內容；預設不擋 */
+    modal?: boolean;
     children: ReactNode;
 }
 

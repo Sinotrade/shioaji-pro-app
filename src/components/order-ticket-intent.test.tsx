@@ -1,4 +1,4 @@
-// 別的面板「帶進下單匣」（零股排行的「下單」）：下單匣換到那一檔時切盤中零股、帶價格與方向，只帶不送
+// 別的面板「帶進下單匣」（零股排行的「帶入」）：下單匣換到那一檔時切盤中零股、帶價格與方向，只帶不送
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
