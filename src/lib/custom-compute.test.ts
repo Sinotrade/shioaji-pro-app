@@ -61,6 +61,17 @@ describe('背景計算', () => {
         expect((await bug)!.unfinished).toBeUndefined();
     });
 
+    it.each([['轉不成文字的物件', { toString: 1, valueOf: 1 }], ['一般物件', { a: 1 }], ['空字串', '']])('錯誤內容格式不對時也會結束，並讓出名額：%s', async (_name, error) => {
+        const runs = Array.from({ length: 5 }, () => runCustomIsolated('s', bars, {}));
+        const first = FakeWorker.all[0]!;
+        try { first.onmessage!({ data: { error } }); } catch { /* 由下面的檢查判定 */ }
+        expect(first.terminated).toBe(true);
+        expect(FakeWorker.all).toHaveLength(5);
+        expect((await runs[0]!).error).toBe('程式碼執行錯誤');
+        for (const w of FakeWorker.all.slice(1)) w.onmessage!({ data: result([1, 2]) });
+        await Promise.all(runs);
+    });
+
     it('主視窗忙碌或睡眠讓計時器晚觸發時，重新計時而不判定超時', async () => {
         const overdue = vi.fn();
         const cancel = whenOverdue(2000, overdue);

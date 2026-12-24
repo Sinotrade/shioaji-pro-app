@@ -30,6 +30,11 @@ const UNAVAILABLE = new Set([
     'Worker', 'SharedWorker', 'importScripts', 'postMessage', 'addEventListener', 'URL', 'Blob', 'Notification',
 ]);
 
+/** worker 回來的錯誤內容可能不是文字，不直接轉換或顯示。 */
+export function scriptErrorText(raw: unknown): string {
+    return (typeof raw === 'string' && readableScriptError(raw.slice(0, 2000))) || '程式碼執行錯誤';
+}
+
 const failed = (error: string): CustomRunResult => ({ outputs: {}, order: [], hints: {}, levels: [], error });
 const has = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key);
 const KINDS: readonly unknown[] = ['line', 'dashed', 'histogram', 'points', 'band'];
@@ -38,7 +43,7 @@ const KINDS: readonly unknown[] = ['line', 'dashed', 'histogram', 'points', 'ban
 export function checkedResult(raw: unknown, count: number): CustomRunResult {
     const r = raw as Partial<CustomRunResult> | null;
     if (!r || typeof r !== 'object') return failed('程式碼執行錯誤');
-    if (r.error !== undefined) return failed(readableScriptError(String(r.error).slice(0, 2000)));
+    if (r.error !== undefined) return failed(scriptErrorText(r.error));
     const outputs: CustomRunResult['outputs'] = {};
     for (const [key, ser] of Object.entries(r.outputs ?? {})) {
         if (key === '__proto__' || !Array.isArray(ser) || ser.length !== count) return failed('輸出格式不正確');
@@ -74,18 +79,23 @@ export function runCustomIsolated(source: string, bars: BarsInput, params: Recor
         const start = () => {
             running++;
             const worker = createIsolatedWorker(workerCode, COMPUTE_TIMEOUT_MS);
-            const finish = (result: ComputeResult) => {
+            const finish = (read: () => ComputeResult) => {
+                // 先關 worker、讓出名額，再看內容：內容有問題也不會佔住名額
                 worker.terminate();
                 running--;
                 waiting.shift()?.();
-                resolve(result);
+                try {
+                    resolve(read());
+                } catch {
+                    resolve(failed('程式碼執行錯誤'));
+                }
             };
-            worker.onmessage = (e) => finish(checkedResult(e.data, bars.close.length));
-            worker.onerror = (e) => finish({
-                ...failed(readableScriptError(e.message) || '程式碼執行錯誤'),
+            worker.onmessage = (e) => finish(() => checkedResult(e.data, bars.close.length));
+            worker.onerror = (e) => finish(() => ({
+                ...failed(scriptErrorText(e.message)),
                 ...(e.message === ISOLATED_START_ERROR ? { unfinished: true as const } : {}),
-            });
-            worker.ontimeout = () => finish({ ...failed(TIMEOUT_MESSAGE), unfinished: true });
+            }));
+            worker.ontimeout = () => finish(() => ({ ...failed(TIMEOUT_MESSAGE), unfinished: true }));
             worker.postMessage({ source, bars, params });
         };
         if (running < MAX_RUNNING) start();

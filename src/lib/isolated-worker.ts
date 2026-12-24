@@ -4,7 +4,7 @@
 //   1. sandbox iframe（不給 allow-same-origin）：和 App 不同源。
 //   2. iframe 的 CSP（default-src 'none'）：Worker 繼承，載不到任何網址。
 //   3. Worker 裡只留計算需要的全域變數（ALLOWED_GLOBALS），其餘在使用者程式碼執行前刪掉。
-// 使用者程式碼只在 Worker 裡跑，不在 iframe 本身（桌面版的 iframe 可能被注入 App 的腳本）。
+// 使用者程式碼只在 Worker 裡跑，不在 iframe 本身。
 // 隔離環境起不來就回報錯誤，不退回主執行緒。
 
 const START_TIMEOUT_MS = 10_000;
