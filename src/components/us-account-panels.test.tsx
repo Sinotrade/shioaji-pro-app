@@ -78,8 +78,7 @@ describe('unsettled amounts follow the API currency (#745)', () => {
         expect(totals()).toEqual(['未交割合計-9,777.5 TWD']);
         expect(t).toContain('2026-12-28 交割（2026-12-24 成交）-16,258 TWD');
         expect(t).toContain('2026-12-29 交割（2026-12-24 成交）+6,480.5 TWD');
-        expect(t).not.toContain('美股帳務（USD）');
-        expect(t).not.toContain('不和台幣合計');
+        expect(t).toContain('美股美股帳務[美]'); // 標題沒有幣別，也沒有副註
     });
 
     it('mixed currencies: one total each in a fixed order, never added together', async () => {
@@ -339,7 +338,6 @@ describe('UsTodayPnlSection', () => {
         expect(m.pnl).toHaveBeenCalledWith(expect.objectContaining({ account_type: 'H' }), '2026-11-20', '2026-11-20');
         let t = all();
         expect(t).toContain('今日已實現損益（USD，美東 11/20）');
-        expect(t).toContain('不和台幣合計');
         expect(t).toContain('+12.31 USD');
         expect(t).toContain('2 筆');
         expect(t).not.toContain('999');

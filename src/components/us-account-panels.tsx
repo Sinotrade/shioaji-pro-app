@@ -87,12 +87,11 @@ function pendingByCurrency(settlements: IntlSettlement[]): [currency: string, to
 export const US_PARTIAL_FAILURE = '部分帳戶查詢失敗，合計不含這些帳戶';
 const STALE_MARK = '（上次查詢）';
 
-function UsHeader({ title, note }: { title: string; note?: string }) {
+function UsHeader({ title }: { title: string }) {
     return (
         <div className={dock.usNote}>
             <span className={dock.usTag}>美股</span>
             <span>{title}</span>
-            {note && <span>{note}</span>}
         </div>
     );
 }
@@ -139,7 +138,7 @@ export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; 
     const unavailable = !!data && allUnavailable(data.balance) && allUnavailable(data.settlements);
     return (
         <section aria-label='美股帳務' className={dock.acctSection}>
-            <UsHeader title='美股帳務' note='不含台股' />
+            <UsHeader title='美股帳務' />
             {accounts.length === 0 ? null
                 : !data ? <div className={dock.usNote} role='status'>{error ? usAccountErrorText(error) : loading ? '美股帳務查詢中…' : ' '}</div>
                 : unavailable ? <div className={dock.usNote} role='status'>{US_ACCOUNT_UNAVAILABLE}</div>
@@ -244,7 +243,7 @@ export function UsRealizedPnlSection({ accounts, days = 30 }: { accounts: Accoun
 
     return (
         <section aria-label='美股已實現損益' className={dock.acctSection}>
-            <UsHeader title={`美股 ${days} 日已實現損益（USD）`} note='不和台幣合計' />
+            <UsHeader title={`美股 ${days} 日已實現損益（USD）`} />
             {!data ? <div className={dock.usNote} role='status'>{error ? usAccountErrorText(error) : loading ? '美股損益查詢中…' : ' '}</div>
                 : unavailable ? <div className={dock.usNote} role='status'>{US_ACCOUNT_UNAVAILABLE}</div>
                 : (
@@ -422,7 +421,7 @@ export function UsTodayPnlSection({ accounts }: { accounts: Account[] }) {
 
     return (
         <section aria-label='美股今日已實現損益' className={dock.acctSection}>
-            <UsHeader title={`今日已實現損益（USD，美東 ${today.slice(5).replace('-', '/')}）`} note='不和台幣合計' />
+            <UsHeader title={`今日已實現損益（USD，美東 ${today.slice(5).replace('-', '/')}）`} />
             {body}
             {/* 部分帳戶失敗：合計不含它們（它們上次的列標「上次查詢」） */}
             {data && (partial || (failed && rows.length > 0)) && (
