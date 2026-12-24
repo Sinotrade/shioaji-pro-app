@@ -120,6 +120,17 @@ describe('unsettled amounts follow the API currency (#745)', () => {
         expect(t).not.toContain(acct().account_id);
     });
 
+    it('unreadable amounts show a dash with the currency, as USD does, instead of crashing', async () => {
+        const t = await show(['TWD', 'USD', undefined].flatMap(c => ['1e5', 1e-7, '.5'].map(v => row(v as string, c))));
+        for (const unit of ['TWD', 'USD', '幣別未知']) expect(t.split(`成交）— ${unit}`)).toHaveLength(4);
+        await act(async () => view?.unmount());
+        seq++;
+        m.balance.mockResolvedValue({ account_type: 'H', currency: 'TWD', balance: '1e5', buying_power: '.5' });
+        await mount(createElement(UsAccountSection, { accounts: [acct()] }));
+        expect(all()).toContain('帳戶餘額— TWD');
+        expect(all()).toContain('可下單金額— TWD');
+    });
+
     it('balance rows use the currency the API returned', async () => {
         const t = await show([], 'TWD');
         expect(t).toContain('帳戶餘額10,000 TWD');

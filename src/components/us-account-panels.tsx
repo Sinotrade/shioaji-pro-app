@@ -69,7 +69,8 @@ function moneyOf(v: string | null, currency: string, priv: boolean, signed = fal
     if (v === null || v === '') return '—';
     if (currency === 'USD') return signed ? signedUsd(v, priv) : usd(v, priv);
     const digits = decFractionDigits(v);
-    const text = signed ? fmtSigned(v, digits) : fmtNum(Number(v), { max: digits });
+    // 解析不了（-1）和 USD 一樣顯示「—」；負的位數傳給格式函式會拋 RangeError
+    const text = digits < 0 ? '—' : signed ? fmtSigned(v, digits) : fmtNum(Number(v), { max: digits });
     return `${maskMoney(text, priv)} ${currency || '幣別未知'}`;
 }
 
