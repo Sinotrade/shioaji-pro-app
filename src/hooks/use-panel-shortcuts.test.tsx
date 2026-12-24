@@ -193,6 +193,9 @@ it('「新增面板」與指令面板加完面板，直接跳到新面板；已�
     expect(app).toContain('onAdd={addBlockAndJump}');
     expect(app).toContain('const id = addBlock(type) ?? workspace.blocks.find((b) => b.type === type)?.id;');
     expect(app).toContain('if (id) jumpToBlock(id);');
+    // 「查看條件單管理」與自選清單的「開啟 K 線」也直接跳，不平滑捲動
+    expect(app).toContain("openConditionalRef.current = () => addBlockAndJump('conditional');");
+    expect(app).toMatch(/if \(alert\) setAlertChart\(id\);\s+jumpToBlock\(id\);/);
 });
 
 describe('剛加的面板要等格線再更新一次才畫出來', () => {

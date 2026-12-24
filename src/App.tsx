@@ -1467,20 +1467,13 @@ function MainApp() {
         const id = addBlock('chart', key);
         if (!id) return;
         if (alert) setAlertChart(id);
-        locateBlock(id);
-    }, [addBlock, locateBlock]);
+        jumpToBlock(id);
+    }, [addBlock, jumpToBlock]);
 
     // 「查看條件單管理」 from the order ticket's bracket cards: jump to the
     // panel, or open it (singleton) when the workspace has none
     const openConditionalRef = useRef<() => void>(() => undefined);
-    openConditionalRef.current = () => {
-        const existing = workspace.blocks.find((b) => b.type === 'conditional');
-        if (existing) locateBlock(existing.id);
-        else {
-            const id = addBlock('conditional');
-            if (id) locateBlock(id);
-        }
-    };
+    openConditionalRef.current = () => addBlockAndJump('conditional');
     useEffect(() => {
         const open = () => openConditionalRef.current();
         window.addEventListener(OPEN_CONDITIONAL_PANEL_EVENT, open);
