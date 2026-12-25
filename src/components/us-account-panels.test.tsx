@@ -177,6 +177,53 @@ it('keeps other accounts when one account fails', async () => {
     expect(t).toContain('未交割款無');
 });
 
+describe('settlements paused while the broker converts files (#754)', () => {
+    const PAUSED = '券商系統轉檔中，交割款暫停查詢，請稍後再試';
+    const paused = () => Object.assign(new Error('502 系統轉檔，暫停查詢服務'), { status: 502 });
+    const usd = { account_type: 'H', currency: 'USD', balance: '100', buying_power: '100' };
+
+    it('says so on the settlements row and keeps the balance', async () => {
+        m.balance.mockResolvedValue(usd);
+        m.settlements.mockRejectedValue(paused());
+        await mount(createElement(UsAccountSection, { accounts: [acct()] }));
+        expect(all()).toContain('帳戶餘額100.00 USD');
+        expect(all()).toContain(`未交割款${PAUSED}`);
+        expect(all()).not.toContain('券商美股帳務暫時無法查詢');
+    });
+
+    it('a balance failure with the same message keeps the original text', async () => {
+        m.balance.mockRejectedValue(paused());
+        m.settlements.mockResolvedValue([]);
+        await mount(createElement(UsAccountSection, { accounts: [acct()] }));
+        expect(all()).toContain('帳戶餘額券商美股帳務暫時無法查詢，請稍後再試');
+        expect(all()).not.toContain('轉檔');
+    });
+
+    it('P&L and dividends with the same message keep the original text', async () => {
+        m.pnl.mockRejectedValue(paused());
+        m.dividends.mockRejectedValue(paused());
+        await mount(createElement(UsRealizedPnlSection, { accounts: [acct()] }));
+        expect(all()).toContain('美股已實現損益查詢失敗：券商美股帳務暫時無法查詢，請稍後再試');
+        expect(all()).toContain('美股現金股利查詢失敗：券商美股帳務暫時無法查詢，請稍後再試');
+        expect(all()).not.toContain('轉檔');
+    });
+
+    it('keeps the last settlements, marked, and does not retry by itself', async () => {
+        m.balance.mockResolvedValue(usd);
+        m.settlements.mockResolvedValue([{ account_type: 'H', trade_date: '2026-12-24', settlement_date: '2026-12-28', net_amount: '-16258', currency: 'TWD' }]);
+        await mount(createElement(UsAccountSection, { accounts: [acct()] }));
+        m.settlements.mockRejectedValue(paused());
+        const t = Date.now() + 2000; // useQuery 兩次查詢之間至少隔 1.5 秒
+        vi.spyOn(Date, 'now').mockReturnValue(t);
+        await act(async () => { requestUsAccountRefresh(); });
+        await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+        vi.restoreAllMocks();
+        expect(all()).toContain(`（上次查詢）更新失敗：${PAUSED}`);
+        expect(all()).toContain('未交割合計-16,258 TWD');
+        expect(m.settlements).toHaveBeenCalledTimes(2);
+    });
+});
+
 it('shows realized P&L with an expandable FIFO detail labelled as whole-order fees', async () => {
     m.pnl.mockResolvedValue([{ account_type: 'H', detail_id: 'D1', code: 'AAPL', direction: 'Sell', date: '2026-11-17', quantity: '5', price: '231.2', cost: '1100', pnl: '56', pnl_pct: '5.09', currency: 'USD', base_currency: 'USD' }]);
     m.dividends.mockResolvedValue([{ account_type: 'H', code: 'MSFT', pay_date: '2026-11-13', record_date: '2026-11-10', quantity: '10', gross_amount: '8.3', withholding_tax: '2.49', net_amount: '5.81', currency: 'USD', settlement_currency: 'USD' }]);
