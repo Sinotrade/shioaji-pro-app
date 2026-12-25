@@ -44,6 +44,12 @@ describe('balance per currency (#746)', () => {
         expect(await api.fetchUsBalance(H, 'TWD')).toBeNull();
     });
 
+    it('an answer in another currency is not this currency: null', async () => {
+        m.hQuery.mockResolvedValue({ account_type: 'H', currency: 'USD', balance: '1000', buying_power: '800' });
+        expect(await api.fetchUsBalance(H, 'TWD')).toBeNull();
+        expect(await api.fetchUsBalance(H, 'USD')).toMatchObject({ currency: 'USD', balance: '1000' });
+    });
+
     it('every other failure is still thrown', async () => {
         for (const message of ['502 UPSTREAM_ERROR: failed', '502 INVALID_CURRENCY', '500 Internal Server Error', '503 down', '400 INVALID_REGION', 'Failed to fetch', '查詢期間伺服器模式已變更，已丟棄回應；請重新更新']) {
             m.hQuery.mockRejectedValue(new Error(message));

@@ -196,6 +196,17 @@ describe('balance in USD and TWD (#746)', () => {
         expect(rows()).toEqual([...TWD_ROWS, ...USD_ROWS]);
     });
 
+    it('a server that ignores the currency and answers USD twice: USD is listed once', async () => {
+        await show(usd, twd);
+        m.hQuery.mockResolvedValue({ account_type: 'H', currency: 'USD', ...usd });
+        await act(async () => view?.unmount());
+        seq++;
+        await mount(createElement(UsAccountSection, { accounts: [acct()], onStatus }));
+        expect(m.hQuery).toHaveBeenCalledTimes(4);
+        expect(rows()).toEqual(USD_ROWS);
+        expect(status()).toBeNull();
+    });
+
     it('one real failure: the other currency still shows, and the failed one is named', async () => {
         await show(down(), twd);
         expect(rows()).toEqual([...TWD_ROWS, `帳戶餘額（USD）${DOWN}`]);

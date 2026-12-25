@@ -169,7 +169,8 @@ export function usHeldAmount(b: IntlAccountBalance): string | null {
 export const US_BALANCE_CURRENCIES = ['TWD', 'USD'] as const;
 
 /**
- * 單一幣別的餘額。null＝帳戶沒有這個幣別（伺服器回 400 INVALID_CURRENCY），不是失敗；
+ * 單一幣別的餘額。null＝帳戶沒有這個幣別，不是失敗：伺服器回 400 INVALID_CURRENCY，
+ * 或回了別種幣別（沒有照查詢的幣別回，列出來會和那種幣別重複）。
  * 其他錯誤一律照丟。帳戶沒有外幣帳號時查 USD 目前回一般的 502，分不出來，照失敗處理。
  */
 export async function fetchUsBalance(account: Account, currency = 'USD'): Promise<IntlAccountBalance | null> {
@@ -182,7 +183,7 @@ export async function fetchUsBalance(account: Account, currency = 'USD'): Promis
     }
     const b = normalizeBalance(raw, currency);
     if (!b) throw new Error('美股餘額回應格式不符');
-    return b;
+    return b.currency === currency ? b : null;
 }
 
 export async function fetchUsSettlements(account: Account): Promise<IntlSettlement[]> {
