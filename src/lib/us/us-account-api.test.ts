@@ -29,6 +29,31 @@ describe('requests', () => {
     });
 });
 
+describe('balance per currency (#746)', () => {
+    it('asks for the given currency and never labels another one', async () => {
+        m.hQuery.mockResolvedValue({ account_type: 'H', currency: 'TWD', balance: '32150', buying_power: '30000' });
+        expect(await api.fetchUsBalance(H, 'TWD')).toEqual({ account_type: 'H', currency: 'TWD', balance: '32150', buying_power: '30000' });
+        expect(m.hQuery).toHaveBeenLastCalledWith('/api/v1/portfolio/account_balance', H, { currency: 'TWD' });
+        // 回應沒帶幣別：用查詢的幣別，台幣金額不會標成 USD
+        m.hQuery.mockResolvedValue({ account_type: 'H', balance: '1', buying_power: '1' });
+        expect((await api.fetchUsBalance(H, 'TWD'))!.currency).toBe('TWD');
+    });
+
+    it('400 INVALID_CURRENCY means the account has no such currency: null, not an error', async () => {
+        m.hQuery.mockRejectedValue(Object.assign(new Error('400 GTRADE error: INVALID_CURRENCY: not supported'), { status: 400 }));
+        expect(await api.fetchUsBalance(H, 'TWD')).toBeNull();
+    });
+
+    it('every other failure is still thrown', async () => {
+        for (const message of ['502 UPSTREAM_ERROR: failed', '502 INVALID_CURRENCY', '500 Internal Server Error', '503 down', '400 INVALID_REGION', 'Failed to fetch', '查詢期間伺服器模式已變更，已丟棄回應；請重新更新']) {
+            m.hQuery.mockRejectedValue(new Error(message));
+            await expect(api.fetchUsBalance(H, 'TWD')).rejects.toThrow(message);
+        }
+        m.hQuery.mockResolvedValue({});
+        await expect(api.fetchUsBalance(H, 'TWD')).rejects.toThrow('格式不符');
+    });
+});
+
 describe('normalization', () => {
     it('computes the held amount as balance − buying_power in decimals', () => {
         const b = api.normalizeBalance({ account_type: 'H', currency: 'USD', balance: '10000.10', buying_power: 7500.05 })!;

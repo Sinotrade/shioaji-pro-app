@@ -4,13 +4,14 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
-    balance: vi.fn(), settlements: vi.fn(), pnl: vi.fn(), pnlDetail: vi.fn(), dividends: vi.fn(), posDetail: vi.fn(),
+    balance: vi.fn(), balanceTwd: vi.fn(), hQuery: vi.fn(), settlements: vi.fn(), pnl: vi.fn(), pnlDetail: vi.fn(), dividends: vi.fn(), posDetail: vi.fn(),
 }));
+vi.mock('../lib/us/us-api', async () => ({ ...await vi.importActual<object>('../lib/us/us-api'), hQuery: m.hQuery }));
 vi.mock('../lib/us/us-account-api', async () => {
     const real = await vi.importActual<typeof import('../lib/us/us-account-api')>('../lib/us/us-account-api');
     return {
         ...real,
-        fetchUsBalance: m.balance, fetchUsSettlements: m.settlements, fetchUsProfitLoss: m.pnl,
+        fetchUsBalance: (a: unknown, currency: string) => (currency === 'TWD' ? m.balanceTwd : m.balance)(a), fetchUsSettlements: m.settlements, fetchUsProfitLoss: m.pnl,
         fetchUsProfitLossDetail: m.pnlDetail, fetchUsDividends: m.dividends, fetchUsPositionDetail: m.posDetail,
     };
 });
@@ -36,6 +37,7 @@ const mount = async (el: React.ReactElement) => {
 let seq = 0;
 beforeEach(() => {
     Object.values(m).forEach(f => f.mockReset());
+    m.balanceTwd.mockResolvedValue(null); // 預設是沒有台幣交割帳號的帳戶
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     seq++;
     resetUsAccountBatchForTest();
@@ -138,6 +140,117 @@ describe('unsettled amounts follow the API currency (#745)', () => {
     });
 });
 
+describe('balance in USD and TWD (#746)', () => {
+    type Reply = Error | { balance: string; buying_power: string };
+    const usd = { balance: '10000', buying_power: '7500.5' };
+    const twd = { balance: '322150', buying_power: '300000' };
+    const none = () => new Error('400 GTRADE error: INVALID_CURRENCY: not supported');
+    const down = () => new Error('502 UPSTREAM_ERROR: failed');
+    const DOWN = '券商美股帳務暫時無法查詢，請稍後再試';
+    // 走真的 fetchUsBalance：判斷「沒有這個幣別」的是它
+    const reply = async (USD: Reply, TWD: Reply) => {
+        const real = await vi.importActual<typeof import('../lib/us/us-account-api')>('../lib/us/us-account-api');
+        m.balance.mockImplementation(a => real.fetchUsBalance(a, 'USD'));
+        m.balanceTwd.mockImplementation(a => real.fetchUsBalance(a, 'TWD'));
+        m.hQuery.mockImplementation(async (_path: string, _account: unknown, { currency }: { currency: 'USD' | 'TWD' }) => {
+            const r = { USD, TWD }[currency];
+            if (r instanceof Error) throw r;
+            return { account_type: 'H', currency, ...r };
+        });
+    };
+    const rows = () => view!.root.findAll(n => n.type === 'div' && n.children.length === 2 && /^(帳戶餘額|可下單金額|委託圈存)/.test(text(n))).map(text);
+    const USD_ROWS = ['帳戶餘額10,000.00 USD', '可下單金額7,500.50 USD', '委託圈存2,499.50 USD'];
+    const TWD_ROWS = ['帳戶餘額322,150 TWD', '可下單金額300,000 TWD', '委託圈存22,150 TWD'];
+    let reads = 0;
+    const onStatus = vi.fn();
+    const status = () => onStatus.mock.calls.at(-1)![0].error;
+    const show = async (USD: Reply, TWD: Reply) => {
+        await reply(USD, TWD);
+        await mount(createElement(UsAccountSection, { accounts: [acct()], onStatus }));
+    };
+    const again = async (USD: Reply, TWD: Reply) => {
+        await reply(USD, TWD);
+        const t = Date.now() + 5000 * ++reads; // useQuery 兩次查詢之間至少隔 1.5 秒
+        const now = vi.spyOn(Date, 'now').mockReturnValue(t);
+        await act(async () => { requestUsAccountRefresh(); });
+        await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+        now.mockRestore();
+    };
+    beforeEach(() => { reads = 0; onStatus.mockReset(); m.settlements.mockResolvedValue([]); });
+    afterEach(() => { setPrivacyMode(false); setPrivacyMoney(false); });
+
+    it('TWD only', async () => {
+        await show(none(), twd);
+        expect(rows()).toEqual(TWD_ROWS);
+        expect(status()).toBeNull();
+    });
+
+    it('USD only', async () => {
+        await show(usd, none());
+        expect(rows()).toEqual(USD_ROWS);
+        expect(status()).toBeNull();
+    });
+
+    it('both: listed separately, never added together', async () => {
+        await show(usd, twd);
+        expect(rows()).toEqual([...TWD_ROWS, ...USD_ROWS]);
+    });
+
+    it('one real failure: the other currency still shows, and the failed one is named', async () => {
+        await show(down(), twd);
+        expect(rows()).toEqual([...TWD_ROWS, `帳戶餘額（USD）${DOWN}`]);
+        expect(status()).toBe(DOWN);
+        await act(async () => view?.unmount());
+        seq++;
+        await show(usd, down());
+        expect(rows()).toEqual([`帳戶餘額（TWD）${DOWN}`, ...USD_ROWS]);
+        expect(status()).toBe(DOWN);
+    });
+
+    it('nothing to show: one line, whether both failed or one failed and the other does not exist', async () => {
+        for (const [USD, TWD, want] of [[down(), down(), DOWN], [down(), none(), DOWN], [none(), down(), DOWN], [none(), none(), '幣別不支援']] as const) {
+            await show(USD, TWD);
+            expect(rows()).toEqual([`帳戶餘額${want}`]);
+            expect(status()).toBe(want);
+            await act(async () => view?.unmount());
+            seq++;
+        }
+    });
+
+    it('the last good data is kept per currency and the mark names it', async () => {
+        await show(usd, twd);
+        await again(usd, down());
+        expect(rows()).toEqual([...TWD_ROWS, ...USD_ROWS]);
+        expect(all()).toContain(`（上次查詢）TWD 更新失敗：${DOWN}`);
+        expect(all()).not.toContain('USD 更新失敗');
+    });
+
+    it('old USD data never stands in for a TWD balance that was never read', async () => {
+        await show(usd, down());
+        await again(down(), down());
+        expect(rows()).toEqual([`帳戶餘額（TWD）${DOWN}`, ...USD_ROWS]);
+        expect(all()).toContain(`（上次查詢）USD 更新失敗：${DOWN}`);
+    });
+
+    it('a currency the account no longer has is dropped, not kept as old data', async () => {
+        await show(usd, twd);
+        await again(usd, none());
+        expect(rows()).toEqual(USD_ROWS);
+        expect(status()).toBeNull();
+        // 之後真的查詢失敗，仍要顯示
+        await again(usd, down());
+        expect(rows()).toEqual([`帳戶餘額（TWD）${DOWN}`, ...USD_ROWS]);
+    });
+
+    it('privacy mode masks both currencies', async () => {
+        setPrivacyMode(true);
+        setPrivacyMoney(true);
+        await show(usd, twd);
+        expect(rows()).toEqual(['TWD', 'USD'].flatMap(c => ['帳戶餘額', '可下單金額', '委託圈存'].map(l => `${l}••••• ${c}`)));
+        expect(all()).not.toMatch(/322,?150|300,?000|22,?150|10,?000|7,?500|2,?499/);
+    });
+});
+
 it('reports its query status (time, partial failure) to the dock status line', async () => {
     m.balance.mockImplementation(async (a: typeof H) => {
         if (a.account_id.startsWith('0000002')) throw new Error('502 UPSTREAM_ERROR');
@@ -157,6 +270,7 @@ it('reports its query status (time, partial failure) to the dock status line', a
 
 it('shows one calm 「美股帳務服務尚未開放」 line when gtrade answers 503', async () => {
     m.balance.mockRejectedValue(unavailable());
+    m.balanceTwd.mockRejectedValue(unavailable());
     m.settlements.mockRejectedValue(unavailable());
     await mount(createElement(UsAccountSection, { accounts: [acct(), acct(H2)] }));
     const t = all();
@@ -292,6 +406,7 @@ const settle = async () => { await act(async () => { await new Promise(r => setT
 
 it('dock refresh (and US order events) re-query balance, also after a 503', async () => {
     m.balance.mockRejectedValueOnce(unavailable()).mockResolvedValue({ account_type: 'H', currency: 'USD', balance: '10', buying_power: '10' });
+    m.balanceTwd.mockRejectedValueOnce(unavailable()).mockResolvedValue(null);
     m.settlements.mockRejectedValueOnce(unavailable()).mockResolvedValue([]);
     await mount(createElement(UsAccountSection, { accounts: [acct()] }));
     expect(all()).toContain('美股帳務服務尚未開放');
