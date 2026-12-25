@@ -118,12 +118,16 @@ grants the native scope above. It is never restored from persisted settings.
 Every runtime stop or exit revokes that runtime's own authority. The user's Auto
 choice ends for the whole App when the user switches it off, the account or
 environment changes, the environment becomes unknown (stream down, failed
-`/info`, server restart), the user stops the Agent from the session manager, a
-runtime fails or exits unexpectedly, or the renderer reloads. It survives a
+`/info`, server restart), the user stops a background task or stops the
+Agent from the session manager, a task passes its time limit, a runtime fails or
+exits unexpectedly, or the renderer reloads. Interrupting a reply, or a turn
+that fails while its runtime stays healthy, does not end it. It survives a
 normal release: a background task finishing, leaving a conversation, or the App
 reclaiming an idle runtime. The host reports the reason with `runtime_stopped`;
 a missing or unknown reason, or an unconfirmed termination, counts as a failure.
-A released runtime can never trade on Auto again. In production each new runtime
+A released runtime can never trade on Auto again, and an Agent already running
+never gains an Auto chosen later, except the conversation on screen. An order
+that started on Auto is not sent if Auto is gone at dispatch. In production each new runtime
 (so each background run) still needs the native window for its first mutation.
 A scheduled or triggered `auto` task does not start while Auto is off.
 Risk rules still apply and may reject or require confirmation. Raw CLI trading
