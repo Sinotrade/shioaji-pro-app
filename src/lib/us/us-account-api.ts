@@ -165,13 +165,19 @@ export function usHeldAmount(b: IntlAccountBalance): string | null {
 
 // ---- 查詢 ----
 
-/** 帳務分頁查的餘額幣別；一次只能查一種。順序同未交割合計（依幣別代碼） */
-export const US_BALANCE_CURRENCIES = ['TWD', 'USD'] as const;
+/**
+ * 帳務分頁查的餘額幣別；一次只能查一種。順序同未交割合計（依幣別代碼）。
+ * 模擬環境沒有台幣餘額（查 TWD 固定回 0），只查 USD；模式未知時兩種都查。
+ */
+export function usBalanceCurrencies(simulation: boolean | undefined): readonly string[] {
+    return simulation === true ? ['USD'] : ['TWD', 'USD'];
+}
 
 /**
  * 單一幣別的餘額。null＝帳戶沒有這個幣別，不是失敗：伺服器回 400 INVALID_CURRENCY，
  * 或回了別種幣別（沒有照查詢的幣別回，列出來會和那種幣別重複）。
- * 其他錯誤一律照丟。帳戶沒有外幣帳號時查 USD 目前回一般的 502，分不出來，照失敗處理。
+ * 其他錯誤一律照丟。帳戶沒有外幣帳號時查 USD，伺服器目前也回 502；訊息原文雖然不同，
+ * 但後台漏資料時也可能是同一句，所以照失敗顯示。
  */
 export async function fetchUsBalance(account: Account, currency = 'USD'): Promise<IntlAccountBalance | null> {
     let raw: unknown;

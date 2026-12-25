@@ -207,6 +207,74 @@ describe('balance in USD and TWD (#746)', () => {
         expect(status()).toBeNull();
     });
 
+    describe('simulation has no TWD balance: only USD is asked for', () => {
+        // 模擬環境查 TWD 固定回 0
+        const zero = { balance: '0', buying_power: '0' };
+        const mode = (simulation?: boolean) => observeServerInfo(beginServerInfoRequest(), simulation === undefined ? undefined : { simulation } as never);
+        const asked = () => m.hQuery.mock.calls.map(c => (c[2] as { currency: string }).currency);
+        const settle = () => act(async () => { await new Promise(r => setTimeout(r, 0)); });
+        beforeEach(() => mode(true));
+        afterEach(async () => { await act(async () => mode()); });
+
+        it('lists USD only', async () => {
+            await show(usd, zero);
+            expect(asked()).toEqual(['USD']);
+            expect(rows()).toEqual(USD_ROWS);
+        });
+
+        it('503 is still one line', async () => {
+            m.settlements.mockRejectedValue(unavailable());
+            await show(unavailable(), unavailable());
+            expect(rows()).toEqual([]);
+            expect(all().match(/美股帳務服務尚未開放/g)).toHaveLength(1);
+            await act(async () => view?.unmount());
+            seq++;
+            // 只有餘額 503
+            m.settlements.mockResolvedValue([]);
+            await show(unavailable(), zero);
+            expect(rows()).toEqual(['帳戶餘額美股帳務服務尚未開放']);
+        });
+
+        it('production and an unknown mode ask for both; a real 0 TWD is listed', async () => {
+            for (const simulation of [false, undefined]) {
+                m.hQuery.mockClear();
+                mode(simulation);
+                await show(usd, zero);
+                expect(asked()).toEqual(['TWD', 'USD']);
+                expect(rows()).toEqual(['帳戶餘額0 TWD', '可下單金額0 TWD', '委託圈存0 TWD', ...USD_ROWS]);
+                await act(async () => view?.unmount());
+                seq++;
+            }
+        });
+
+        it('switching to production reads again, now with TWD', async () => {
+            await show(usd, zero);
+            await reply(usd, twd);
+            await act(async () => mode(false));
+            await settle();
+            expect(rows()).toEqual([...TWD_ROWS, ...USD_ROWS]);
+        });
+
+        it('a switch while the query is under way drops the whole batch and asks for both', async () => {
+            await reply(usd, twd);
+            const answer = m.hQuery.getMockImplementation()!;
+            m.hQuery.mockImplementationOnce(async (...args: unknown[]) => { mode(false); return answer(...args); });
+            await mount(createElement(UsAccountSection, { accounts: [acct()], onStatus }));
+            await settle();
+            expect(asked()[0]).toBe('USD');
+            expect(asked().slice(-2)).toEqual(['TWD', 'USD']);
+            expect(rows()).toEqual([...TWD_ROWS, ...USD_ROWS]);
+        });
+
+        it('read before the mode was known: the TWD rows go once it turns out to be simulation', async () => {
+            mode();
+            await show(usd, zero);
+            expect(rows()).toHaveLength(6);
+            await act(async () => mode(true));
+            expect(rows()).toEqual(USD_ROWS);
+        });
+    });
+
     it('one real failure: the other currency still shows, and the failed one is named', async () => {
         await show(down(), twd);
         expect(rows()).toEqual([...TWD_ROWS, `帳戶餘額（USD）${DOWN}`]);

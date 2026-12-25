@@ -24,10 +24,10 @@ import {
     fetchUsProfitLossDetail,
     fetchUsSettlements,
     US_ACCOUNT_UNAVAILABLE,
-    US_BALANCE_CURRENCIES,
     US_CURRENCY_UNSUPPORTED,
     usAccountErrorKind,
     usAccountErrorText,
+    usBalanceCurrencies,
     usHeldAmount,
     usSettlementsErrorText,
     type IntlAccountBalance,
@@ -52,7 +52,7 @@ import {
 import { TW_POSITION_DETAIL_MISMATCH } from '../lib/tw-account-detail';
 import { fmtNum, fmtSigned } from '../lib/utils/format';
 import { dateStrOffset } from '../lib/utils/kbars';
-import { getServerModeVersion, subscribeServerInfo } from '../lib/server-info-store';
+import { getServerModeVersion, knownServerInfo, subscribeServerInfo, useServerInfo } from '../lib/server-info-store';
 import { msToNextUsBoundary } from '../lib/us/us-session-view';
 import { nyDateTime } from '../lib/us/us-quotes';
 import { DetailTable, DetailView, ExpandableRow } from './account-detail';
@@ -118,8 +118,8 @@ const isAbsent = (r: PerAccount<IntlAccountBalance | null>) => r.state === 'ok' 
 // ---- 帳務分頁：餘額／可下單／圈存／未交割 ----
 
 /** 一個帳戶的餘額：每種幣別各三列，不相加、不換匯 */
-function BalanceRows({ results, priv }: { results: PerAccount<IntlAccountBalance | null>[]; priv: boolean }) {
-    const present = results.flatMap((result, c) => (isAbsent(result) ? [] : [{ result, currency: US_BALANCE_CURRENCIES[c]! }]));
+function BalanceRows({ balances, priv }: { balances: { currency: string; result: PerAccount<IntlAccountBalance | null> }[]; priv: boolean }) {
+    const present = balances.filter(b => !isAbsent(b.result));
     const failure = (r: PerAccount<unknown>) => (r.state === 'unavailable' ? US_ACCOUNT_UNAVAILABLE : r.state === 'ok' ? '' : r.error);
     const failures = new Set(present.map(p => failure(p.result)));
     // 沒有任何餘額可列、原因也只有一種：一列就好，不用分幣別
@@ -141,8 +141,8 @@ function BalanceRows({ results, priv }: { results: PerAccount<IntlAccountBalance
     });
 }
 
-/** balances 和 US_BALANCE_CURRENCIES 同順序；餘額是 null＝帳戶沒有這個幣別 */
-interface UsFundsData { balances: PerAccount<IntlAccountBalance | null>[][]; settlements: PerAccount<IntlSettlement[]>[] }
+/** balances 每種查詢的幣別一組；餘額是 null＝帳戶沒有這個幣別 */
+interface UsFundsData { balances: { currency: string; rows: PerAccount<IntlAccountBalance | null>[] }[]; settlements: PerAccount<IntlSettlement[]>[] }
 
 /** 美股帳務的查詢狀態（dock 只看美股時的狀態列用） */
 export interface UsAccountQueryStatus { updatedAt: number | null; error: string | null; loading: boolean }
@@ -153,15 +153,20 @@ export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; 
     const key = accounts.map(acctKey).join(',');
     const { data, error, loading, refresh, updatedAt } = useQuery<UsFundsData>(
         useCallback(() => runUsBatch(async batch => ({
-            // 查詢名稱帶幣別：上次成功的資料分幣別保留
-            balances: await Promise.all(US_BALANCE_CURRENCIES.map(c => batch.each(`balance:${c}`, accounts, a => fetchUsBalance(a, c)))),
+            // 每次（重）跑都看當下的模式，途中換模式時整批重查。查詢名稱帶幣別：上次成功的資料分幣別保留
+            balances: await Promise.all(usBalanceCurrencies(knownServerInfo()?.simulation).map(async currency => ({
+                currency, rows: await batch.each(`balance:${currency}`, accounts, a => fetchUsBalance(a, currency)),
+            }))),
             settlements: await batch.each('settlements', accounts, fetchUsSettlements, usSettlementsErrorText),
         })), [key]),
         `us-funds:${key}`, accounts.length > 0,
     );
+    // 模式還不知道時查了兩種，之後得知是模擬：台幣那組不列
+    const currencies = usBalanceCurrencies(useServerInfo()?.simulation);
+    const shown = (data?.balances ?? []).filter(b => currencies.includes(b.currency));
     // 部分帳戶失敗（保留上次資料）也算待對帳；兩種幣別都沒有也算
-    const balances = data?.balances.flat();
-    const noCurrency = !!data && accounts.some((_, i) => data.balances.every(rows => isAbsent(rows[i]!)));
+    const balances = shown.flatMap(b => b.rows);
+    const noCurrency = !!data && accounts.some((_, i) => shown.every(b => isAbsent(b.rows[i]!)));
     const partial = data && (noCurrency || someFailed(balances) || someFailed(data.settlements))
         ? [failureText(balances), noCurrency ? US_CURRENCY_UNSUPPORTED : '', failureText(data.settlements)].filter(Boolean).join('；') : null;
     const statusError = error ?? partial;
@@ -187,7 +192,7 @@ export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; 
                             return (
                                 <Fragment key={acctKey(account)}>
                                     <div className={dock.fundLabel}>{label}</div>
-                                    <BalanceRows results={data.balances.map(rows => rows[i]!)} priv={privMoney} />
+                                    <BalanceRows balances={shown.map(b => ({ currency: b.currency, result: b.rows[i]! }))} priv={privMoney} />
                                     {settlements ? (
                                         <>
                                             {st.state === 'stale' && <div className={dock.usNote} role='status'>{`${STALE_MARK}更新失敗：${st.error}`}</div>}
