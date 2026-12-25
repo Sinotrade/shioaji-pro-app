@@ -1,6 +1,6 @@
 # 視覺守則（Design System）
 
-最後修改：2026-12-23（`EditorTabs` 加 `onRename`、`onTabContextMenu`、`closeOnDelete`、`renaming`、`renameFinalFocus`，#269）；2026-12-20（自選清單改版 #558：窄面板的排法、`src/ui` 加 `Tooltip`、`ContextMenu`、`ConfirmDialog`，`Menu` 加勾選項目；自選清單列高 40／46／28／50／62px、標題列改成工具列、「自選清單閃動」設定已做）；2026-12-18（`Tabs` 加 `actions`、`headerClassName`，`Segmented` 加 `size`，`tab` 加 `size`；底部面板改用 `Tabs`／`Segmented`，狀態說明改成摘要列的提示，#505）；2026-12-17（加 `src/ui` 的 `EditorTabs`、`Menu`；`@base-ui` 引用檢查涵蓋私有 `modules/`）；2026-12-12（數字千分位改由設定「數字千分位」控制，共用格式函式路徑改 `src/lib/utils/format.ts`）；2026-12-11（加 `src/ui` 的 `Slider` 與原生滑桿的自動檢查）；2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
+最後修改：2026-12-26（`ContextMenu` 開放 `onBeforeOpen`）；2026-12-23（`EditorTabs` 加 `onRename`、`onTabContextMenu`、`closeOnDelete`、`renaming`、`renameFinalFocus`，#269）；2026-12-20（自選清單改版 #558：窄面板的排法、`src/ui` 加 `Tooltip`、`ContextMenu`、`ConfirmDialog`，`Menu` 加勾選項目；自選清單列高 40／46／28／50／62px、標題列改成工具列、「自選清單閃動」設定已做）；2026-12-18（`Tabs` 加 `actions`、`headerClassName`，`Segmented` 加 `size`，`tab` 加 `size`；底部面板改用 `Tabs`／`Segmented`，狀態說明改成摘要列的提示，#505）；2026-12-17（加 `src/ui` 的 `EditorTabs`、`Menu`；`@base-ui` 引用檢查涵蓋私有 `modules/`）；2026-12-12（數字千分位改由設定「數字千分位」控制，共用格式函式路徑改 `src/lib/utils/format.ts`）；2026-12-11（加 `src/ui` 的 `Slider` 與原生滑桿的自動檢查）；2026-12-10（字級、間距、列高、圓角、圖示、層級、陰影、動態、狀態、元件選用、提示框、危險動作確認、通知、數字格式、漲跌寫法、價格閃動、面板標題列、連動群組色，使用者 2026-12-10 決定；色彩是 2026-12-09 的 v3）。
 英文摘要：[README-en.md](README-en.md)。畫面用字：[terminology.md](terminology.md)。
 
 本文件是介面框架的參考：用哪個元件、有哪些設計變數、怎麼新增。規則在 [README.md](README.md)〈介面規範〉；操作方式、交易安全、Esc 與快捷鍵見
@@ -607,6 +607,7 @@ UX-TRADE-10 的兩段式，依範圍分兩種（使用者 2026-12-10 決定；�
 
 `src/ui` 的 `Menu`（＝shadcn DropdownMenu）與 `ContextMenu`（右鍵、`Shift+F10`、`ContextMenu` 鍵開啟，項目寫法同 `Menu`）：項目高 `rowHeight.base`（24px）、左右 `space[3]`、圖示 `icon.sm`、分隔線 `border`、右側快捷鍵字 `mutedForeground`、滑過 `muted`、圓角 `concentric()`、`vars.z.popover`。
 一組動作給 `items`；開關項目（例：依類別分區）給 `checked`，畫成 `menuitemcheckbox`；一組互斥的選項（例：權限模式、模型）給 `value`、`onChange`、`radios`，選中的那一項打勾。不能選的選項照樣列出、設 `disabled`，原因寫在 `description`，不要藏起來。
+`ContextMenu` 給 `onBeforeOpen` 時，打開前先呼叫，回傳 `false` 就不開（例：K 線圖上不在價位上的地方）。
 選單裡不放輸入框；輸入時跳出的候選清單（例：輸入 `/` 的指令清單）焦點要留在輸入框，不是 `Menu`。
 
 ### 數字輸入（Number field）

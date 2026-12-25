@@ -130,7 +130,9 @@ import { changeNotAppliedLater, changeResult, changeUnconfirmedNotice } from '..
 import { isSharedOrder, orderRowId } from '../lib/shared-order';
 import { SharedOrderLock } from './shared-order-lock';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
-import { realTrade } from '../lib/trial-frame';
+import { isTrialFrame, realTrade } from '../lib/trial-frame';
+import { sessionPrices } from '../lib/session-price';
+import { lastOpen } from '../lib/limit-state';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import {
@@ -141,7 +143,7 @@ import {
 } from '../lib/price-band';
 import { addIndicatorLineSeries } from '../lib/gapped-line';
 import { notify, placeQuickOrder } from '../lib/trade';
-import { captureServerMode } from '../lib/server-info-store';
+import { captureServerMode, type ServerModeGuard } from '../lib/server-info-store';
 import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, useCreditEnquire, type CreditCheck } from '../lib/credit-eligibility';
 import { creditLabel } from '../lib/odd-lot';
 import { octypeLabel, quickOrderNote } from '../lib/order-conditions';
@@ -152,6 +154,7 @@ import {
     chartCreditTag,
     chartEffective,
     chartExitBlocked,
+    chartOrderUnit,
     chartPlaceOptions,
     chartTriggerFields,
     loadChartOrderDefault,
@@ -163,6 +166,9 @@ import {
     type ChartOrderSettings,
 } from '../lib/chart-order-settings';
 import { chartExitPlan } from '../lib/chart-exit';
+import { chartTouchPlan, type ChartTouchPlan } from '../lib/chart-touch';
+import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
+import { triggerCreditText } from '../lib/trigger-credit';
 import { ensureAccounts, useAccounts } from '../lib/account-store';
 import { loadOrderLotPreference, saveOrderLotPreference, QUICK_ORDER_LOTS } from '../lib/order-lot-preference';
 import { accountMatches, resolveFlashAccount } from '../lib/flash-account';
@@ -178,10 +184,10 @@ import {
     removeTrigger,
     useTriggers,
 } from '../lib/trigger-engine';
-import { currentProtectionEnv } from '../lib/protection-env';
+import { currentProtectionEnv, protectionEnvLabel } from '../lib/protection-env';
 import type { ContractBase } from '../lib/types/contract';
 import type { Candle } from '../lib/types/market';
-import type { Trade } from '../lib/types/order';
+import type { Action, Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { fmtNum, fmtPrice } from '../lib/utils/format';
 import {
@@ -198,6 +204,7 @@ import type { ChartColors } from '../lib/theme-store';
 import { OhlcLegend } from './ohlc-legend';
 import * as styles from './candle-chart.css';
 import { ChartDrawingOverlays, ChartDrawingTools, ChartObjectList, Popover } from './chart-drawing-tools';
+import { ContextMenu } from '../ui';
 import { toolDef } from '../lib/chart-drawings';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
@@ -235,6 +242,17 @@ function indicatorTimeframes(favorites: readonly ChartInterval[], current: Chart
     const byMinutes = new Map<number, string>();
     for (const id of [...CHART_INTERVALS, ...favorites, current]) byMinutes.set(intervalMinutes(id), intervalLabel(id));
     return [...byMinutes].sort((x, y) => x[0] - y[0]).map(([minutes, label]) => ({ label, minutes }));
+}
+
+/** 打開右鍵選單那一刻的價位與會掛的單：選單開著時行情照走，選了掛的就是看到的那一張 */
+interface ChartMenuPoint {
+    price: number;
+    Buy: ChartTouchPlan;
+    Sell: ChartTouchPlan;
+    account: Account | undefined;
+    serverMode: ServerModeGuard;
+    /** 商品與委託條件還是那一刻的（換走再換回來也不算） */
+    isCurrent: () => boolean;
 }
 
 // 圖表一次只在一種模式：交易模式（頂端工具列武裝）或畫圖／瀏覽模式
@@ -2630,6 +2648,83 @@ export function CandleChart({
         for (const body of takeDrawingNotices()) notify({ kind: 'err', title: '畫圖工具', body });
     }, [drawingNotices]);
 
+    // ---- 在主圖的價位上按右鍵：觸價買進／賣出 ----
+    const oddUnit = orderMarket === 'S' && orderSettings.lot === 'IntradayOdd';
+    /** 判斷漲到或跌到用的成交價：換商品、換時段後還沒有新成交就是不知道，不沿用舊的。
+     * 整股試撮中還沒有成交時先用試撮價；試撮不算零股成交 */
+    const touchRef = (): number | null => {
+        const q = oddUnit ? oddChartQuote : quote;
+        const { last, traded } = sessionPrices(q, undefined, lastOpen(contract));
+        return traded ?? (!oddUnit && isTrialFrame(q?.tick) ? last : null);
+    };
+    const orderEnv = currentProtectionEnv();
+    const planTouch = (action: Action, price: number) => chartTouchPlan({
+        contract, market: orderMarket ?? 'S', settings: orderSettings, account: orderAccountView.active, action, price, ref: touchRef(),
+        blocked: orderAccountView.missing ? '圖表設定的固定帳號已不可用，請在下單設定重新選擇'
+            : !orderEnv ? '伺服器模式（模擬／正式）尚未確認'
+                : creditApplies ? (action === 'Buy' ? creditSides.buy : creditSides.sell) : null,
+    });
+    const planTouchRef = useRef(planTouch);
+    planTouchRef.current = planTouch;
+    const placeTouch = async (action: Action, at: ChartMenuPoint) => {
+        const { [action]: plan, account, serverMode } = at;
+        if (!plan.ok || !account) return;
+        // 選單或確認視窗開著時，價格越過了、換了商品、設定或帳戶：會掛的已經不是看到的那一張
+        const check = () => {
+            const now = planTouchRef.current(action, at.price);
+            if (!at.isCurrent() || !now.ok || JSON.stringify(now.order) !== JSON.stringify(plan.order) || !serverMode()
+                || !accountMatches(orderAccountRef.current.active, account)) throw new Error('價格或下單設定剛剛改變了，請在圖上再按一次右鍵');
+        };
+        try {
+            check();
+            if (getRiskSettings().confirmManualOrders) {
+                const approved = await requestOrderConfirm({
+                    code: contract.code, name: (contract as { name?: string }).name, action, price: null, quantity: plan.order.quantity,
+                    unit: chartOrderUnit(orderMarket ?? 'S', orderSettings.lot), note: plan.text, credit: triggerCreditText(plan.order) || undefined,
+                    accountLabel: accountConfirmLabel(account),
+                }, { serverMode });
+                if (!approved) return;
+                check();
+            }
+            await addTrigger(plan.order, contract, { account });
+        } catch (e) {
+            notify({ kind: 'err', title: '觸價單未建立', body: e instanceof Error ? e.message : String(e) });
+        }
+    };
+
+    const menuOff = !orderMarket || isCombo || drawings.tool !== null;
+    const [menuAt, setMenuAt] = useState<ChartMenuPoint | null>(null);
+    // 選單開著時圖表換了商品、委託條件或帳戶（連動的面板、別的視窗）就收起來：裡面的單是原本的
+    const menuStale = !!menuAt && (!menuAt.isCurrent() || menuAt.account !== orderAccountView.active);
+    useEffect(() => { if (menuStale) setMenuAt(null); }, [menuStale]);
+    const menuAimedRef = useRef(false);
+    /** 這一點在主圖上就記下價位與會掛的單；副圖、價格軸與圖例不算。用鍵盤開的（Shift+F10、選單鍵）事件落在圖的本體上，沒有指著哪個價位：用主圖中央 */
+    const aimMenu = ({ clientX, clientY }: { clientX: number; clientY: number }, target: EventTarget) => {
+        const chart = chartRef.current;
+        const pane = chart?.panes()[0]?.getHTMLElement()?.getBoundingClientRect();
+        const size = chart?.paneSize();
+        if (!pane || !size) return menuAimedRef.current = false;
+        const x = clientX - pane.left, y = target === hostRef.current ? size.height / 2 : clientY - pane.top;
+        const inside = target === hostRef.current || (!!(target as Element).closest?.('canvas')
+            && x >= 0 && x < size.width && y >= 0 && y < size.height);
+        const price = inside ? roundToTick(contract, Number(candleSeriesRef.current?.coordinateToPrice(y))) : 0;
+        menuAimedRef.current = price > 0;
+        if (price > 0) {
+            setMenuAt({
+                price, Buy: planTouch('Buy', price), Sell: planTouch('Sell', price),
+                account: orderAccountView.active, serverMode: captureServerMode(), isCurrent: captureContext(),
+            });
+        }
+        return price > 0;
+    };
+    const menuGroups = menuAt ? [{
+        label: [fmtPrice(menuAt.price), orderEnv && protectionEnvLabel(orderEnv), menuAt.account && accountConfirmLabel(menuAt.account)].filter(Boolean).join('・'),
+        items: (['Buy', 'Sell'] as const).map((action) => {
+            const plan = menuAt[action];
+            return { key: action, label: plan.label, description: plan.ok ? plan.text : plan.reason, disabled: !plan.ok, onSelect: () => void placeTouch(action, menuAt) };
+        }),
+    }] : [];
+
     // draw trigger price lines on the candle series
     useEffect(() => {
         const series = candleSeriesRef.current;
@@ -3145,7 +3240,20 @@ export function CandleChart({
             </div>
             <div className={styles.chartRow}>
             <ChartDrawingTools api={drawings} />
-            <div ref={hostRef} className={styles.chartHost} data-panel-focus>
+            <ContextMenu label='圖上下單' groups={menuGroups} disabled={menuOff || menuStale} onBeforeOpen={() => {
+                // 解除點價：關掉選單的那一下不會變成下單
+                if (menuAimedRef.current) drawings.onInteraction();
+                return menuAimedRef.current;
+            }}>
+            <div ref={hostRef} className={styles.chartHost} data-panel-focus
+                onContextMenuCapture={(e) => {
+                    if (menuOff) return;
+                    // 拖曳中按右鍵是取消，不開選單；不在主圖的價位上就留給瀏覽器自己的選單
+                    const dragging = (e.buttons & 1) !== 0;
+                    if (dragging) e.preventDefault();
+                    if (dragging || !aimMenu(e, e.target)) e.stopPropagation();
+                }}
+                onTouchStartCapture={(e) => { if (!menuOff) aimMenu(e.touches[0]!, e.target); }}>
                 {fillTip && <ChartFillDetails
                     fills={fillView.hoveredFills} bar={fillView.hoveredBar} accountId={orderAccountView.active?.account_id} allAccounts={!!fillAccounts}
                     privacy={privacy} up={fillColors.buy} down={fillColors.sell} decimalsFor={ohlcDecimals} tooltip compact={hostWidth > 0 && hostWidth < 380} dateless={hostWidth > 0 && hostWidth < 380 && tf.minutes < 1440}
@@ -3372,6 +3480,7 @@ export function CandleChart({
                 })}
                 <ChartDrawingOverlays api={drawings} />
             </div>
+            </ContextMenu>
             <ChartObjectList api={drawings} />
             </div>
             {showFills && fillsEnabled && fillListOpen && <ChartFillDetails id={fillListId}

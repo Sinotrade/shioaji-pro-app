@@ -59,6 +59,7 @@
 - 證券下單回應 `PendingSubmit`／`"0"`／書號 `00000`：預約單與被風控擋下的單欄位相同，只看 `msg`。`src/lib/order-status-label.ts` 的 `unbookedKind` 只認得預約單的固定文字；其他文字一律當結果不明，顯示原文，由回報或更新委託決定；在那之前委託可能還在，照樣計入未成交、佔可賣數量、可以刪單。更新完仍沒有結果時，由使用者按「我已核對，釋放股數」（`trading-state.ts` 的 `releaseUnconfirmedOrder`）放開，不會自動賣出；委託的交易日結束後也不再計入。
 - 手動下單確認：[`requestOrderConfirm`](../../src/lib/order-confirm.ts)，一次只處理一筆。上面用 `source: 'auto'` 的單、背景執行送出的單、
   Agent 下單（[order-confirm-split.md](order-confirm-split.md)）不經過它：Agent 的下單、刪單、改單在獨立的核可視窗（`src/approval/main.tsx`）同意或拒絕，按鈕呼叫 Tauri 命令 `agent_approval_respond`。另外：
+  - K 線圖的右鍵選單（`src/components/candle-chart.tsx` 的 `placeTouch`）選了就用 `addTrigger` 建立觸價單，建立當下不送委託：會掛的內容寫在選單上；「手動下單確認」開啟時先呼叫 `requestOrderConfirm`，沒按確認就不建立。
   - 組合單（`src/components/combo-ticket.tsx`）手動送出用自己的兩段式按鈕，到價監控自動送出，都不經過它。
   - 網格（`grid-ticket.tsx`）、整零價差（`odd-spread.tsx`）、股票股數平倉（`placeStockExitByShares`）在送出前整批確認一次，之後各筆不再確認。
   - 「全平並取消」在條件單面板按下時有自己的兩段式確認；「收盤前平倉」到時間直接執行，另一個平倉還在執行就排隊，等到收盤仍沒輪到就不送出並警告；「再平倉剩餘部位」按一次就送出。
