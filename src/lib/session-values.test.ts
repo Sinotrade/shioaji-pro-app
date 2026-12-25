@@ -1,7 +1,7 @@
 // #659 選擇權夜盤的參考價、漲跌停不是這個時段的：各面板共用的判斷
 import { expect, it } from 'vitest';
 import {
-    beyondWidenedLimits, lastOpen, nextOpen, limitsCurrent, limitStateOf, nextSessionChange, nextSessionValuesChange, optionTypoAgainst,
+    beyondWidenedLimits, lastOpen, limitProblem, nextOpen, limitsCurrent, limitStateOf, nextSessionChange, nextSessionValuesChange, optionTypoAgainst,
     sessionLimits, sessionReference, sessionStart, sessionValuesKnown, windowValues,
 } from './limit-state';
 import type { ContractInfo } from './types/contract';
@@ -40,6 +40,17 @@ it('futures and stocks keep their values at night, as before', () => {
     expect(limitsCurrent(TXF, at('2026-12-23T02:00'))).toBe(true);
     expect(limitsCurrent(TXF, at('2026-12-23T09:00'))).toBe(false);
     expect(beyondWidenedLimits(TXF, 99999, at('2026-12-22T20:00'))).toBe(true);
+});
+
+it('圖上設的價位：股票照漲跌停；期貨盤中會放寬，只擋放寬後也到不了的；不是這個時段的值不擋', () => {
+    const now = at('2026-12-22T10:00');
+    expect(limitProblem(STOCK, 3300, now)).toBeNull();
+    expect(limitProblem(STOCK, 3305, now)).toBe('超出漲停價 3,300');
+    expect(limitProblem(STOCK, 0.05, now)).toBe('超出跌停價 0.10');
+    expect(limitProblem(TXF, 31000, now)).toBeNull(); // 第一階段漲停是 30,800
+    expect(limitProblem(TXF, 99999, now)).toBe('離參考價 28,000 太遠');
+    expect(limitProblem(TXO, 99999, at('2026-12-22T20:00'))).toBeNull();
+    expect(limitProblem({ security_type: 'STK' }, 5, now)).toBeNull();
 });
 
 it('an option without update_date goes by the time alone', () => {

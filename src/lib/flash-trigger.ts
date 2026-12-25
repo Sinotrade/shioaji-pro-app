@@ -5,9 +5,11 @@
 // No I/O: orders and triggers go through trigger-engine / panel-bracket.
 
 import { bracketPlanProblem } from './conditional/bracket-rules';
+import { dayEnd, sessionEnd } from './conditional/session';
+import { getConditionalSettings } from './conditional/settings';
 import type { TrailRules } from './conditional/trailing';
 import { isOddLot } from './odd-lot';
-import type { BracketEntryPlan, TriggerOrder, TriggerSend } from './trigger-engine';
+import type { BracketEntryPlan, TriggerOrder, TriggerSend, TriggerValidity } from './trigger-engine';
 import { TRIGGER_CREDIT_TEXT, triggerCreditText } from './trigger-credit';
 import type { Action, FuturesOCType } from './types/order';
 
@@ -267,6 +269,13 @@ export function clickCondition(price: number, ref: number | null): 'above' | 'be
 /** A stop sells below / buys above; a take the other way round. */
 export const triggerKind = (condition: 'below' | 'above', action: Action): 'stop' | 'take' =>
     (condition === 'below') === (action === 'Sell') ? 'stop' : 'take';
+
+/** 觸價單的預設有效期：條件單設定的「本盤／今日」 */
+export function defaultValidity(futures: boolean, now = Date.now()): TriggerValidity {
+    const market = futures ? 'futures' : 'stock';
+    const type = getConditionalSettings().defaultValidity;
+    return { type, until: type === 'session' ? sessionEnd(now, market) : dayEnd(now, market) };
+}
 
 /** The send style of a flash trigger. 零股: the engine sends at the price
  * limit (no choice). */

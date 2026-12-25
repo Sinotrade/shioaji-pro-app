@@ -18,8 +18,9 @@ vi.hoisted(() => {
     (globalThis as any).document = { addEventListener() {}, removeEventListener() {}, createElement: () => ({ style: {}, getContext: () => null }), body: {} };
 });
 const m = vi.hoisted(() => ({
-    place: vi.fn(), addTrigger: vi.fn(), addChartExit: vi.fn(), notify: vi.fn(), creditPost: vi.fn(),
+    place: vi.fn(), addTrigger: vi.fn(), addChartExit: vi.fn(), confirm: vi.fn(), notify: vi.fn(), creditPost: vi.fn(),
     trading: null as unknown,
+    noTrading: { queries: { positions: { updatedAt: null, needsReconcile: false, error: null, reasons: [] } }, positions: [], trades: [] },
     triggers: [] as unknown[],
     click: [] as ((p: unknown) => void)[],
     accounts: [] as Account[],
@@ -57,12 +58,16 @@ vi.mock('../lib/api', async (importOriginal) => ({ ...await importOriginal<typeo
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: m.updatePrice }));
 vi.mock('../lib/change-confirm', async (orig) => ({ ...await orig<typeof import('../lib/change-confirm')>(), changeResult: m.changeResult, changeNotAppliedLater: m.notApplied }));
 vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.addTrigger, addChartExit: m.addChartExit, removeTrigger: vi.fn(), useTriggers: () => m.triggers }));
+vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-***${a.account_id.slice(-4)}` }));
 vi.mock('../lib/protection-env', async (orig) => ({ ...await orig<typeof import('../lib/protection-env')>(), currentProtectionEnv: () => 'srv|simulation' }));
 // the positions the chart reads (the shared trading-state is mocked out above)
 vi.mock('../lib/chart-exit', async (importOriginal) => {
     const real = await importOriginal<typeof import('../lib/chart-exit')>();
-    const none = { queries: { positions: { updatedAt: null, needsReconcile: false, error: null, reasons: [] } }, positions: [], trades: [] };
-    return { ...real, chartExitPlan: (r: Parameters<typeof real.chartExitPlan>[0]) => real.chartExitPlan(r, (m.trading ?? none) as never) };
+    return { ...real, chartExitPlan: (r: Parameters<typeof real.chartExitPlan>[0]) => real.chartExitPlan(r, (m.trading ?? m.noTrading) as never) };
+});
+vi.mock('../lib/chart-touch', async (importOriginal) => {
+    const real = await importOriginal<typeof import('../lib/chart-touch')>();
+    return { ...real, chartTouchPlan: (r: Parameters<typeof real.chartTouchPlan>[0]) => real.chartTouchPlan(r, (m.trading ?? m.noTrading) as never) };
 });
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined,
     useAccounts: () => ({ loaded: true, accounts: m.accounts, selectedStock: m.accounts[0], selectedFutures: m.accounts[2] }) }));
@@ -83,6 +88,7 @@ vi.mock('lightweight-charts', async () => {
         const inner = h.makeChart();
         return new Proxy({}, { get: (_t, p) => {
             if (p === 'subscribeClick') return (cb: (p: unknown) => void) => { m.click.push(cb); };
+            if (p === 'paneSize') return () => ({ width: 740, height: 400 });
             if (p === 'panes') return () => [new Proxy(inner.panes()[0], { get: (t, q) =>
                 q === 'getHTMLElement' ? () => ({ getBoundingClientRect: () => m.paneRect }) : t[q] })];
             if (p === 'addSeries') return (type: { kind: string }) => {
@@ -188,6 +194,7 @@ beforeEach(() => {
     m.place.mockReset().mockResolvedValue({ status: { status: 'PendingSubmit' } });
     m.addTrigger.mockReset().mockResolvedValue(null);
     m.addChartExit.mockReset().mockResolvedValue(null);
+    m.confirm.mockReset().mockResolvedValue(true);
     m.trading = null;
     m.triggers = [];
     m.notify.mockReset();
@@ -1964,5 +1971,143 @@ describe('權證：K 線圖停損停利（觸發後市價）', () => {
         await clickChart();
         expect(m.addChartExit).toHaveBeenCalledTimes(1);
         expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ code: '030392', kind: 'stop', action: 'Sell', quantity: 1 });
+    });
+});
+
+describe('圖上右鍵：在這個價位掛觸價單', () => {
+    const host = () => view.root.findAll(n => n.type === 'div' && n.props['data-panel-focus'] !== undefined)[0]!;
+    const drawingApi = () => view.root.findByType(ChartDrawingTools).props.api as ChartDrawingsApi;
+    /** 在圖上 (x, 價位 y) 按右鍵；回傳這一下有沒有被攔下（攔下＝不開選單） */
+    const rightClick = async (y: number, e: { x?: number; buttons?: number; onChart?: boolean; target?: unknown } = {}) => {
+        const stop = vi.fn(), prevent = vi.fn();
+        await act(async () => host().props.onContextMenuCapture({ clientX: e.x ?? 100, clientY: y, buttons: e.buttons ?? 0,
+            target: e.target ?? { closest: () => (e.onChart === false ? null : {}) }, stopPropagation: stop, preventDefault: prevent }));
+        return { stopped: stop.mock.calls.length > 0, prevented: prevent.mock.calls.length > 0 };
+    };
+    const contextMenu = () => view.root.findAll(n => n.props.label === '圖上下單' && 'onBeforeOpen' in n.props)[0]!;
+    const menu = () => view.root.findAll(n => n.type === 'div' && n.props.role === 'menu' && n.props['aria-label'] === '圖上下單')[0]!;
+    const items = () => menu().findAll(n => n.type === 'button').map(b => [text(b), !b.props.disabled]);
+    /** 選項下面那行說明（會掛什麼、不能選的原因） */
+    const said = (label: string) => (contextMenu().props.groups as { items: { label: string; description?: string }[] }[])
+        .flatMap(g => g.items).find(i => i.label.startsWith(label))!.description;
+    const pick = async (label: string) => { await act(async () => { button(menu(), label).props.onClick(); }); await flush(); };
+    beforeEach(() => { m.dragEvents = true; });
+    afterEach(() => setRiskSettings({ confirmManualOrders: false }));
+
+    it('選了就掛：價位、方向、帳戶和選單寫的一樣，不送委託', async () => {
+        await mount({ contract: stk });
+        expect(await rightClick(105)).toEqual({ stopped: false, prevented: false });
+        expect(items()).toEqual([['觸價買進 1 張', true], ['觸價賣出 1 張', true]]);
+        expect(said('觸價買進')).toBe('漲到 105.00 時市價買進');
+        await pick('觸價買進 1 張');
+        expect(m.addTrigger).toHaveBeenCalledOnce();
+        expect(m.addTrigger.mock.calls[0]).toMatchObject([{ code: '2330', condition: 'above', price: 105, action: 'Buy', quantity: 1, role: 'entry' }, { code: '2330' }, { account: S1 }]);
+        expect(m.confirm).not.toHaveBeenCalled();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.notify).not.toHaveBeenCalled();
+    });
+
+    it('選單開著時價格越過：不掛，請使用者再按一次；換了商品或帳戶：選單收起來', async () => {
+        const update = (contract: typeof stk = stk) => act(async () => { view.update(createElement(CandleChart, { contract })); });
+        await mount({ contract: stk });
+        await rightClick(105);
+        m.roundClose = 106;
+        await update();
+        await pick('觸價買進 1 張');
+        expect(m.addTrigger).not.toHaveBeenCalled();
+        expect(operationNotice(m.notify, '觸價單未建立')!.body).toContain('再按一次右鍵');
+        m.roundClose = 100;
+        await update();
+        await rightClick(105);
+        expect(items()).toHaveLength(2);
+        await update({ ...stk, code: '2317' });
+        expect(items()).toHaveLength(0);
+        await update();
+        await rightClick(105);
+        m.accounts = [S2, S1, F1];
+        await update();
+        expect(items()).toHaveLength(0);
+        // 重新按一次就照新的帳戶掛
+        await rightClick(105);
+        await pick('觸價買進 1 張');
+        expect(m.addTrigger.mock.calls[0]![2]).toEqual({ account: S2 });
+    });
+
+    it('開了「手動下單確認」：先跳確認視窗；取消就不掛，確認期間價格越過或換過商品也不掛', async () => {
+        setRiskSettings({ confirmManualOrders: true });
+        const props = { contract: stk };
+        const update = (next: object = props) => act(async () => { view.update(createElement(CandleChart, next as typeof props)); });
+        const buy = async () => { await rightClick(105); await pick('觸價買進 1 張'); };
+        await mount(props);
+        m.confirm.mockResolvedValueOnce(false);
+        await buy();
+        expect(m.confirm.mock.calls[0]).toMatchObject([{ code: '2330', action: 'Buy', price: null, quantity: 1, unit: '張', note: '漲到 105.00 時市價買進', accountLabel: 'B-***1121' }, { serverMode: expect.any(Function) }]);
+        expect(m.addTrigger).not.toHaveBeenCalled();
+        expect(m.notify).not.toHaveBeenCalled();
+
+        m.confirm.mockImplementationOnce(async () => { m.roundClose = 106; await update(); return true; });
+        await buy();
+        expect(m.addTrigger).not.toHaveBeenCalled();
+        expect(operationNotice(m.notify, '觸價單未建立')).toMatchObject({ kind: 'err' });
+
+        m.roundClose = 100;
+        await update();
+        m.confirm.mockImplementationOnce(async () => { await update({ contract: { ...stk, code: '2317' } }); await update(); return true; });
+        await buy();
+        expect(m.addTrigger).not.toHaveBeenCalled();
+
+        await buy();
+        expect(m.addTrigger).toHaveBeenCalledOnce();
+    });
+
+    it('不在主圖的價位上、拖曳中、畫圖工具武裝中都不開選單', async () => {
+        await mount({ contract: stk });
+        expect(await rightClick(105, { onChart: false })).toEqual({ stopped: true, prevented: false }); // 左上角圖例
+        expect(await rightClick(105, { x: 760 })).toEqual({ stopped: true, prevented: false }); // 價格軸
+        expect(await rightClick(405)).toEqual({ stopped: true, prevented: false }); // 副圖、時間軸
+        expect(await rightClick(105, { buttons: 1 })).toEqual({ stopped: true, prevented: true });
+        expect(items()).toEqual([]);
+        await act(async () => drawingApi().setTool('horizontal'));
+        expect(contextMenu().props.disabled).toBe(true);
+        await rightClick(105);
+        expect(items()).toEqual([]);
+    });
+
+    it('打開選單就解除點價：關掉選單後點圖不會下單', async () => {
+        await mount({ contract: stk });
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await rightClick(105);
+        await act(async () => { expect(contextMenu().props.onBeforeOpen()).toBe(true); });
+        await clickChart();
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it('換了商品、還沒有新的成交：不沿用上一檔的價格判斷方向，兩邊都不能掛', async () => {
+        await mount({ contract: stk });
+        m.roundClose = null;
+        await act(async () => { view.update(createElement(CandleChart, { contract: { ...stk, code: '2317' } })); });
+        await rightClick(98);
+        expect(items().map(([, on]) => on)).toEqual([false, false]);
+        expect(said('觸價買進')).toBe('尚未收到即時成交價');
+    });
+
+    it('用鍵盤開（Shift+F10）：共用選單給的位置在圖的左下角，價位用主圖中央', async () => {
+        await mount({ contract: { ...stk, limit_up: 0, limit_down: 0 } });
+        expect(await rightClick(400, { x: 4, target: m.hostNode })).toEqual({ stopped: false, prevented: false });
+        expect(said('觸價買進')).toBe('漲到 200.00 時市價買進');
+    });
+
+    it('不能送的那一邊停用（融券不能買）', async () => {
+        await mount({ contract: stk, orderSettings: { S: { qty: 1, lot: 'Common', orderType: 'ROD', octype: 'Auto', credit: { cond: 'ShortSelling', daytradeShort: false } } }, onOrderSettingsChange: vi.fn() });
+        await rightClick(105);
+        expect(items()).toEqual([['觸價融券買進 1 張', false], ['觸價融券賣出 1 張', true]]);
+    });
+
+    it('建立失敗會說明原因，不會丟出未處理的錯誤', async () => {
+        m.addTrigger.mockRejectedValue(new Error('主視窗沒有回應'));
+        await mount({ contract: stk });
+        await rightClick(105);
+        await pick('觸價買進 1 張');
+        expect(operationNotice(m.notify, '觸價單未建立')).toMatchObject({ kind: 'err', body: '主視窗沒有回應' });
     });
 });
