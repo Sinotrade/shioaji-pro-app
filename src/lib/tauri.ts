@@ -1251,7 +1251,7 @@ export async function stopAgentsForServerChange(): Promise<void> {
     const runtimes = await invoke<Runtime[]>('agent_runtime_list');
     for (const runtime of runtimes) {
         if (runtime.status === 'running') {
-            await invoke<boolean>('agent_runtime_stop', { runtimeId: runtime.runtimeId });
+            await invoke<boolean>('agent_runtime_stop', { runtimeId: runtime.runtimeId, reason: 'server_change' });
         }
     }
     const remaining = await invoke<Runtime[]>('agent_runtime_list');

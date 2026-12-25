@@ -115,7 +115,17 @@ and rejects every other Agent mutation before an approval is shown.
 
 Controlled auto is available in simulation and in production after the user
 grants the native scope above. It is never restored from persisted settings.
-Account/environment changes, renderer reload and runtime stop revoke authority.
+Every runtime stop or exit revokes that runtime's own authority. The user's Auto
+choice ends for the whole App when the user switches it off, the account or
+environment changes, the environment becomes unknown (stream down, failed
+`/info`, server restart), the user stops the Agent from the session manager, a
+runtime fails or exits unexpectedly, or the renderer reloads. It survives a
+normal release: a background task finishing, leaving a conversation, or the App
+reclaiming an idle runtime. The host reports the reason with `runtime_stopped`;
+a missing or unknown reason, or an unconfirmed termination, counts as a failure.
+A released runtime can never trade on Auto again. In production each new runtime
+(so each background run) still needs the native window for its first mutation.
+A scheduled or triggered `auto` task does not start while Auto is off.
 Risk rules still apply and may reject or require confirmation. Raw CLI trading
 remains unavailable in production; semantic App Tools are the execution path.
 

@@ -34,7 +34,8 @@ A provider and its descendants share their own short-lived MCP bearer scope.
    first production mutation asks the user to authorize the displayed order
    and that session scope. The renderer's `agentAuto` flag requests this flow;
    it does not prove consent. Selection/environment changes, reload, runtime
-   stop/exit and restart revoke it. App risk rules can still force confirmation.
+   stop/exit and restart revoke it; a normal runtime release revokes only that
+   runtime's grant and leaves the renderer's Auto choice on. App risk rules can still force confirmation.
 5. Main WebView manual trading remains a separate trusted entry point. It
    does not inherit an Agent call's approval or open an Agent window merely
    because another call is pending. This boundary does not claim protection
