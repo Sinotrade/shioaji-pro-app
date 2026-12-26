@@ -9,7 +9,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { darkTwClass } from '../theme.css';
 import { fmtNum, fmtPrice } from '../lib/utils/format';
@@ -322,6 +322,70 @@ export interface ApprovalViewProps {
     onRespond: (approved: boolean) => void;
 }
 
+const APPROVE_GUARD_MS = 700;
+const MAX_GUARD_MS = 2_000;
+
+// 以 request.id 重新掛載，換筆時同步清掉上一筆的焦點與可按狀態。
+function ApproveButton({
+    request, busy, remaining, onRespond,
+}: Pick<ApprovalViewProps, 'request' | 'busy' | 'remaining' | 'onRespond'>) {
+    const ref = useRef<HTMLButtonElement>(null);
+    const [ready, setReady] = useState(false);
+
+    useEffect(() => {
+        const button = ref.current!;
+        let timer: number;
+        let rect: DOMRect | undefined;
+        let lastMove = 0;
+        let deadline = 0;
+
+        const guard = () => {
+            const next = button.getBoundingClientRect();
+            if (rect && next.left === rect.left && next.top === rect.top) return;
+            const now = performance.now();
+            // 位置穩定後才算新一輪，連續縮放不能一直延後解鎖。
+            if (!rect || now - lastMove >= APPROVE_GUARD_MS) deadline = now + MAX_GUARD_MS;
+            rect = next;
+            lastMove = now;
+            if (now >= deadline) return;
+            setReady(false);
+            window.clearTimeout(timer);
+            const delay = Math.min(APPROVE_GUARD_MS, deadline - now);
+            timer = window.setTimeout(() => setReady(true), delay);
+        };
+        // 第一個 frame 在繪製前，等下一個 frame 再開始計時。
+        let frame = requestAnimationFrame(() => {
+            frame = requestAnimationFrame(() => {
+                guard();
+                window.addEventListener('resize', guard);
+            });
+        });
+        return () => {
+            cancelAnimationFrame(frame);
+            window.clearTimeout(timer);
+            window.removeEventListener('resize', guard);
+        };
+    }, []);
+
+    const disabled = !ready || busy || remaining === 0;
+    return (
+        <button
+            ref={ref}
+            className={styles.approveBtn}
+            disabled={disabled}
+            aria-disabled={disabled}
+            onKeyDown={(event) => {
+                if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+            }}
+            onClick={() => onRespond(true)}
+        >
+            {request.kind === 'auto_session'
+                ? '授權本次 Auto 並送出'
+                : (APPROVE_LABEL[request.operation] ?? '核准')}
+        </button>
+    );
+}
+
 export function ApprovalView({
     request,
     remaining,
@@ -406,15 +470,13 @@ export function ApprovalView({
                 >
                     拒絕
                 </button>
-                <button
-                    className={styles.approveBtn}
-                    disabled={busy || remaining === 0}
-                    onClick={() => onRespond(true)}
-                >
-                    {request.kind === 'auto_session'
-                        ? '授權本次 Auto 並送出'
-                        : (APPROVE_LABEL[request.operation] ?? '核准')}
-                </button>
+                <ApproveButton
+                    key={request.id}
+                    request={request}
+                    busy={busy}
+                    remaining={remaining}
+                    onRespond={onRespond}
+                />
             </div>
             <div className={styles.hint}>
                 只有你現在確實要讓這個 Agent 送出上述交易時才核准。
