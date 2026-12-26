@@ -41,7 +41,7 @@ import {
 } from './server-adoption';
 import { FAST_START_SCHEDULE, STOP_SCHEDULE, pollDelay, pollUntil, throttled } from './poll-until';
 import { serverHealthReady } from './server-health';
-import { BINARY_PROBLEM_TEXT, classifyServerStart, type BinaryProblem, type ServerStartError, type StartFailureStage } from './server-start-error';
+import { BINARY_PROBLEM_TEXT, classifyServerStart, redactLogLine, type BinaryProblem, type ServerStartError, type StartFailureStage } from './server-start-error';
 import { startLoginWait } from './login-wait';
 import { serverIdentityVerified, serverReadsReady, setServerIdentityVerified } from './server-identity';
 import {
@@ -400,7 +400,7 @@ async function readServerLog(port: number): Promise<string> {
     try {
         const { readTextFile } = await import('@tauri-apps/plugin-fs');
         const text = await readTextFile(await serverLogPath(port));
-        return text.replace(ANSI_RE, '').trim().slice(-4000);
+        return redactLogLine(text.replace(ANSI_RE, '').trim()).slice(-4000);
     } catch {
         return '';
     }

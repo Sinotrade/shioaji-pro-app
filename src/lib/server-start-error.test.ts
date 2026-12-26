@@ -132,3 +132,11 @@ describe('serverStartErrorCopy', () => {
         expect(serverStartErrorCopy(all[1]!).body).toContain('port 21322');
     });
 });
+
+it('masks reply topics, resident IDs and client addresses, retaining error codes and loopback diagnostics', () => {
+    const raw = 'topic: "#P2P/v:xx/PYAPI/A123456789/1225/xx/10.0.0.1/_", code: 403, error_code: E4001 client_name=PYAPI/ab12345678/2001:db8::1 _A812345678_ CD12345678';
+    const text = redactLogLine(raw);
+    expect(text).not.toMatch(/12345678|10\.0\.0\.1|2001:db8/);
+    expect(text).toContain('code: 403, error_code: E4001');
+    expect(redactLogLine('http://127.0.0.1:12345 v1.2.3.4')).toBe('http://127.0.0.1:12345 v1.2.3.4');
+});

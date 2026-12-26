@@ -78,6 +78,21 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 const calls = (cmd: string) => native.invoke.mock.calls.filter(c => c[0] === cmd).map(c => c[1]);
 
 describe('serverStart start path', () => {
+    it('masks legacy capture before slicing the startup tail', async () => {
+        vi.useFakeTimers();
+        const output = 'PYAPI/A923456789/10.0.0.1/_ code: 403' + '.'.repeat(3972);
+        native.readTextFile.mockResolvedValue(output);
+        const invoke = native.invoke.getMockImplementation()!;
+        native.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) =>
+            cmd === 'spawn_server' ? { pid: 777, credentialRevision: 'native-revision' } : invoke(cmd, args));
+        const starting = tauri.serverStart(settings);
+        await vi.waitFor(() => expect(calls('spawn_server')).toHaveLength(1));
+        await vi.advanceTimersByTimeAsync(3000); // process_alive is throttled to 1.5 seconds
+        const result = await starting;
+        expect(result.output).toContain('code: 403');
+        expect(result.output).not.toMatch(/456789|10\.0\.0\.1/);
+    });
+
     it('reads Pro stdout/stderr capture after startup failure when SDK 1.7.9 also announces daily logs', async () => {
         vi.useFakeTimers();
         const output = 'Shioaji server log: /home/.shioaji/logs/server-21322/server.<UTC date>.log\nError: Sign data is timeout.';

@@ -1,3 +1,5 @@
+import { redactLogLine } from './server-start-error';
+
 // Shared with the optional desktop Agent overlay. Store only redacted errors,
 // so server-manager's copied diagnostics also work after a WebView reload.
 const KEY = 'sj-agent-runtime-failure';
@@ -43,7 +45,7 @@ export function redactAgentRuntimeDetail(text: string): string {
         // Parse before regex replacement so JSON escaping cannot hide paths or
         // quoted credential fields, and numeric diagnostic fields keep their type.
         try { return JSON.stringify(redactValue(JSON.parse(line))); }
-        catch { return redactText(line); }
+        catch { return redactLogLine(redactText(line)); }
     }).join('\n').slice(0, 24_000);
 }
 
