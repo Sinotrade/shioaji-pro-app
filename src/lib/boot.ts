@@ -58,7 +58,7 @@ import {
     type TimingOutcome,
 } from './startup-timing';
 import { appReadySignals, startStallProbe, watchFrontendReady } from './frontend-ready';
-import { ensureAccounts, loadAccountsShared } from './account-store';
+import { ensureAccounts, getAccountState, loadAccountsShared } from './account-store';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
 import {
     cancelPaperReportRetries, isPaperReportError, isPaperReportNotConfirmedError, isPaperReportRetrying, isPaperSessionInvalidError,
@@ -630,6 +630,9 @@ async function serverVersionOk(): Promise<boolean> {
 let tradeSubscriptionInFlight: Promise<void> | null = null;
 let stopTradeSubscriptionMode: (() => void) | undefined;
 let tradeSubscriptionModeQueued = false;
+function willRerunTradeSubscription() {
+    return tradeSubscriptionModeQueued && typeof knownServerInfo()?.simulation === 'boolean';
+}
 // 金鑰沒有交易權限（403）時只通知一次：之後的斷線重連、健康檢查還會再呼叫訂閱，
 // 不能每次都跳通知。一般重連也會讓 getServerModeVersion 遞增，不能拿它判斷；
 // 改看 sidecar 的 instance_id（每次啟動不同）：重啟伺服器（重新登入）或訂閱成功後才會再通知。
@@ -733,17 +736,18 @@ export function subscribeTradeReports(): Promise<void> {
     if (!serverReadsReady()) return Promise.reject(new Error('伺服器尚未就緒'));
     // instance 要在送出前記下：回應回來時 sidecar 可能已換掉（#507）
     const instance = knownServerInfo()?.instance_id;
-    const run = (async () => {
-        try {
-            const retryFailures: unknown[] = [];
-            const accounts = await loadAccountsShared();
+    const run = Promise.resolve().then(async () => {
+        const retryFailures: unknown[] = [];
+        const sent = new Set<string>();
+        let modeChangedBeforeDispatch = false;
+        async function check(accounts: Account[], mayRestart: boolean): Promise<void> {
             const query = createAccountQuery();
-            let sent = false;
             const tradable = accounts.filter(a => canTrade(a));
             const keys = tradable.map(accountKeyOf);
             prunePaperReport(keys);
             for (const account of tradable) {
                 const key = accountKeyOf(account);
+                if (sent.has(key)) continue;
                 // 等健康檢查期間這個帳戶的背景重試可能已結束：那時就不再送出（重複訂閱，sw#183）
                 const wasRetrying = isPaperReportRetrying(key);
                 let subscribed = false;
@@ -755,8 +759,21 @@ export function subscribeTradeReports(): Promise<void> {
                 } catch {
                     // Pre-1.7.6 sidecar or a transient health read failure.
                 }
-                query.assertCurrent();
-                const current = query.account(account.account_type as 'S' | 'F', account);
+                let current: Account;
+                try {
+                    query.assertCurrent();
+                    current = query.account(account.account_type as 'S' | 'F', account);
+                } catch (error) {
+                    // Late /info may have queued a fresh pass. A list change alone
+                    // has no such listener: recheck the latest accounts once.
+                    if (query.version !== getServerModeVersion()) {
+                        modeChangedBeforeDispatch = true;
+                    } else if (mayRestart && serverReadsReady() && sameInstance(instance)) {
+                        const latest = getAccountState().accounts;
+                        if (latest !== accounts && latest.some(canTrade)) return check(latest, false);
+                    }
+                    throw error;
+                }
                 // 已訂閱（例如 sidecar 自己接回來）：之前的重試與未接上狀態作廢（#507）
                 if (subscribed) { settlePaperReport(key); continue; }
                 // 這個帳戶正在自動重試、或剛重試完：不重疊送出，以重試的結果為準
@@ -765,6 +782,13 @@ export function subscribeTradeReports(): Promise<void> {
                     await subscribeTradeEvents(current);
                 } catch (error) {
                     if (!serverReadsReady() || !sameInstance(instance)) throw error;
+                    // Only a dispatch blocked by the mode guard is superseded.
+                    // Keep the original error if the request actually failed.
+                    if (query.version !== getServerModeVersion()) {
+                        modeChangedBeforeDispatch = typeof error === 'object' && error !== null
+                            && 'subscriptionNotStarted' in error && error.subscriptionNotStarted === true;
+                        throw error;
+                    }
                     query.assertCurrent();
                     if (paperMode()) {
                         if (isPaperReportNotConfirmedError(error)) {
@@ -780,33 +804,38 @@ export function subscribeTradeReports(): Promise<void> {
                     }
                     throw error;
                 }
-                sent = true;
+                sent.add(key);
                 markPaperReportUp(key);
             }
             // only a subscribe the server accepted re-arms the notices: a run
             // where every account was already subscribed proves nothing (#507)
-            if (sent) rearmSubscribeNotices();
+            if (sent.size) rearmSubscribeNotices();
             // 以結束時的狀態為準：等待期間其他帳戶的重試可能已經成功，或已經放棄
             if (retryFailures.length && !keys.some(key => paperReportAccountStatus(key))) throw retryFailures[0];
             if (keys.some(key => paperReportAccountStatus(key))) throw paperReportPendingError();
+        }
+        try {
+            // An empty response during startup does not mean there is
+            // nothing to subscribe to. Retry once, then use retained rows.
+            const rows = await loadAccountsShared();
+            if (!rows.length) await loadAccountsShared();
+            await check(rows.length ? rows : getAccountState().accounts, true);
         } catch (error) {
+            if (modeChangedBeforeDispatch && willRerunTradeSubscription()) throw error;
             // the server went away or was replaced meanwhile (stopped or restarting):
             // the outcome belongs to the old sidecar, say nothing (#507)
             if (!serverReadsReady() || !sameInstance(instance)) throw error;
             if (!(typeof error === 'object' && error !== null && notifiedErrors.has(error))) notifySubscribeFailure(error);
             throw error;
-        }
-    })();
-    tradeSubscriptionInFlight = run;
-    void run.finally(() => {
-        tradeSubscriptionInFlight = null;
-        if (tradeSubscriptionModeQueued) {
+        } finally {
+            // No promise turn between suppressing a notice and starting the queued check.
+            tradeSubscriptionInFlight = null;
+            const rerun = willRerunTradeSubscription();
             tradeSubscriptionModeQueued = false;
-            if (typeof knownServerInfo()?.simulation === 'boolean') {
-                void subscribeTradeReports().catch(() => undefined);
-            }
+            if (rerun) void subscribeTradeReports().catch(() => undefined);
         }
-    }).catch(() => undefined);
+    });
+    tradeSubscriptionInFlight = run;
     return run;
 }
 import.meta.hot?.dispose(() => { stopTradeSubscriptionMode?.(); disposePaperReportRetries(); });

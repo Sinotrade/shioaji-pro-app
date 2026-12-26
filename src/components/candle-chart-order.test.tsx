@@ -1,3 +1,4 @@
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import '../test/mock-order-reconciliation';
 import { operationNotice } from '../test/operation-notice';
 // #204 K 線圖下單設定：工具列一顆按鈕（數量＋單位）、彈出面板只列適用選項、
@@ -1517,7 +1518,7 @@ describe('chart order settings button', () => {
         await act(async () => { button(pop()!, '500').props.onClick(); });
         await act(async () => view.update(createElement(CandleChart, { contract: stk, panelId: 'c1', orderSettings: state, onOrderSettingsChange } as any)));
         const select = pop()!.findAll(n => n.type === 'select')[0]!;
-        await act(async () => { select.props.onChange({ target: { value: 'S:B:2222207' } }); });
+        await act(async () => { select.props.onChange({ target: { value: '1' } }); });
         await act(async () => view.update(createElement(CandleChart, { contract: stk, panelId: 'c1', orderSettings: state, onOrderSettingsChange } as any)));
         expect(state).toEqual({ S: { qty: 500, lot: 'IntradayOdd', orderType: 'ROD', octype: 'Auto', accountKey: 'S:B:2222207' } });
         const t = text(pop()!);
@@ -1621,6 +1622,19 @@ describe('chart order settings button', () => {
         expect(m.addChartExit).not.toHaveBeenCalled();
         expect(m.addTrigger).not.toHaveBeenCalled();
         expect(operationNotice(m.notify, '停損未建立')).toMatchObject({ kind: 'err', body: expect.stringContaining('沒有持倉') });
+    });
+
+    it.each([true, false])('shows the account issue before a chart order (candidates=%s)', async candidates => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as import('../lib/shioaji').ServerInfo);
+        m.accounts = candidates ? [F1] : []; // no selectedFutures at index 2
+        await mount({ contract: fut, onOrderSettingsChange: vi.fn() });
+        await act(async () => { chip().props.onClick(); });
+        expect(text(pop()!)).toContain(candidates ? '請選擇帳戶' : '無可用帳戶');
+        await act(async () => { chip().props.onClick(); });
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await clickChart();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(operationNotice(m.notify, '圖表下單未送出')).toMatchObject({ body: candidates ? '請選擇帳戶' : '無可用帳戶' });
     });
 
     it('Esc closes the popover; a pinned account that disappeared blocks the order', async () => {

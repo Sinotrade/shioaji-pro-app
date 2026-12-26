@@ -19,7 +19,7 @@ import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { classifyOrderError, orderErrorNotice } from '../lib/order-outcome';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
@@ -63,8 +63,8 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     const accountState = useAccounts();
     const intl = useMemo(() => accountState.accounts.filter(a => a.account_type === 'H' && canTrade(a)), [accountState.accounts]);
     // 帳戶跟全域選擇（account-store selectedIntl）走：和台股下單面板、dock 帳戶範圍同一份（#502）
-    const selected = accountState.selectedIntl && intl.some(a => acctKey(a) === acctKey(accountState.selectedIntl!)) ? accountState.selectedIntl : null;
-    const account: Account | null = selected ?? intl[0] ?? null;
+    const account = intl.find(a => accountState.selectedIntl && acctKey(a) === acctKey(accountState.selectedIntl)) ?? null;
+    const noAccount = lastConfirmedMode() === undefined ? '帳戶載入中' : intl.length ? '請選擇帳戶' : '無複委託帳戶';
     const accountKey = account ? acctKey(account) : '';
 
     const key = contractLinkKey(contract);
@@ -192,7 +192,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     // ---- 送單 ----
     const blockReason = paused ?? (!live ? '行情或交易狀態未連線'
         : contract.trading_suspended ? `${contract.code} 暫停交易`
-        : !account ? '沒有可交易的複委託（H）帳戶'
+        : !account ? noAccount
         : !contract.exchange ? '缺少美股交易所，無法下單' : null);
 
     // 同一價位同一方向送單中：擋連點（確認視窗關閉時雙擊會送兩筆）
@@ -308,18 +308,18 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
             {!paused && halt && <div className={`${us.refNote} ${us.warn}`} data-testid='flash-us-halt'>{contract.code} {usHaltLabel(halt)}</div>}
             <div className={styles.controls}>
                 <label className={styles.accountPick}>
-                    <span className={styles.accountText}>{account ? `${account.broker_id}-${maskAccountId(account.account_id, priv)}` : '無複委託帳戶'}</span>
+                    <span className={styles.accountText}>{account ? `${account.broker_id}-${maskAccountId(account.account_id, priv)}` : noAccount}</span>
                     <ChevronDown size={10} aria-hidden />
                     <select
                         className={styles.accountSelect}
                         aria-label='美股閃電下單帳戶'
                         title='美股只用複委託（H）帳戶'
-                        value={accountKey}
-                        onChange={e => { setArmedFor(null); const a = intl.find(x => acctKey(x) === e.target.value); if (a) selectAccount(a); }}
+                        value={account ? String(intl.indexOf(account)) : ''}
+                        onChange={e => { setArmedFor(null); const a = intl[Number(e.target.value)]; if (e.target.value && a) selectAccount(a); }}
                     >
-                        {!account && <option value=''>無複委託帳戶</option>}
-                        {intl.map(a => (
-                            <option key={acctKey(a)} value={acctKey(a)}>
+                        {!account && <option value='' disabled>{noAccount}</option>}
+                        {intl.map((a, i) => (
+                            <option key={acctKey(a)} value={i}>
                                 {`${a.broker_id}-${maskAccountId(a.account_id, priv)}${a.username ? ` ${maskName(a.username, priv)}` : ''}（複委託）`}
                             </option>
                         ))}

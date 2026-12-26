@@ -7,7 +7,7 @@
 
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../lib/trade-permission';
-import { captureServerMode, knownServerInfo, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, knownServerInfo, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode } from '../lib/auto-send-mode';
 import { canTrade } from '../lib/account-tradable';
@@ -25,7 +25,7 @@ import {
     usableCapturedAccount,
 } from '../lib/order-account';
 import { accountMatches } from '../lib/flash-account';
-import { useAccounts } from '../lib/account-store';
+import { getAccountState, useAccounts } from '../lib/account-store';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
 import { isSharedOrder, SHARED_ORDER_REASON, SharedOrderError } from '../lib/shared-order';
@@ -398,6 +398,7 @@ export function GridTicket({
         );
     // re-render on account changes so the count follows the current account
     useAccounts();
+    const accountPrompt = lastConfirmedMode() === undefined ? '帳戶載入中' : '請選擇帳戶';
     const shownAccount = captureSelectedAccount(futures ? 'F' : 'S');
     const ownGrid = ownOrders(shownAccount);
     const otherGrid = gridOrders.length - ownGrid.length;
@@ -406,7 +407,8 @@ export function GridTicket({
     const cancelGrid = async () => {
         const account = captureSelectedAccount(futures ? 'F' : 'S');
         if (!account) {
-            notify({ kind: 'err', title: '鋪單全撤未執行', body: '沒有可用的下單帳戶，無法確認要撤哪個帳戶的鋪單' });
+            const eligible = getAccountState().accounts.some(a => a.account_type === (futures ? 'F' : 'S') && canTrade(a));
+            notify({ kind: 'err', title: '鋪單全撤未執行', body: eligible ? accountPrompt : '無可用帳戶' });
             return;
         }
         setBusy(true);
@@ -777,11 +779,12 @@ export function GridTicket({
                         styles.execBtn[side === 'Buy' ? 'buy' : 'sell']
                     }
                     style={{ flex: 1 }}
-                    disabled={!armed || busy || last === null || !live}
+                    disabled={!armed || busy || last === null || !live || !shownAccount}
                     onClick={() => void layGrid()}
                 >
                     {!live
                         ? '⚠ 未連線'
+                        : !shownAccount ? accountPrompt
                         : waitingOdd
                           ? '等待零股行情'
                           : waitingTrade
@@ -802,7 +805,7 @@ export function GridTicket({
 
             <button
                 className={flash.followBtn[follow ? 'on' : 'off']}
-                disabled={!armed}
+                disabled={!armed || (!follow && !shownAccount)}
                 title='價格移動時自動撤舊補新，維持與現價的相對距離'
                 onClick={() => setFollow((f) => !f)}
             >

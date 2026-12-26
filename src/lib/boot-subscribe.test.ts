@@ -155,8 +155,86 @@ describe('subscribeTradeReports', () => {
         mocks.health.mockResolvedValue(health('NotSubscribed'));
         pending.resolve();
         await discarded;
-        await vi.waitFor(() => expect(mocks.subscribe).toHaveBeenCalledWith(unsigned));
+        await vi.waitFor(() => expect(mocks.subscribe.mock.calls).toEqual([[stock], [unsigned]]));
+        expect(mocks.notify).not.toHaveBeenCalled();
         expect(unsigned.signed).toBe(false);
+    });
+
+    it.each(['health', 'dispatch'] as const)('notifies once if /info is lost again during %s before the queued recheck', async stage => {
+        function changeMode(simulation: boolean | undefined) {
+            mocks.simulation = simulation;
+            mocks.version += 1;
+            mocks.modeChanged!();
+        }
+        mocks.accounts.mockResolvedValue([stock]);
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        const pending = deferred();
+        if (stage === 'health') {
+            mocks.health.mockImplementationOnce(() => pending.promise.then(() => health('NotSubscribed')));
+        } else {
+            mocks.subscribe.mockImplementationOnce(async () => {
+                await pending.promise;
+                throw Object.assign(new Error('模式已變更'), { subscriptionNotStarted: true });
+            });
+        }
+        const run = subscribeTradeReports();
+        await vi.waitFor(() => expect(stage === 'health' ? mocks.health : mocks.subscribe).toHaveBeenCalledOnce());
+        changeMode(false);
+        changeMode(undefined);
+        pending.resolve();
+        await expect(run).rejects.toThrow('模式已變更');
+        expect(mocks.accounts).toHaveBeenCalledOnce();
+        expect(mocks.subscribe).toHaveBeenCalledTimes(stage === 'health' ? 0 : 1);
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
+
+        mocks.subscribe.mockClear();
+        changeMode(false);
+        await vi.waitFor(() => expect(mocks.subscribe.mock.calls).toEqual([[stock]]));
+        expect(mocks.notify).toHaveBeenCalledOnce();
+    });
+
+    it('rechecks the remaining accounts without repeating an accepted subscription', async () => {
+        mocks.simulation = true;
+        const removed = { ...stock, account_id: 'removed' };
+        mocks.accounts.mockResolvedValue([stock, removed, futures]);
+        mocks.health.mockResolvedValueOnce(health('NotSubscribed')).mockImplementationOnce(async () => {
+            mocks.currentAccounts = mocks.currentAccounts.filter(a => a.account_id !== 'removed');
+            return health('NotSubscribed');
+        }).mockResolvedValue(health('NotSubscribed'));
+        await subscribeTradeReports();
+        expect(mocks.health.mock.calls).toEqual([['S', stock], ['S', removed], ['F', futures]]);
+        expect(mocks.subscribe.mock.calls).toEqual([[stock], [futures]]);
+        expect(mocks.notify).not.toHaveBeenCalled();
+    });
+
+    it('reports a real failure from the fresh check after mode discovery', async () => {
+        mocks.health.mockImplementationOnce(async () => {
+            mocks.simulation = true;
+            mocks.version += 1;
+            mocks.modeChanged!();
+            return health('NotSubscribed');
+        }).mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockRejectedValueOnce(new Error('timeout'));
+        await expect(subscribeTradeReports()).rejects.toThrow('模式已變更');
+        await vi.waitFor(() => expect(mocks.subscribe).toHaveBeenCalledOnce());
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
+    });
+
+    it.each([true, false])('mode discovery during subscribe, dispatch blocked=%s', async blocked => {
+        const error = blocked ? Object.assign(new Error('mode changed'), { subscriptionNotStarted: true })
+            : new Error('timeout');
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        mocks.subscribe.mockImplementationOnce(async () => {
+            mocks.simulation = true;
+            mocks.version += 1;
+            mocks.modeChanged!();
+            throw error;
+        });
+        await expect(subscribeTradeReports()).rejects.toBe(error);
+        await vi.waitFor(() => expect(mocks.subscribe.mock.calls).toEqual([[stock], [stock], [futures]]));
+        expect(mocks.notify).toHaveBeenCalledTimes(blocked ? 0 : 1);
     });
 
     it.each(['production', 'unknown', 'roundtrip', 'removed'] as const)('does not apply stale health or subscribe from it after %s', async change => {
@@ -631,4 +709,11 @@ describe('subscribeTradeReports', () => {
         expect(mocks.notify).toHaveBeenCalledOnce();
         expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
     });
+});
+
+it('retries an empty account read before treating report subscription as complete (#762)', async () => {
+    mocks.accounts.mockResolvedValueOnce([]).mockResolvedValueOnce([stock]);
+    mocks.health.mockResolvedValue(health('NotSubscribed'));
+    await subscribeTradeReports();
+    expect(mocks.subscribe).toHaveBeenCalledWith(stock);
 });

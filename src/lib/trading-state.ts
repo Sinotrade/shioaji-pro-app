@@ -1082,7 +1082,8 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 }
             }
             if (subscribed) {
-                if (!getAccountState().accounts.length) await refreshAccounts();
+                const current = getAccountState();
+                if (!current.accounts.length || current.loadError) await refreshAccounts();
                 const accounts = tradableAccounts();
                 if (!accounts.length) throw new Error('尚未取得可查詢帳戶；請連線後按更新');
                 if (readPositions) state = { ...state, positionStatusByAccount:
@@ -1161,12 +1162,11 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                     // Another account can still be waiting after this one's
                     // response; validate again at the shared funds write.
                     accounts.forEach(queryAccount);
-                    const stock = getAccountState().selectedStock ?? accounts.find(a => a.account_type === 'S');
-                    const future = getAccountState().selectedFutures ?? accounts.find(a => a.account_type === 'F');
+                    const { selectedStock: stock, selectedFutures: future } = getAccountState();
                     state = { ...state, funds,
                         balance: funds.find(f => stock && accountKey(f.account) === accountKey(stock))?.balance,
                         margin: funds.find(f => future && accountKey(f.account) === accountKey(future))?.margin,
-                        balanceAccount: stock && accountKey(stock), marginAccount: future && accountKey(future) };
+                        balanceAccount: stock ? accountKey(stock) : undefined, marginAccount: future ? accountKey(future) : undefined };
                 }
                 if (readOrders && ordersOk) {
                     query.assertCurrent();

@@ -306,7 +306,7 @@ it('全撤 uses the account selected at click time and cancels nothing without a
     h.selected = null;
     await act(async () => { await btn('全撤').props.onClick(); });
     expect(m.cancelMany).not.toHaveBeenCalled();
-    expect(operationNotice(m.notify, '鋪單全撤未執行')).toMatchObject({ kind: 'err', body: expect.stringContaining('沒有可用的下單帳戶') });
+    expect(operationNotice(m.notify, '鋪單全撤未執行')).toMatchObject({ kind: 'err', body: '請選擇帳戶' });
     // back to A: exactly this panel's five orders
     h.selected = h.account;
     await act(async () => { view.update(createElement(GridTicket, { panelId: 'p1', contract, trades })); });

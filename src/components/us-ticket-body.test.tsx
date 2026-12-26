@@ -1,4 +1,5 @@
 // 下單面板的美股分支：同一個 OrderTicket，美股合約只走美股下單路徑
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import { createElement } from 'react';
 import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -12,13 +13,14 @@ const m = vi.hoisted(() => ({
     snap: null as unknown,
     session: undefined as string | undefined,
     quoteKeys: [] as (string | null)[],
+    missing: false,
     accounts: [
         { account_type: 'S', broker_id: '9A95', account_id: '0000001', signed: true, person_id: 'P', username: 'u' },
         { account_type: 'H', broker_id: '9A95', account_id: '0000001', signed: true, person_id: 'P', username: 'u' },
     ],
 }));
 vi.mock('../lib/account-store', () => {
-    const state = () => ({ accounts: m.accounts, selectedStock: m.accounts[0], selectedFutures: null, selectedIntl: m.accounts.find(a => a.account_type === 'H') ?? null, loaded: true });
+    const state = () => ({ accounts: m.accounts, selectedStock: m.accounts[0], selectedFutures: null, selectedIntl: m.missing ? null : m.accounts.find(a => a.account_type === 'H') ?? null, loaded: true });
     return { useAccounts: state, getAccountState: state, selectAccount: vi.fn(), subscribeAccounts: () => () => {} };
 });
 vi.mock('../lib/account-tradable', () => ({ canTrade: (a: { signed: boolean }) => a.signed }));
@@ -259,4 +261,14 @@ it('shows the extended-session icon (aria-label 盤後) instead of text', async 
     } finally {
         m.session = undefined;
     }
+});
+
+it('does not fall back to the only remaining H account (#762)', async () => {
+    observeServerInfo(beginServerInfoRequest(), { simulation: false } as import('../lib/shioaji').ServerInfo);
+    m.missing = true;
+    try {
+        await mount();
+        expect(all()).toContain('請選擇帳戶');
+        expect(view.root.findByType('select').props.value).toBe('');
+    } finally { m.missing = false; }
 });
