@@ -125,7 +125,7 @@ describe('serverStart start path', () => {
 
     it('ignores a previous capture when the new sidecar could not open its log', async () => {
         vi.useFakeTimers();
-        native.stat.mockResolvedValue({ mtime: new Date(Date.now() - 1000) });
+        native.stat.mockResolvedValue({ mtime: new Date(Date.now() - 2001) });
         native.readTextFile.mockResolvedValue('Error: Authentication failed');
         const invoke = native.invoke.getMockImplementation()!;
         native.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) =>
@@ -137,8 +137,13 @@ describe('serverStart start path', () => {
         expect(native.readTextFile).not.toHaveBeenCalled();
     });
 
-    it('a sidecar that dies during login is classified from its log', async () => {
+    it.each(['current mtime', 'stat denied', 'whole-second mtime'])('a sidecar that dies during login is classified from its log (%s)', async (scenario) => {
         vi.useFakeTimers();
+        if (scenario === 'stat denied') native.stat.mockRejectedValue(new Error('fs:allow-stat denied'));
+        if (scenario === 'whole-second mtime') {
+            vi.setSystemTime(clock + 750);
+            native.stat.mockResolvedValue({ mtime: new Date(clock) });
+        }
         native.readTextFile.mockResolvedValue('INFO starting\nERROR Failed to initialize server state: Authentication failed: auth rejected');
         const invoke = native.invoke.getMockImplementation()!;
         native.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) =>

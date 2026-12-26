@@ -401,9 +401,13 @@ async function readServerLog(port: number, startedAt: number): Promise<string> {
     try {
         const { readTextFile, stat } = await import('@tauri-apps/plugin-fs');
         const path = await serverLogPath(port);
-        // If native capture fell back to a sink, the previous log can still exist.
-        const { mtime } = await stat(path);
-        if (!mtime || mtime.getTime() < startedAt) return '';
+        // Skip a previous capture only when clearly stale, allowing for coarse timestamps.
+        try {
+            const { mtime } = await stat(path);
+            if (mtime && mtime.getTime() < startedAt - 2000) return '';
+        } catch {
+            // Older shells may allow reading the log without granting stat.
+        }
         const text = await readTextFile(path);
         return redactLogLine(text.replace(ANSI_RE, '').trim()).slice(-4000);
     } catch {
