@@ -18,7 +18,7 @@ import { octypeLabel, quickOrderNote } from '../lib/order-conditions';
 import { accountMatches, CASH_CREDIT, DEFAULT_ORDER_OPTS, normalizeFlashOrderOpts, type FlashOrderOpts, flashAccountKey, isFlashLot, normalizeFlashCredit, resolveFlashAccount, scopedFlashRows, type FlashAccountKeys, type FlashCredit, type FlashLot, type FlashMarket } from '../lib/flash-account';
 import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, useCreditEnquire, type CreditCond } from '../lib/credit-eligibility';
 import { getApiBase } from '../lib/runtime';
-import { captureServerMode } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { collectFills, fifoPosition, hasTwoWayFills, tradingDayStart } from '../lib/futures-fifo';
@@ -555,7 +555,7 @@ function FlashOrderTw({
     const activeAccount = resolved.account;
     // account list not fetched yet (startup / a fresh popout): a saved key
     // is not "unavailable" yet — say so, ordering stays disabled meanwhile
-    const accountsLoading = !accountState.loaded;
+    const accountsLoading = !accountState.loaded || (resolved.following && lastConfirmedMode() === undefined);
     // idempotent — a popout / 閃電全開 tile has no dock or settings dialog
     // that would otherwise fetch the account list (#139)
     useEffect(ensureAccounts, []);

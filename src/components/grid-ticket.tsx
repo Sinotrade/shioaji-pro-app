@@ -7,7 +7,7 @@
 
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../lib/trade-permission';
-import { captureServerMode, knownServerInfo, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, knownServerInfo, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode } from '../lib/auto-send-mode';
 import { canTrade } from '../lib/account-tradable';
@@ -398,6 +398,7 @@ export function GridTicket({
         );
     // re-render on account changes so the count follows the current account
     useAccounts();
+    const accountPrompt = lastConfirmedMode() === undefined ? '帳戶載入中' : '請選擇帳戶';
     const shownAccount = captureSelectedAccount(futures ? 'F' : 'S');
     const ownGrid = ownOrders(shownAccount);
     const otherGrid = gridOrders.length - ownGrid.length;
@@ -407,7 +408,7 @@ export function GridTicket({
         const account = captureSelectedAccount(futures ? 'F' : 'S');
         if (!account) {
             const eligible = getAccountState().accounts.some(a => a.account_type === (futures ? 'F' : 'S') && canTrade(a));
-            notify({ kind: 'err', title: '鋪單全撤未執行', body: eligible ? '請選擇帳戶' : '無可用帳戶' });
+            notify({ kind: 'err', title: '鋪單全撤未執行', body: eligible ? accountPrompt : '無可用帳戶' });
             return;
         }
         setBusy(true);
@@ -783,7 +784,7 @@ export function GridTicket({
                 >
                     {!live
                         ? '⚠ 未連線'
-                        : !shownAccount ? '請選擇帳戶'
+                        : !shownAccount ? accountPrompt
                         : waitingOdd
                           ? '等待零股行情'
                           : waitingTrade

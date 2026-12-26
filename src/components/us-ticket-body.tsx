@@ -19,7 +19,7 @@ import { useOrderPanelBusy } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { classifyOrderError, orderErrorNotice } from '../lib/order-outcome';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { notify } from '../lib/trade';
@@ -78,6 +78,7 @@ export function UsTicketBody({
     const priv = usePrivacyMode();
     const live = useTradingLive();
     const quote = useQuote(linkKey);
+    const accountPrompt = lastConfirmedMode() === undefined ? '帳戶載入中' : '請選擇帳戶';
     const intlAccounts = useMemo(
         () => accounts.accounts.filter(a => a.account_type === 'H' && canTrade(a)),
         [accounts.accounts],
@@ -240,7 +241,7 @@ export function UsTicketBody({
                         value={account ? String(intlAccounts.indexOf(account)) : ''}
                         onChange={e => { const a = intlAccounts[Number(e.target.value)]; if (e.target.value && a) selectAccount(a); }}
                     >
-                        {!account && <option value='' disabled>請選擇帳戶</option>}
+                        {!account && <option value='' disabled>{accountPrompt}</option>}
                         {intlAccounts.map((a, i) => (
                             <option key={acctKey(a)} value={i}>{accountLabel(a, priv)}</option>
                         ))}
@@ -339,7 +340,7 @@ export function UsTicketBody({
             >
                 {!live
                     ? '交易連線中斷，暫停下單'
-                    : !account ? '請選擇帳戶'
+                    : !account ? accountPrompt
                     : busy
                       ? '傳送中…'
                       : suspended

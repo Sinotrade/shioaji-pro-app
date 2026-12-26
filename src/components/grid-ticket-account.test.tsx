@@ -65,7 +65,8 @@ it('lay-out sends with the account captured before confirmation and shows it', a
     expect(m.future.mock.calls.every(c => c[2] === accounts[0])).toBe(true);
 });
 it.each([true, false, undefined])('grid accepts an unsigned account only when simulation=%s (#228)', async simulation => {
-    if (simulation !== undefined) observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
+    learn(simulation ?? false);
+    if (simulation === undefined) forgetServerInfo(''); // temporary loss after /info, independent of test order
     h.accounts[0]!.signed = false;
     await render();
     const submit = simulation === true ? btn('鋪 ') : btn('請選擇帳戶');
@@ -287,6 +288,7 @@ it('follow sends nothing more when the mode is lost during a cycle, and lays the
 });
 
 it('disables grid orders and starting follow without a selection (#762)', async () => {
+    learn(false);
     m.selected = 'gone';
     await render();
     expect(btn('動態跟隨現價').props.disabled).toBe(true);

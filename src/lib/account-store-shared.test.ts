@@ -17,7 +17,8 @@ const store = new Map<string, string>();
     clear: () => store.clear(),
 };
 
-const base = vi.hoisted(() => ({ value: '' }));
+const base = vi.hoisted(() => ({ value: '', child: false }));
+vi.mock('./window-role', () => ({ isChildWindow: () => base.child }));
 vi.mock('./runtime', () => ({ getApiBase: () => base.value, isTauri: false }));
 const account = { account_type: 'S', broker_id: 'b', account_id: 'a', person_id: 'A123456789', signed: true, username: 'u' };
 
@@ -27,6 +28,7 @@ beforeEach(async () => {
     vi.resetModules();
     store.clear();
     base.value = '';
+    base.child = false;
     fetchAccounts.mockReset();
     notify.mockClear();
     mod = await import('./account-store');
@@ -228,7 +230,7 @@ describe('missing selection (#762)', () => {
         expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'warn', title: '原本使用的帳戶目前無法使用，請重新選擇', body: '' });
     });
 
-    it('keeps the missing choice across another market pick and restart, resolving overlap explicitly', async () => {
+    it('keeps the missing choice across another market pick and restart, unless explicitly replaced', async () => {
         const f = { ...account, account_type: 'F' };
         await read(account, other, f);
         mod.selectAccount(other);
@@ -243,8 +245,6 @@ describe('missing selection (#762)', () => {
         await read(account, f);
         mod.selectAccount(account);
         await read(other, account, f);
-        expect(mod.accountFor('S')).toBeUndefined();
-        mod.selectAccount(account);
         expect(mod.accountFor('S')).toBe(account);
     });
 
@@ -410,7 +410,7 @@ async function restart() {
     mod = await import('./account-store');
     info = await import('./server-info-store');
 }
-describe('account history and list source (#762)', () => {
+describe('account selection and server changes (#762)', () => {
     const second = { ...account, account_id: 'second' };
     const read = async (...list: typeof account[]) => {
         fetchAccounts.mockResolvedValue(list);
@@ -436,6 +436,7 @@ describe('account history and list source (#762)', () => {
         mod.selectAccount(account);
         await restart();
         await read(account, second);
+        expect(mod.getAccountState().loaded).toBe(true); // positions can use the list before /info
         expect(mod.accountFor('S')).toBeUndefined();
         observe(false);
         expect(mod.accountFor('S')).toBe(second);
@@ -454,12 +455,12 @@ describe('account history and list source (#762)', () => {
         expect(mod.accountFor('S')).toBe(second);
     });
 
-    it('preserves a different legacy owner across a new login and restart', async () => {
-        const { hashPerson } = await import('./server-adoption');
-        store.set('sj-pro-accounts-selected', JSON.stringify({ stock: 'b-second', person: await hashPerson(account.person_id) }));
+    it('keeps the unowned legacy choice for another login across restart', async () => {
+        store.set('sj-pro-accounts-selected', JSON.stringify({ stock: 'b-second' }));
         const b = { ...account, person_id: 'B123456789' };
         observe(false);
         await read(b);
+        expect(mod.accountFor('S')).toBeUndefined();
         mod.selectAccount(b);
         await restart();
         observe(false);
@@ -502,58 +503,118 @@ describe('account history and list source (#762)', () => {
         expect(mod.accountFor('S')).toBe(second);
     });
 
-    it('restores disjoint keys, requires a choice on overlap and remembers its resolution', async () => {
+    it('uses only the latest choice when an older one returns, even across restart', async () => {
         observe(false);
+        await read(account, second);
+        mod.selectAccount(second);
         await read(account);
+        await vi.dynamicImportSettled();
+        expect(notify).toHaveBeenCalledOnce();
         mod.selectAccount(account);
+        notify.mockClear();
+        await read(second, account);
+        await vi.dynamicImportSettled();
+        expect.soft(mod.accountFor('S')).toBe(account);
+        expect.soft(notify).not.toHaveBeenCalled();
         await read(second);
-        mod.selectAccount(second);
+        await read(second);
+        await vi.dynamicImportSettled();
+        expect.soft(mod.accountFor('S')).toBeUndefined();
+        expect(notify).toHaveBeenCalledOnce();
         await restart();
         observe(false);
-        await read(account);
+        await read(second, account);
         expect(mod.accountFor('S')).toBe(account);
-        await read(second);
-        expect(mod.accountFor('S')).toBe(second);
-        await read(account, second);
-        expect(mod.accountFor('S')).toBeUndefined();
-        mod.selectAccount(second);
-        await read(account, second);
-        expect(mod.accountFor('S')).toBe(second);
     });
 
-    it('limits the history to five distinct choices', async () => {
+    it('does not inherit an automatic first account in another mode', async () => {
+        observe(true);
+        await read(account);
         observe(false);
-        const choices = Array.from({ length: 6 }, (_, i) => ({ ...account, account_id: String(i) }));
-        for (const a of choices) {
-            await read(a);
-            mod.selectAccount(a);
-        }
+        await read(second, account);
+        expect(mod.accountFor('S')).toBe(second);
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('saves a successful inheritance independently of later simulation edits', async () => {
+        observe(true);
+        await read(account, second);
+        mod.selectAccount(second);
+        observe(false);
+        await read(account, second);
+        expect(mod.accountFor('S')).toBe(second);
+        observe(true);
+        await read(account, second);
+        mod.selectAccount(account);
         await restart();
         observe(false);
-        await read(choices[0]!);
-        expect(mod.accountFor('S')).toBeUndefined();
-        await read(choices[1]!);
-        expect(mod.accountFor('S')).toBe(choices[1]);
+        await read(account, second);
+        expect(mod.accountFor('S')).toBe(second);
     });
 
-    it.each(['instance', 'base'])('drops retained rows on %s change', async change => {
+    it('updates the legacy fields on a known-mode save', async () => {
+        store.set('sj-pro-accounts-selected', JSON.stringify({ stock: 'b-a' }));
+        observe(false);
+        await read(account, second);
+        mod.selectAccount(second);
+        expect(JSON.parse(store.get('sj-pro-accounts-selected')!).stock).toBe('b-second');
+    });
+
+    it.each([false, true])('refreshes on instance change without losing the selection (child=%s)', async child => {
+        base.child = child;
+        observe(false, 'one');
+        await read(account, second);
+        mod.selectAccount(second);
+        const seen: (typeof account | null)[] = [];
+        const stop = mod.subscribeAccounts(() => seen.push(mod.getAccountState().selectedStock));
+        let release!: (rows: typeof account[]) => void;
+        fetchAccounts.mockReturnValue(new Promise(resolve => { release = resolve; }));
+        observe(false, 'two');
+        observe(false, 'two');
+        expect.soft(fetchAccounts).toHaveBeenCalledTimes(2);
+        expect.soft(mod.getAccountState().accounts).toEqual([account, second]);
+        expect(mod.accountFor('S')).toBe(second);
+        const fresh = { ...second };
+        release([fresh]);
+        await vi.waitFor(() => expect(mod.accountFor('S')).toBe(fresh));
+        stop();
+        expect(seen).not.toContain(null);
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('refreshes on address change and ignores the old response (child=%s)', async child => {
+        base.child = child;
         observe(false, 'one');
         await read(account);
-        if (change === 'base') base.value = 'https://fixture.invalid';
-        observe(false, change === 'instance' ? 'two' : 'one');
-        await read();
+        let release!: (rows: typeof account[]) => void;
+        fetchAccounts.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+        const old = mod.refreshAccounts();
+        const fresh = { ...second, person_id: 'B123456789' };
+        fetchAccounts.mockResolvedValue([fresh]);
+        base.value = 'https://fixture.invalid';
+        info.forgetServerInfo(base.value);
+        expect.soft(fetchAccounts).toHaveBeenCalledTimes(3);
         expect(mod.getAccountState().accounts).toEqual([]);
-        expect(mod.accountFor('S')).toBeUndefined();
+        observe(false, 'two');
+        release([account]);
+        await old;
+        await vi.waitFor(() => expect(mod.accountFor('S')).toBe(fresh));
+        expect(mod.getAccountState().loadError).toBe(false);
     });
 
-    it('remembers the last instance through a read while /info is unavailable', async () => {
+    it('remembers the instance through unavailable /info and retries a failed reread', async () => {
         observe(false, 'one');
         await read(account);
         info.forgetServerInfo('');
         await read(account);
+        fetchAccounts.mockRejectedValueOnce(new Error('offline'));
         observe(false, 'two');
-        await read();
-        expect(mod.getAccountState().accounts).toEqual([]);
+        expect(fetchAccounts).toHaveBeenCalledTimes(3);
+        await vi.waitFor(() => expect(mod.getAccountState().loadError).toBe(true));
+        expect(mod.accountFor('S')).toBe(account);
+        mod.ensureAccounts();
+        expect(fetchAccounts).toHaveBeenCalledTimes(4);
+        await vi.waitFor(() => expect(mod.getAccountState().loadError).toBe(false));
     });
 
     it('ignores the legacy mirror when both modes have since selected another account', async () => {

@@ -19,7 +19,7 @@ import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { classifyOrderError, orderErrorNotice } from '../lib/order-outcome';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
@@ -64,7 +64,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     const intl = useMemo(() => accountState.accounts.filter(a => a.account_type === 'H' && canTrade(a)), [accountState.accounts]);
     // 帳戶跟全域選擇（account-store selectedIntl）走：和台股下單面板、dock 帳戶範圍同一份（#502）
     const account = intl.find(a => accountState.selectedIntl && acctKey(a) === acctKey(accountState.selectedIntl)) ?? null;
-    const noAccount = intl.length ? '請選擇帳戶' : '無複委託帳戶';
+    const noAccount = lastConfirmedMode() === undefined ? '帳戶載入中' : intl.length ? '請選擇帳戶' : '無複委託帳戶';
     const accountKey = account ? acctKey(account) : '';
 
     const key = contractLinkKey(contract);

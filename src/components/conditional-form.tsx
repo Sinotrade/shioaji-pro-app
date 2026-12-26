@@ -24,6 +24,7 @@ import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import type { ContractInfo } from '../lib/types/contract';
 import { contractMarket, isForeignUnderlyingWarrant, isWarrantContract } from '../lib/contract-market';
 import { WARRANT_FLASH_TEXT, warrantProtectProblem, warrantTriggerProblem } from '../lib/warrant-rules';
+import { lastConfirmedMode } from '../lib/server-info-store';
 import type { Account } from '../lib/types/portfolio';
 import { conditionalDemoActive, DEMO_ACCOUNTS, primeConditionalDemo } from '../lib/conditional/demo';
 import { Dialog, useLastPrice } from './conditional-ui';
@@ -64,6 +65,7 @@ function useTarget(initial: ContractInfo | null) {
     const preferred = futures ? state.selectedFutures : state.selectedStock;
     const [accountId, setAccountId] = useState<string | null>(null);
     const chosen = accountId?.startsWith(futures ? 'F:' : 'S:') ? accountId : null;
+    const accountPrompt = !chosen && lastConfirmedMode() === undefined ? '帳戶載入中' : '請選擇帳戶';
     const preferredId = preferred && accountKey(preferred);
     const account = chosen ? accounts.find(a => accountKey(a) === chosen) ?? null
         : demo ? accounts[0] ?? null : accounts.find(a => accountKey(a) === preferredId) ?? null;
@@ -83,7 +85,7 @@ function useTarget(initial: ContractInfo | null) {
     const [lotRaw, setLot] = useState<StockLot>('Common');
     // 權證（WRT 或標成 STK 的權證代號）沒有零股：固定整張
     const lot: StockLot = futures || isWarrantContract(contract) ? 'Common' : lotRaw;
-    return { us, code, setCode, resolve, resolved, contract, futures, accounts, account, setAccountId, lookupError, lot, setLot };
+    return { us, code, setCode, resolve, resolved, contract, futures, accounts, account, accountPrompt, setAccountId, lookupError, lot, setLot };
 }
 
 export type StockLot = 'Common' | 'IntradayOdd';
@@ -141,7 +143,7 @@ function TargetRows({ target }: { target: Target }) {
                             const a = target.accounts[Number(e.target.value)];
                             if (e.target.value && a) target.setAccountId(accountKey(a));
                         }}>
-                        {!target.account && <option value='' disabled>請選擇帳戶</option>}
+                        {!target.account && <option value='' disabled>{target.accountPrompt}</option>}
                         {target.accounts.map((a, i) => (
                             <option key={accountKey(a)} value={i}>
                                 {a.account_type === 'F' ? '[期]' : '[證]'} {maskAccountId(a.account_id, priv)}
@@ -377,7 +379,7 @@ function commonProblem(target: Target): string | null {
     if (!c || target.resolved !== target.code.trim().toUpperCase()) return '請先選擇商品（輸入代碼後按 Enter）';
     // 股票與權證（WRT）走證券帳戶，期權走期貨帳戶；權證規則由觸價引擎與括號單把關
     if (!contractMarket(c.security_type)) return '此商品不支援條件單';
-    if (!target.account) return target.accounts.length ? '請選擇帳戶' : `沒有可下單的${target.futures ? '期貨' : '證券'}帳戶`;
+    if (!target.account) return target.accounts.length ? target.accountPrompt : `沒有可下單的${target.futures ? '期貨' : '證券'}帳戶`;
     return null;
 }
 

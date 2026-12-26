@@ -1,3 +1,4 @@
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import { reconcileOrdersOnce } from '../test/mock-order-reconciliation';
 import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
@@ -675,6 +676,7 @@ it('第二腳等試撮結束：顯示等待補單，不能以最新價補單，�
 });
 
 it('未選證券帳戶時提示選擇，整零價差不可送出 (#762)', async () => {
+    observeServerInfo(beginServerInfoRequest(), { simulation: false } as import('../lib/shioaji').ServerInfo);
     await render({ account: undefined });
     expect(executeButton().props.title).toBe('請選擇帳戶');
     expect(executeButton().props.disabled).toBe(true);

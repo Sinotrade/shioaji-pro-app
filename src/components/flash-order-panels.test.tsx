@@ -21,6 +21,7 @@ vi.mock('../lib/trade', () => ({ notify: mocks.notify, placeQuickOrder: mocks.pl
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import { FlashOrder } from './flash-order';
 
 const contract = { code: 'TMF', security_type: 'FUT', reference: 100 } as ContractInfo;
@@ -261,6 +262,12 @@ it('prompts when following a missing selection, leaving the other panel pinned (
     keys = [{}, { F: 'F:BR:12345B' }];
     mocks.selected = 'gone';
     await act(async () => { view = create(render()); });
+    expect(text(select(panels()[0]))).toContain('跟隨主畫面（帳戶載入中）');
+    expect(text(panels()[1])).toContain('多 5');
+    await act(async () => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as never);
+        view.update(render());
+    });
     const [p1, p2] = panels();
     expect(text(select(p1))).toContain('請選擇帳戶');
     expect(button(p1, '啟用閃電下單').props.disabled).toBe(true);
@@ -268,6 +275,7 @@ it('prompts when following a missing selection, leaving the other panel pinned (
 });
 
 it('distinguishes no eligible accounts from an unselected account (#762)', async () => {
+    observeServerInfo(beginServerInfoRequest(), { simulation: false } as import('../lib/shioaji').ServerInfo);
     mocks.selected = 'gone';
     keys = [{}, { F: 'F:BR:12345B' }];
     accounts.forEach(a => { a.signed = false; });

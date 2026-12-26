@@ -23,6 +23,7 @@ import {
 import { CASH_CREDIT, flashAccountKey, type FlashCond } from '../lib/flash-account';
 import { ODD_LOT_MAX_SHARES } from '../lib/odd-lot';
 import { clipAncestors, fitPopover, visibleClipRect, type PopoverFit } from '../lib/popover-fit';
+import { lastConfirmedMode } from '../lib/server-info-store';
 import type { Account } from '../lib/types/portfolio';
 import * as styles from './chart-order-popover.css';
 
@@ -40,6 +41,7 @@ export interface ChartOrderAccountView {
 
 export function chartAccountLabel(view: ChartOrderAccountView): string {
     if (view.missing) return '（固定帳戶已不可用）';
+    if (!view.active && lastConfirmedMode() === undefined) return '帳戶載入中';
     if (!view.active) return view.eligible.length ? '請選擇帳戶' : '無可用帳戶';
     return view.following ? `跟隨主畫面 ${view.short(view.active)}` : view.short(view.active);
 }

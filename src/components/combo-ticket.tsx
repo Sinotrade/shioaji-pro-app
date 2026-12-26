@@ -46,7 +46,7 @@ import {
     type ManagedComboContract
 } from '../lib/shioaji';
 import { checkOrderAllowed } from '../lib/risk';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode, type AutoSendModePin } from '../lib/auto-send-mode';
 import { assertTradingLive, notify } from '../lib/trade';
@@ -193,6 +193,8 @@ export function ComboTicket() {
     const optPick = useOptionLegPick();
 
     const { selectedFutures } = useAccounts();
+    const waitingForMode = lastConfirmedMode() === undefined;
+    const accountPrompt = waitingForMode ? '帳戶載入中' : '請選擇帳戶';
     // 帳戶選擇改變就解除送單武裝（與下單面板一致），避免第二下送到新帳戶
     const selectedFuturesKey = selectedFutures
         ? `${selectedFutures.broker_id}-${selectedFutures.account_id}`
@@ -733,7 +735,7 @@ export function ComboTicket() {
                         <span role="status">{tradesQuery.error || '組合委託為查詢快照，成交／取消後請手動更新'}</span>
                         <RefreshButton label="更新組合委託" loading={tradesQuery.loading} onClick={() => void tradesQuery.refresh()} />
                     </>
-                ) : <AsyncStatus phase="idle" text="請選擇帳戶" />}
+                ) : <AsyncStatus phase={waitingForMode ? 'loading' : 'idle'} text={accountPrompt} />}
             </div>
             <div className={styles.fieldRow}>
                 <button
@@ -990,7 +992,7 @@ export function ComboTicket() {
             >
                 {!live
                     ? '⚠ 行情或交易狀態未連線，暫停下單'
-                    : !selectedFutures ? '請選擇帳戶'
+                    : !selectedFutures ? accountPrompt
                     : busy
                       ? '傳送中…'
                       : armed

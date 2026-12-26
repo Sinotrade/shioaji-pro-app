@@ -1,6 +1,6 @@
-// #762 每人、每市場、每模式記住最近五個選擇。沒有自己的選擇才沿用另一模式。
-// 從未選過才預設第一個可交易帳戶。有紀錄只恢復唯一符合且可交易的帳戶，否則停用。
-// 模式未知或名單仍屬前一模式時不通知。空回應只暫留同一伺服器的名單，仍須重試。
+// #762 每人、每市場、每模式只記住最後一次選擇。沒有自己的選擇才沿用另一模式。
+// 從未選過才預設第一個可交易帳戶。有紀錄只恢復符合且可交易的帳戶，否則停用。
+// 模式未知或名單仍屬前一模式時不通知。空回應暫留同一位址的名單，仍須重試。
 // 名單包含未簽署帳戶（#16），只有已確認的模擬環境可用它交易。
 
 import { useSyncExternalStore } from 'react';
@@ -24,7 +24,7 @@ interface AccountState {
     loadError: boolean;
 }
 
-let state: AccountState = {
+const initialState: AccountState = {
     accounts: [],
     selectedStock: null,
     selectedFutures: null,
@@ -32,6 +32,7 @@ let state: AccountState = {
     loaded: false,
     loadError: false,
 };
+let state = initialState;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -43,155 +44,98 @@ function keyOf(a: Account) {
 }
 
 type Market = 'stock' | 'futures' | 'intl';
-type Selection = Partial<Record<Market, string | string[]>>;
-type Saved = Selection & { person?: string; simulation?: boolean; byLogin?: Record<string, Selection> };
-const HISTORY_LIMIT = 5;
+type Selection = Partial<Record<Market, string>>;
+type Saved = { legacy?: Selection; byLogin: Record<string, Selection> };
 
 let person: string | undefined;
 let simulation = knownServerInfo()?.simulation;
-let source: { base: string; instance?: string; mode?: boolean } | undefined;
+let instance = knownServerInfo()?.instance_id;
+let base = getApiBase();
+let listMode: boolean | undefined;
 let missing = new Set<Market>();
-// Keep this window's choices stable across refreshes, even when another
-// window writes storage. Only merge the changed market when saving.
-const choices = new Map<string, Selection>();
-let pendingEdits: Selection = {};
+// Each window keeps its own choices. Defaults stick within a mode but are
+// never saved or inherited. Before /info, only manual edits go in pending.
+const choices = new Map<string, { pick: Selection; defaults: Selection }>();
 
-function scope(mode: boolean | undefined, owner = person) {
-    return [owner, mode].join(':');
+function scope(mode?: boolean) {
+    return [person, mode].join(':');
 }
 
-function loadSelection(): Saved {
+function readChoices(): Saved {
     try {
-        return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') ?? {};
-    } catch {
-        return {};
-    }
-}
-
-function save(saved: Saved) {
-    try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
-    } catch { /* the in-memory choice remains authoritative */ }
-}
-
-function readChoices() {
-    const saved = loadSelection();
-    const byLogin = saved.byLogin ?? {};
-    if (!saved.byLogin && (saved.stock || saved.futures || saved.intl)) {
-        // Pre-#762 files have no mode. Seed both before any edit, including
-        // when the first login after upgrade is someone else.
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
+        if (saved.byLogin) return saved;
+        // The released format has no owner. Keep the original values apart
+        // from the downgrade mirror, even after a different login saves.
         const { stock, futures, intl } = saved;
-        const legacy = { stock, futures, intl };
-        if (saved.simulation === undefined) {
-            byLogin[scope(true, saved.person)] = legacy;
-            byLogin[scope(false, saved.person)] = legacy;
-        }
-        byLogin[scope(saved.simulation, saved.person)] = legacy;
-        save({ ...saved, byLogin });
+        return { legacy: { stock, futures, intl }, byLogin: {} };
+    } catch {
+        return { byLogin: {} };
     }
-    return { saved, byLogin };
 }
 
-function selection(mode: boolean | undefined) {
-    const key = scope(mode);
-    if (!choices.has(key)) {
-        const { byLogin } = readChoices();
+function selection(mode?: boolean) {
+    if (!choices.has(scope())) {
+        const { legacy, byLogin } = readChoices();
         for (const m of [true, false, undefined]) {
-            choices.set(scope(m), { ...byLogin[scope(m)] });
+            const key = scope(m);
+            const pick = { ...(m === undefined ? {} : legacy), ...byLogin[key] };
+            choices.set(key, { pick, defaults: {} });
         }
     }
-    return choices.get(key)!;
+    return choices.get(scope(mode))!;
 }
 
 function persistSelection(mode: boolean | undefined, change: Selection) {
-    const { saved, byLogin } = readChoices();
+    Object.assign(selection(mode).pick, change);
+    const { legacy, byLogin } = readChoices();
     const key = scope(mode);
     const pick = { ...byLogin[key], ...change };
     byLogin[key] = pick;
-    save(mode === undefined ? { ...pick, person, byLogin } : { ...saved, byLogin });
-}
-
-function history(value: string | string[] | undefined) {
-    return typeof value === 'string' ? [value] : Array.isArray(value) ? value : [];
-}
-
-function differentServer() {
-    const instance = knownServerInfo()?.instance_id;
-    return source && (source.base !== getApiBase()
-        || (instance !== undefined && source.instance !== undefined && source.instance !== instance));
-}
-
-let inflight: Promise<void> | null = null;
-let fetching: Promise<Account[]> | null = null;
-function fetchShared(): Promise<Account[]> {
-    if (!fetching) {
-        const base = getApiBase();
-        const server = knownServerInfo();
-        fetching = fetchAccounts().then(async all => {
-            const id = all[0]?.person_id;
-            const owner = id && all.every(a => a.person_id === id) ? await hashPerson(id) : null;
-            const current = knownServerInfo();
-            if (base !== getApiBase() || (server && current && (server.simulation !== current.simulation
-                || (server.instance_id && server.instance_id !== current.instance_id)))) {
-                throw new Error('查詢期間伺服器模式已變更，已丟棄回應；請重新更新');
-            }
-            if (owner && person !== owner) {
-                person = owner;
-                pendingEdits = {};
-                missing.clear();
-            }
-            return all;
-        }).finally(() => {
-            fetching = null;
-        });
-    }
-    return fetching;
+    if (mode !== undefined) delete byLogin[scope()];
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...legacy, ...pick, legacy, byLogin }));
+    } catch { /* the in-memory choice remains authoritative */ }
 }
 
 function apply(all: Account[], fresh = true) {
     const mode = lastConfirmedMode();
-    const instance = knownServerInfo()?.instance_id;
-    if (differentServer()) {
-        source = undefined;
-        state = { ...state, accounts: [], selectedStock: null, selectedFutures: null, selectedIntl: null };
-        if (!fresh) return;
-    }
     if (!all.length) {
-        // A retained list is usable but cannot satisfy the next bootstrap read.
         if (fresh) state = { ...state, loaded: true, loadError: state.accounts.length > 0 };
         return;
     }
-    source ??= { base: getApiBase() };
-    source.instance ??= instance;
-    if (fresh || source.mode === undefined) source.mode = mode;
-    const provisional = source.mode !== mode;
-    const pick = selection(mode);
-    const paper = selection(true);
-    const live = selection(false);
-    const pending = selection(undefined);
-    if (mode !== undefined && Object.keys(pendingEdits).length) {
-        Object.assign(pick, pendingEdits);
-        persistSelection(mode, pendingEdits);
-        pendingEdits = {};
+    if (fresh || listMode === undefined) listMode = mode;
+    const provisional = listMode !== mode;
+    const { pick, defaults } = selection(mode);
+    const pending = selection();
+    if (mode !== undefined) {
+        if (Object.keys(pending.pick).length) {
+            persistSelection(mode, pending.pick);
+            pending.pick = {};
+        }
+        Object.assign(defaults, pending.defaults);
+        pending.defaults = {};
     }
+    const paper = selection(true).pick;
+    const live = selection(false).pick;
     const nextMissing = new Set<Market>();
+    const inherited: Selection = {};
     const resolve = (market: Market, type: string) => {
         const rows = all.filter(a => a.account_type === type);
-        // An old unscoped mirror may be stale. Before the first /info,
-        // only an explicit edit or a choice common to both modes is safe.
-        if (mode === undefined && !pendingEdits[market] && paper[market] !== live[market]) return null;
-        const scoped = mode === undefined ? pendingEdits[market] : pick[market];
-        const wanted = history(scoped ?? paper[market] ?? live[market] ?? pending[market]);
-        if (!wanted.length) {
+        // Until /info, a choice shared by both modes or a new edit is safe.
+        if (mode === undefined && !pick[market] && paper[market] !== live[market]) return null;
+        const explicit = pick[market] ?? (mode ? live : paper)[market];
+        const wanted = explicit ?? defaults[market];
+        if (!wanted) {
             if (provisional) return null;
             const first = rows.find(canTrade);
-            if (first) pick[market] = keyOf(first);
+            if (first) defaults[market] = keyOf(first);
             return first ?? null;
         }
-        const matches = rows.filter(a => wanted.includes(keyOf(a)));
-        if (matches.length === 1 && canTrade(matches[0])) return matches[0]!;
-        if (simulation !== undefined && !provisional) nextMissing.add(market);
-        return null;
+        const match = rows.find(a => keyOf(a) === wanted && canTrade(a));
+        if (match && explicit && !pick[market]) inherited[market] = explicit;
+        if (!match) nextMissing.add(market);
+        return match ?? null;
     };
     state = {
         accounts: all,
@@ -202,6 +146,7 @@ function apply(all: Account[], fresh = true) {
         loadError: fresh ? false : state.loadError,
     };
     if (simulation === undefined || provisional) return;
+    if (Object.keys(inherited).length) persistSelection(mode, inherited);
     if (!isChildWindow() && [...nextMissing].some(market => !missing.has(market))) {
         void import('./trade').then(({ notify }) => notify({
             kind: 'warn', title: '原本使用的帳戶目前無法使用，請重新選擇', body: '',
@@ -210,83 +155,77 @@ function apply(all: Account[], fresh = true) {
     missing = nextMissing;
 }
 
+let fetching: Promise<Account[]> | null = null;
+
+// Share one read with the trade-report subscription. An old request must
+// neither apply its rows nor finish a newer server's refresh.
+export function loadAccountsShared(): Promise<Account[]> {
+    if (fetching) return fetching;
+    const mode = lastConfirmedMode();
+    const request = fetchAccounts().then(async all => {
+        const id = all[0]?.person_id;
+        const owner = id && all.every(a => a.person_id === id) ? await hashPerson(id) : null;
+        if (fetching !== request || base !== getApiBase() || (mode !== undefined && mode !== lastConfirmedMode())) {
+            throw new Error('查詢期間伺服器模式已變更，已丟棄回應；請重新更新');
+        }
+        if (owner && person !== owner) {
+            person = owner;
+            missing.clear();
+        }
+        apply(all);
+        emit();
+        return all;
+    }).catch(error => {
+        if (fetching === request) {
+            state = { ...state, loaded: true, loadError: true };
+            emit();
+        }
+        throw error;
+    }).finally(() => {
+        if (fetching === request) fetching = null;
+    });
+    fetching = request;
+    return request;
+}
+
+export async function refreshAccounts(): Promise<void> {
+    try { await loadAccountsShared(); } catch { /* ensureAccounts can retry */ }
+}
+
+export function ensureAccounts() {
+    if (!fetching && (!state.accounts.length || state.loadError)) void refreshAccounts();
+}
+
 const stopServerInfo = subscribeServerInfo(() => {
-    const next = knownServerInfo()?.simulation;
-    if (next === simulation && !differentServer()) {
-        if (source) source.instance ??= knownServerInfo()?.instance_id;
-        return;
+    const info = knownServerInfo();
+    const nextBase = getApiBase();
+    const moved = base !== nextBase;
+    const restarted = instance !== undefined && info?.instance_id !== undefined && instance !== info.instance_id;
+    base = nextBase;
+    instance = info?.instance_id ?? (moved ? undefined : instance);
+    if (moved || restarted) {
+        fetching = null;
+        void refreshAccounts();
     }
-    simulation = next;
-    if (state.loaded) {
-        // Eligibility changed even though the wire rows didn't. Invalidate
-        // menus memoized on the account array.
-        apply([...state.accounts], false);
+    if (!moved && simulation === info?.simulation) return;
+    simulation = info?.simulation;
+    if (moved) {
+        listMode = undefined;
+        state = initialState;
     } else {
-        state = { ...state };
+        // Eligibility changed. Invalidate menus memoized on the account array.
+        apply([...state.accounts], false);
     }
     emit();
 });
 import.meta.hot?.dispose(stopServerInfo);
-
-async function load(): Promise<void> {
-    try {
-        apply(await fetchShared());
-    } catch {
-        state = { ...state, loaded: true, loadError: true };
-    }
-    emit();
-}
-
-/** Accounts for the trade-report subscription: joins an in-flight read
- * instead of issuing a second one, updates the store, and — unlike the
- * store load — rethrows, so the caller can mark itself not subscribed. */
-export async function loadAccountsShared(): Promise<Account[]> {
-    const all = await fetchShared();
-    apply(all);
-    emit();
-    return all;
-}
-
-function startLoad(): Promise<void> {
-    if (!inflight) {
-        inflight = load().finally(() => {
-            inflight = null;
-        });
-    }
-    return inflight;
-}
-
-// idempotent bootstrap — but a failed/empty first fetch must NOT lock the
-// store empty forever (issue #16: the app booted while the server was still
-// warming up and never saw the accounts). While the list is empty, every
-// call may retry; once accounts are in, this is a no-op.
-export function ensureAccounts() {
-    if (inflight || (state.accounts.length && !state.loadError && !differentServer())) return;
-    void startLoad();
-}
-
-// force a re-fetch and re-emit — the 設定 dialog's 重新整理帳號 button, and
-// anything that knows the server-side account list changed
-export function refreshAccounts(): Promise<void> {
-    return startLoad();
-}
 
 export function selectAccount(account: Account) {
     const market = account.account_type === 'S' ? 'stock' : account.account_type === 'F' ? 'futures'
         : account.account_type === 'H' ? 'intl' : null;
     if (!market || !state.accounts.some(a => a.account_type === account.account_type
         && keyOf(a) === keyOf(account) && canTrade(a))) return;
-    const id = keyOf(account);
-    const mode = lastConfirmedMode();
-    const pick = selection(mode);
-    // A manual choice settles all alternatives visible together. Keep
-    // choices from disjoint key lists so they can be restored later.
-    const previous = history(pick[market]);
-    const others = previous.filter(key => !state.accounts.some(a => a.account_type === account.account_type && keyOf(a) === key));
-    const value = others.length ? [id, ...others].slice(0, HISTORY_LIMIT) : id;
-    pick[market] = value;
-    if (mode === undefined) pendingEdits[market] = value;
-    persistSelection(mode, { [market]: value });
+    persistSelection(lastConfirmedMode(), { [market]: keyOf(account) });
     apply(state.accounts, false);
     emit();
 }

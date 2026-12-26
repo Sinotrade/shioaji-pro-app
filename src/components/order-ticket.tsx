@@ -47,7 +47,7 @@ import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
@@ -678,7 +678,7 @@ function TwOrderTicket({
     const routable = accounts.filter(
         (a) => canTrade(a) && a.account_type === (isFutures ? 'F' : 'S'),
     );
-    const accountPrompt = routable.length ? '請選擇帳戶' : '無可用帳戶';
+    const accountPrompt = lastConfirmedMode() === undefined ? '帳戶載入中' : routable.length ? '請選擇帳戶' : '無可用帳戶';
     const multi = routable.length >= 2;
     const canPick = multi || (!activeAccount && routable.length > 0);
     const production = simulation === false;

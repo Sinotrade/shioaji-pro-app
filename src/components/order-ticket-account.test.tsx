@@ -58,6 +58,27 @@ const armAndSend = async () => {
     await act(async () => { await exec().props.onClick(); });
 };
 
+it('shows loading while the real store waits for /info to choose between modes (#762)', async () => {
+    m.real = true;
+    const rows = accounts.map(a => ({ ...a, person_id: 'A123456789' }));
+    const { hashPerson } = await import('../lib/server-adoption');
+    const owner = await hashPerson(rows[0]!.person_id);
+    const saved = JSON.stringify({ byLogin: {
+        [owner + ':true']: { futures: 'BR-99887766A' },
+        [owner + ':false']: { futures: 'BR-99887766B' },
+    } });
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'sj-pro-accounts-selected' ? saved : null, setItem: vi.fn() });
+    const store = await import('../lib/account-store');
+    m.fetch.mockResolvedValue(rows);
+    await store.refreshAccounts();
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    expect(text(view.root)).toContain('帳戶載入中');
+    expect(text(view.root)).not.toContain('請選擇帳戶');
+    await act(async () => { observeServerInfo(beginServerInfoRequest(), { simulation: false } as never); });
+    expect(store.accountFor('F')).toBe(rows[1]);
+    expect(text(view.root)).not.toContain('帳戶載入中');
+});
+
 it('sends with the account captured before confirmation and shows it in the dialog', async () => {
     await armAndSend();
     expect(m.confirm.mock.calls[0]![0]).toMatchObject({ accountLabel: 'BR-99887766A' });
@@ -219,6 +240,7 @@ it('refuses when the quantity is changed while the mode is being asked', async (
 });
 
 it('keeps the account menu available with one remaining choice and disables sending (#762)', async () => {
+    observeServerInfo(beginServerInfoRequest(), { simulation: false } as import('../lib/shioaji').ServerInfo);
     m.selected = 'gone';
     await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
     const prompts = view.root.findAllByType('button').filter(b => text(b).includes('請選擇帳戶'));

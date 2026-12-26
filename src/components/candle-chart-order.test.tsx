@@ -1,3 +1,4 @@
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import '../test/mock-order-reconciliation';
 import { operationNotice } from '../test/operation-notice';
 // #204 K 線圖下單設定：工具列一顆按鈕（數量＋單位）、彈出面板只列適用選項、
@@ -1624,6 +1625,7 @@ describe('chart order settings button', () => {
     });
 
     it.each([true, false])('shows the account issue before a chart order (candidates=%s)', async candidates => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: false } as import('../lib/shioaji').ServerInfo);
         m.accounts = candidates ? [F1] : []; // no selectedFutures at index 2
         await mount({ contract: fut, onOrderSettingsChange: vi.fn() });
         await act(async () => { chip().props.onClick(); });

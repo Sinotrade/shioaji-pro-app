@@ -1,4 +1,5 @@
 // 下單面板的美股分支：同一個 OrderTicket，美股合約只走美股下單路徑
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import { createElement } from 'react';
 import '../test/server-mode-confirmed';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -263,6 +264,7 @@ it('shows the extended-session icon (aria-label 盤後) instead of text', async 
 });
 
 it('does not fall back to the only remaining H account (#762)', async () => {
+    observeServerInfo(beginServerInfoRequest(), { simulation: false } as import('../lib/shioaji').ServerInfo);
     m.missing = true;
     try {
         await mount();

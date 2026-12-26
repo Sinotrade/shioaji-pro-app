@@ -1,6 +1,7 @@
 // src/components/conditional-form.test.tsx — 新增條件單 (#226): the trigger
 // and 二擇一 forms build exactly the request the engine gets.
 
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -579,6 +580,7 @@ describe('NewConditionalDialog', () => {
 });
 
 it('requires a choice instead of creating a trigger on the first account (#762)', async () => {
+    observeServerInfo(beginServerInfoRequest(), { simulation: false } as import('../lib/shioaji').ServerInfo);
     missing = true;
     const r = render();
     try {

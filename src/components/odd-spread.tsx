@@ -62,7 +62,7 @@ import { TrialBadge } from './book-lock-label';
 import { requestOrderConfirm, accountConfirmLabel } from '../lib/order-confirm';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { getApiBase } from '../lib/runtime';
-import { captureServerMode, useServerInfo } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { getRiskSettings } from '../lib/risk';
 import { shownOrderNo } from '../lib/shared-order';
@@ -239,6 +239,7 @@ export function OddSpreadView({
         if (trialBook && q.block === 'noQuote') return '試撮中';
         if (execUnavailable) return '請在主視窗執行';
         if (!live) return '行情或交易狀態未連線';
+        if (!account && lastConfirmedMode() === undefined) return '帳戶載入中';
         if (!account) return getAccountState().accounts.some(a => a.account_type === 'S' && canTrade(a)) ? '請選擇帳戶' : '無可用帳戶';
         if (provisional && !running) return '先確認較早的未送出委託';
         if (running) return liveExecs.some(isPaused) ? '執行暫停（環境已切換）' : liveExecs.some(r => r.state.phase === 'unknown') ? '有委託結果未確認' : '價差單執行中';
