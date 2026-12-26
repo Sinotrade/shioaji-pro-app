@@ -31,10 +31,17 @@ const row = (pnl: number) => ({ id: 0, code: 'TXFL6', quantity: 1, pnl, date: '2
 
 let view: ReactTestRenderer | undefined;
 const text = () => JSON.stringify(view!.toJSON());
-const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0)); });
-afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlobals(); });
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(5); });
+afterEach(async () => {
+    await act(async () => view?.unmount());
+    // 斷線後的重連與串流定時檢查不能活得比 FakeEventSource 久。
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
 
 it('第一次得知模式後自動重讀，不顯示模式已變更；真的換成正式時不留模擬損益', async () => {
+    vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('EventSource', FakeEventSource);
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
