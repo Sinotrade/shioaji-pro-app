@@ -1,6 +1,7 @@
-import { createElement } from 'react';
+// @vitest-environment happy-dom
+import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
@@ -175,5 +176,142 @@ describe('Agent 核可視窗：刪改單（A-03）', () => {
         const html = text(render(futures));
         expect(html).toContain('原委託 賣出 23,000 × 3 口');
         expect(html).toContain('刪除剩餘未成交 1 口');
+    });
+});
+
+describe('核可視窗重用時的誤觸防護', () => {
+    const first = APPROVAL_FIXTURES.place!;
+    const second = { ...first, id: 'second' };
+    const respond = vi.fn();
+    let pending: ApprovalRequest;
+    let refresh: () => void;
+    let unmount: () => void;
+    const button = (label = '核准') =>
+        [...document.querySelectorAll('button')].find((b) => b.textContent.startsWith(label))!;
+    const click = (label?: string) => act(async () => button(label).click());
+    const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+    const paint = () => act(async () => {
+        vi.advanceTimersToNextFrame();
+        vi.advanceTimersToNextFrame();
+    });
+
+    beforeEach(async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        vi.stubGlobal('__sjApprovalBoot', {
+            isFailed: () => false,
+            mounted: vi.fn(),
+            onFail: (fn: () => void) => { unmount = fn; },
+        });
+        pending = first;
+        respond.mockReset().mockResolvedValue(undefined);
+        const { invoke } = await import('@tauri-apps/api/core');
+        const { listen } = await import('@tauri-apps/api/event');
+        vi.mocked(invoke).mockImplementation(async (command, args) =>
+            command === 'agent_approval_pending' ? pending : respond(args));
+        vi.mocked(listen).mockImplementation(async (_, handler) => {
+            refresh = () => handler({ event: 'agent-approval:pending', id: 1, payload: null });
+            return () => {};
+        });
+        // 重新載入入口，連同 respond 後的 pending 重查一起測。
+        document.body.innerHTML = '<div id="root"></div>';
+        vi.resetModules();
+        await act(async () => { await import('./main'); });
+    });
+
+    afterEach(async () => {
+        await act(async () => unmount());
+        document.body.replaceChildren();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+
+    it('連點兩下，第二下落在新請求也只核准第一筆', async () => {
+        await paint();
+        await advance(700);
+        pending = second;
+        await click();
+        await click();
+        expect(respond.mock.calls).toEqual([[{ id: first.id, approved: true }]]);
+    });
+
+    it.each(['exact_mutation', 'auto_session'])('%s 畫出後滿 700 ms 才能核准', async (kind) => {
+        pending = { ...second, kind };
+        await act(async () => refresh());
+        const label = kind === 'auto_session' ? '授權本次 Auto' : '核准';
+        await paint();
+        await advance(699);
+        await click(label);
+        expect(respond).not.toHaveBeenCalled();
+        expect(button(label).getAttribute('aria-disabled')).toBe('true');
+        await advance(1);
+        expect(button(label).getAttribute('aria-disabled')).not.toBe('true');
+        await click(label);
+        expect(respond).toHaveBeenCalledWith({ id: second.id, approved: true });
+    });
+
+    it('拒絕立即生效', async () => {
+        await click('拒絕');
+        expect(respond).toHaveBeenCalledWith({ id: first.id, approved: false });
+    });
+
+    it('換筆不保留核准焦點', async () => {
+        await paint();
+        await advance(700);
+        button().focus();
+        pending = second;
+        await act(async () => refresh());
+        expect(document.activeElement).not.toBe(button());
+    });
+
+    it('解鎖後仍擋下 Enter 和空白鍵的重複按鍵', async () => {
+        await paint();
+        await advance(700);
+        button().focus();
+        for (const key of ['Enter', ' ']) {
+            const event = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true });
+            button().dispatchEvent(event);
+            expect(event.defaultPrevented).toBe(true);
+        }
+    });
+
+    it('縮放只有移動按鈕才重新鎖定 700 ms', async () => {
+        await paint();
+        await advance(700);
+        const resize = () => act(async () => { window.dispatchEvent(new Event('resize')); });
+        await resize();
+        expect(button().disabled).toBe(false);
+        vi.spyOn(button(), 'getBoundingClientRect').mockReturnValue(new DOMRect(1, 0));
+        await resize();
+        await advance(699);
+        expect(button().disabled).toBe(true);
+        await advance(1);
+        expect(button().disabled).toBe(false);
+    });
+
+    it('視窗縮放移動按鈕會重新計時，持續移動最多等兩秒', async () => {
+        await paint();
+        let x = 0;
+        vi.spyOn(button(), 'getBoundingClientRect').mockImplementation(() => new DOMRect(x, 0));
+        for (let i = 0; i < 3; i++) {
+            await advance(600);
+            x++;
+            await act(async () => { window.dispatchEvent(new Event('resize')); });
+        }
+        await advance(199);
+        expect(button().disabled).toBe(true);
+        await advance(1);
+        expect(button().disabled).toBe(false);
+    });
+
+    it('原生端未收下核准時，同一筆能再按一次，不會自動重送', async () => {
+        await paint();
+        await advance(700);
+        respond.mockRejectedValueOnce('');
+        await click();
+        expect(respond).toHaveBeenCalledTimes(1);
+        await click();
+        expect(respond.mock.calls).toEqual(Array(2).fill([{ id: first.id, approved: true }]));
     });
 });
