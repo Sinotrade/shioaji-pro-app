@@ -20,8 +20,10 @@ export function isAgentHarnessEnabled(): boolean {
 export function cacheAgentHarnessEnabled(enabled: boolean): void {
     const changed = enabledCache !== enabled;
     enabledCache = enabled;
-    if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, String(enabled));
+    try {
+        globalThis.localStorage?.setItem(STORAGE_KEY, String(enabled));
+    } catch {
+        // The native settings are authoritative even when the WebView cache is full.
     }
     if (changed && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, {

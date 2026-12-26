@@ -57,11 +57,22 @@ export const EMPTY_DESKTOP_SETTINGS: DesktopSettings = {
 let pendingRead: Promise<DesktopSettings> | null = null;
 let generation = 0;
 
-async function nativeSettings(command: string, args?: Record<string, unknown>): Promise<DesktopSettings> {
+// Track the shared read, never the rejected value (even a string can contain secrets).
+const ipcFailures = new WeakSet<Promise<DesktopSettings>>();
+export function settingsReadFailure(read: Promise<DesktopSettings>) {
+    return ipcFailures.has(read) ? 'ipc' : 'exception';
+}
+
+async function nativeSettings(command: string, args?: Record<string, unknown>, onIpcFailure?: () => void): Promise<DesktopSettings> {
     if (isChildWindow()) throw new Error('本機設定只能在主視窗讀取或修改');
     if (!isTauri) return { ...EMPTY_DESKTOP_SETTINGS, profiles: [] };
     const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<DesktopSettings>(command, args);
+    try {
+        return await invoke<DesktopSettings>(command, args);
+    } catch (error) {
+        onIpcFailure?.();
+        throw error;
+    }
 }
 
 function publish(settings: DesktopSettings): DesktopSettings {
@@ -73,7 +84,9 @@ function publish(settings: DesktopSettings): DesktopSettings {
 export function loadDesktopSettings(): Promise<DesktopSettings> {
     if (!pendingRead) {
         const started = generation;
-        const read = nativeSettings('credentials_status').then(settings => {
+        const read: Promise<DesktopSettings> = nativeSettings('credentials_status', undefined, () => {
+            ipcFailures.add(read);
+        }).then(settings => {
             if (started === generation) publish(settings);
             return settings;
         }).finally(() => { if (pendingRead === read) pendingRead = null; });

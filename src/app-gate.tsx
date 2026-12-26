@@ -23,7 +23,8 @@ import {
 } from './lib/desktop-setup-state';
 import { isTauri, loadDesktopSettings } from './lib/tauri';
 import { isChildWindow } from './lib/window-role';
-import { markStage } from './lib/startup-timing';
+import { settingsReadFailure } from './lib/desktop-credentials';
+import { beginTiming, endTiming, markStage } from './lib/startup-timing';
 
 type MainGateState = 'loading' | 'setup' | 'app' | 'error';
 
@@ -31,23 +32,29 @@ function MainWindowGate() {
     const [state, setState] = useState<MainGateState>(
         isTauri ? 'loading' : 'app',
     );
-    const [attempt, setAttempt] = useState(0);
     useEffect(() => {
         if (!isTauri) return;
         let cancelled = false;
-        loadDesktopSettings()
+        const startedAt = Date.now();
+        const read = loadDesktopSettings();
+        read
             .then((s) => {
                 if (!cancelled) setState(!s.configured ? 'setup' : 'app');
             })
             .catch(() => {
                 // Never fall through to first-run setup here: a transient read
                 // failure must not invite the user to overwrite saved keys.
-                if (!cancelled) setState('error');
+                if (cancelled) return;
+                setState('error');
+                // Cold boot normally starts timing only after settings arrive.
+                const detail = `app-gate settings ${settingsReadFailure(read)}`;
+                if (beginTiming('cold-start', { startedAt })) endTiming('failed', detail);
+                else markStage('app-js-start', detail);
             });
         return () => {
             cancelled = true;
         };
-    }, [attempt]);
+    }, []);
     // parent effects run after the whole subtree committed: this marks the
     // dashboard's first mount for startup timing (#142; no-op without a run)
     useEffect(() => {
@@ -55,14 +62,9 @@ function MainWindowGate() {
     }, [state]);
     if (state === 'loading') return null; // instant local read, no flash
     if (state === 'error') {
-        return (
-            <SettingsLoadError
-                onRetry={() => {
-                    setState('loading');
-                    setAttempt((n) => n + 1);
-                }}
-            />
-        );
+        // Bootstrap shares the failed read and has stopped. Reload the main
+        // WebView so retry also runs server startup and identity checks.
+        return <SettingsLoadError onRetry={() => window.location.reload()} />;
     }
     return state === 'setup' ? <OnboardingSetup /> : <App />;
 }
