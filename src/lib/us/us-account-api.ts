@@ -105,11 +105,12 @@ const optDec = (v: unknown): string | null => (v === null || v === undefined || 
 const str = (v: unknown): string => (typeof v === 'string' ? v : v === null || v === undefined ? '' : String(v));
 const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object') : []);
 
-export function normalizeBalance(raw: unknown): IntlAccountBalance | null {
+/** 回應沒帶幣別時用查詢的幣別 */
+export function normalizeBalance(raw: unknown, currency = 'USD'): IntlAccountBalance | null {
     if (!raw || typeof raw !== 'object') return null;
     const r = raw as Record<string, unknown>;
     if (r.balance === undefined || r.buying_power === undefined) return null;
-    return { account_type: 'H' as const, currency: str(r.currency) || 'USD', balance: dec(r.balance), buying_power: dec(r.buying_power) };
+    return { account_type: 'H' as const, currency: str(r.currency) || currency, balance: dec(r.balance), buying_power: dec(r.buying_power) };
 }
 
 export function normalizeSettlements(raw: unknown): IntlSettlement[] {
@@ -164,10 +165,31 @@ export function usHeldAmount(b: IntlAccountBalance): string | null {
 
 // ---- 查詢 ----
 
-export async function fetchUsBalance(account: Account, currency = 'USD'): Promise<IntlAccountBalance> {
-    const b = normalizeBalance(await hQuery<unknown>('/api/v1/portfolio/account_balance', account, { currency }));
+/**
+ * 帳務分頁查的餘額幣別；一次只能查一種。順序同未交割合計（依幣別代碼）。
+ * 模擬環境沒有台幣餘額（查 TWD 固定回 0），只查 USD；模式未知時兩種都查。
+ */
+export function usBalanceCurrencies(simulation: boolean | undefined): readonly string[] {
+    return simulation === true ? ['USD'] : ['TWD', 'USD'];
+}
+
+/**
+ * 單一幣別的餘額。null＝帳戶沒有這個幣別，不是失敗：伺服器回 400 INVALID_CURRENCY，
+ * 或回了別種幣別（沒有照查詢的幣別回，列出來會和那種幣別重複）。
+ * 其他錯誤一律照丟。帳戶沒有外幣帳號時查 USD，伺服器目前也回 502；訊息原文雖然不同，
+ * 但後台漏資料時也可能是同一句，所以照失敗顯示。
+ */
+export async function fetchUsBalance(account: Account, currency = 'USD'): Promise<IntlAccountBalance | null> {
+    let raw: unknown;
+    try {
+        raw = await hQuery<unknown>('/api/v1/portfolio/account_balance', account, { currency });
+    } catch (error) {
+        if (/^400\b.*\bINVALID_CURRENCY\b/.test(error instanceof Error ? error.message : '')) return null;
+        throw error;
+    }
+    const b = normalizeBalance(raw, currency);
     if (!b) throw new Error('美股餘額回應格式不符');
-    return b;
+    return b.currency === currency ? b : null;
 }
 
 export async function fetchUsSettlements(account: Account): Promise<IntlSettlement[]> {
@@ -192,6 +214,7 @@ export async function fetchUsPositionDetail(account: Account, detailId: number):
 
 // ---- 服務未開放（BC gtrade 尚未部署） ----
 
+export const US_CURRENCY_UNSUPPORTED = '幣別不支援';
 export const US_ACCOUNT_UNAVAILABLE = '美股帳務服務尚未開放';
 /** gtrade 上游暫時失敗（502）的顯示文字 */
 export const US_UPSTREAM_TEMPORARY = '券商美股帳務暫時無法查詢，請稍後再試';
@@ -210,7 +233,7 @@ export function isUsAccountUnavailable(error: unknown): boolean {
 export function usAccountErrorText(error: unknown): string {
     if (isUsAccountUnavailable(error)) return US_ACCOUNT_UNAVAILABLE;
     const message = error instanceof Error ? error.message : String(error ?? '');
-    if (/INVALID_CURRENCY/.test(message)) return '幣別不支援';
+    if (/INVALID_CURRENCY/.test(message)) return US_CURRENCY_UNSUPPORTED;
     if (/^502\b|UPSTREAM_ERROR/.test(message)) return US_UPSTREAM_TEMPORARY;
     return message.replace(/^\d{3}\s+/, '').trim() || message;
 }
