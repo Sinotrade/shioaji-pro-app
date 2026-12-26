@@ -1193,7 +1193,8 @@ function withContext(t: NewTrigger, contract?: ContractBase, account?: Account):
             && a.broker_id === account.broker_id && a.account_id === account.account_id)
         : futures ? s.selectedFutures : s.selectedStock;
     if (account && !selected) return '指定的下單帳戶已不可用，觸價單未建立';
-    if (!selected || !canTrade(selected) || selected.account_type !== (futures ? 'F' : 'S')) return '沒有可用的下單帳戶，觸價單未建立';
+    if (!selected) return s.accounts.some(a => a.account_type === market && canTrade(a)) ? '請選擇帳戶' : '無可用帳戶';
+    if (!canTrade(selected) || selected.account_type !== market) return '沒有可用的下單帳戶，觸價單未建立';
     const env = currentProtectionEnv();
     if (!env) return '伺服器模式（模擬／正式）尚未確認，觸價單未建立';
     return { ...t, env,

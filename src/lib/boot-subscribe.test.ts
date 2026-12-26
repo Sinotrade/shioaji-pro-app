@@ -632,3 +632,10 @@ describe('subscribeTradeReports', () => {
         expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
     });
 });
+
+it('retries an empty account read before treating report subscription as complete (#762)', async () => {
+    mocks.accounts.mockResolvedValueOnce([]).mockResolvedValueOnce([stock]);
+    mocks.health.mockResolvedValue(health('NotSubscribed'));
+    await subscribeTradeReports();
+    expect(mocks.subscribe).toHaveBeenCalledWith(stock);
+});

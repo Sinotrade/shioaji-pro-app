@@ -1,14 +1,10 @@
-import { canTrade } from './account-tradable';
-// src/lib/account-store.ts — trading accounts: load (and re-load) the full
-// account list, let the user pick which stock / futures account to trade
-// with; selection feeds every order and portfolio request.
-//
-// `accounts` holds EVERY account including unsigned ones (issue #16 — an
-// unsigned account silently disappearing looked like "帳號抓取異常"); UI
-// shows their signing status. Selection and accountFor permit unsigned
-// accounts only when the server is known to be in simulation mode.
+// #762 每人、每市場、每模式記住最近五個選擇。沒有自己的選擇才沿用另一模式。
+// 從未選過才預設第一個可交易帳戶。有紀錄只恢復唯一符合且可交易的帳戶，否則停用。
+// 模式未知或名單仍屬前一模式時不通知。空回應只暫留同一伺服器的名單，仍須重試。
+// 名單包含未簽署帳戶（#16），只有已確認的模擬環境可用它交易。
 
 import { useSyncExternalStore } from 'react';
+import { canTrade } from './account-tradable';
 import { fetchAccounts } from './shioaji';
 import type { Account } from './types/portfolio';
 import { hashPerson } from './server-adoption';
@@ -47,20 +43,21 @@ function keyOf(a: Account) {
 }
 
 type Market = 'stock' | 'futures' | 'intl';
-type Selection = Partial<Record<Market, string>>;
+type Selection = Partial<Record<Market, string | string[]>>;
 type Saved = Selection & { person?: string; simulation?: boolean; byLogin?: Record<string, Selection> };
+const HISTORY_LIMIT = 5;
 
-// Only the server's confirmed login and mode distinguish account sets. A new
-// port, instance id or disjoint list alone cannot establish a new login.
 let person: string | undefined;
 let simulation = knownServerInfo()?.simulation;
-let listMode: boolean | undefined;
-const choices = new Map<string, Selection>();
+let source: { base: string; instance?: string; mode?: boolean } | undefined;
 let missing = new Set<Market>();
+// Keep this window's choices stable across refreshes, even when another
+// window writes storage. Only merge the changed market when saving.
+const choices = new Map<string, Selection>();
 let pendingEdits: Selection = {};
 
-function scope(mode: boolean | undefined) {
-    return [person, mode].join(':');
+function scope(mode: boolean | undefined, owner = person) {
+    return [owner, mode].join(':');
 }
 
 function loadSelection(): Saved {
@@ -71,64 +68,73 @@ function loadSelection(): Saved {
     }
 }
 
-function savedPick(saved: Saved, mode: boolean | undefined): Selection {
-    const scoped = saved.byLogin?.[scope(mode)];
-    if (scoped) return scoped;
-    const different = (person && saved.person && person !== saved.person)
-        || (mode !== undefined && saved.simulation !== undefined && mode !== saved.simulation);
-    // Legacy choices have no identity. Never discard them just because
-    // the selected account isn't in this response.
-    if (different) return {};
-    return { stock: saved.stock, futures: saved.futures, intl: saved.intl };
-}
-
-function selection(): Selection {
-    const mode = lastConfirmedMode();
-    const key = scope(mode);
-    const current = choices.get(key);
-    if (current) return current;
-    const saved = loadSelection();
-    // A first /info response may follow several account reads. Carry over
-    // the window's choice unless the saved login was for a different mode.
-    const pending = choices.get(scope(undefined));
-    const pick = pending && !saved.byLogin?.[key] && (saved.simulation === undefined || saved.simulation === mode)
-        ? { ...pending } : { ...savedPick(saved, mode) };
-    if (mode !== undefined && pending) {
-        choices.delete(scope(undefined));
-        if (Object.keys(pendingEdits).length) {
-            Object.assign(pick, pendingEdits);
-            persistSelection(pendingEdits);
-            pendingEdits = {};
-        }
-    }
-    choices.set(key, pick);
-    return pick;
-}
-
-function persistSelection(change: Selection) {
-    // Merge just this explicit choice, preserving the other markets even
-    // when a different window has selected one of them since our last read.
-    const saved = loadSelection();
-    const mode = lastConfirmedMode();
-    const pick = { ...savedPick(saved, mode), ...change };
-    // Keep the most recent choice for this login while /info is pending.
-    const byLogin = { ...saved.byLogin, [scope(mode)]: pick, [scope(undefined)]: pick };
+function save(saved: Saved) {
     try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...pick, person, simulation: mode, byLogin }));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
     } catch { /* the in-memory choice remains authoritative */ }
 }
 
+function readChoices() {
+    const saved = loadSelection();
+    const byLogin = saved.byLogin ?? {};
+    if (!saved.byLogin && (saved.stock || saved.futures || saved.intl)) {
+        // Pre-#762 files have no mode. Seed both before any edit, including
+        // when the first login after upgrade is someone else.
+        const { stock, futures, intl } = saved;
+        const legacy = { stock, futures, intl };
+        if (saved.simulation === undefined) {
+            byLogin[scope(true, saved.person)] = legacy;
+            byLogin[scope(false, saved.person)] = legacy;
+        }
+        byLogin[scope(saved.simulation, saved.person)] = legacy;
+        save({ ...saved, byLogin });
+    }
+    return { saved, byLogin };
+}
+
+function selection(mode: boolean | undefined) {
+    const key = scope(mode);
+    if (!choices.has(key)) {
+        const { byLogin } = readChoices();
+        for (const m of [true, false, undefined]) {
+            choices.set(scope(m), { ...byLogin[scope(m)] });
+        }
+    }
+    return choices.get(key)!;
+}
+
+function persistSelection(mode: boolean | undefined, change: Selection) {
+    const { saved, byLogin } = readChoices();
+    const key = scope(mode);
+    const pick = { ...byLogin[key], ...change };
+    byLogin[key] = pick;
+    save(mode === undefined ? { ...pick, person, byLogin } : { ...saved, byLogin });
+}
+
+function history(value: string | string[] | undefined) {
+    return typeof value === 'string' ? [value] : Array.isArray(value) ? value : [];
+}
+
+function differentServer() {
+    const instance = knownServerInfo()?.instance_id;
+    return source && (source.base !== getApiBase()
+        || (instance !== undefined && source.instance !== undefined && source.instance !== instance));
+}
+
 let inflight: Promise<void> | null = null;
-// one /auth/accounts request at a time, shared by the store load and the
-// trade-report subscription (boot used to issue both back to back)
 let fetching: Promise<Account[]> | null = null;
 function fetchShared(): Promise<Account[]> {
     if (!fetching) {
         const base = getApiBase();
+        const server = knownServerInfo();
         fetching = fetchAccounts().then(async all => {
             const id = all[0]?.person_id;
             const owner = id && all.every(a => a.person_id === id) ? await hashPerson(id) : null;
-            if (base !== getApiBase()) throw new Error('查詢期間伺服器模式已變更，已丟棄回應；請重新更新');
+            const current = knownServerInfo();
+            if (base !== getApiBase() || (server && current && (server.simulation !== current.simulation
+                || (server.instance_id && server.instance_id !== current.instance_id)))) {
+                throw new Error('查詢期間伺服器模式已變更，已丟棄回應；請重新更新');
+            }
             if (owner && person !== owner) {
                 person = owner;
                 pendingEdits = {};
@@ -142,32 +148,50 @@ function fetchShared(): Promise<Account[]> {
     return fetching;
 }
 
-// Keep this window's intended account even when it cannot currently be
-// selected. Re-reading storage on each subscription could silently pick an
-// account saved by another window.
 function apply(all: Account[], fresh = true) {
-    if (!all.length && state.accounts.length) return;
     const mode = lastConfirmedMode();
-    if (fresh || listMode === undefined) listMode = mode;
-    const pick = selection();
+    const instance = knownServerInfo()?.instance_id;
+    if (differentServer()) {
+        source = undefined;
+        state = { ...state, accounts: [], selectedStock: null, selectedFutures: null, selectedIntl: null };
+        if (!fresh) return;
+    }
+    if (!all.length) {
+        // A retained list is usable but cannot satisfy the next bootstrap read.
+        if (fresh) state = { ...state, loaded: true, loadError: state.accounts.length > 0 };
+        return;
+    }
+    source ??= { base: getApiBase() };
+    source.instance ??= instance;
+    if (fresh || source.mode === undefined) source.mode = mode;
+    const provisional = source.mode !== mode;
+    const pick = selection(mode);
+    const paper = selection(true);
+    const live = selection(false);
+    const pending = selection(undefined);
+    if (mode !== undefined && Object.keys(pendingEdits).length) {
+        Object.assign(pick, pendingEdits);
+        persistSelection(mode, pendingEdits);
+        pendingEdits = {};
+    }
     const nextMissing = new Set<Market>();
-    // A saved mode may not be this login's mode. Block substitution now,
-    // but wait for /info before announcing that the account is gone.
-    const waitingForMode = mode === undefined && loadSelection().simulation !== undefined;
     const resolve = (market: Market, type: string) => {
-        const wanted = pick[market];
-        const listed = wanted && all.find(a => a.account_type === type && keyOf(a) === wanted);
-        if (listed && canTrade(listed)) return listed;
-        if (wanted && (!listed || missing.has(market))) {
-            if (all.length && !waitingForMode) nextMissing.add(market);
-            return null;
+        const rows = all.filter(a => a.account_type === type);
+        // An old unscoped mirror may be stale. Before the first /info,
+        // only an explicit edit or a choice common to both modes is safe.
+        if (mode === undefined && !pendingEdits[market] && paper[market] !== live[market]) return null;
+        const scoped = mode === undefined ? pendingEdits[market] : pick[market];
+        const wanted = history(scoped ?? paper[market] ?? live[market] ?? pending[market]);
+        if (!wanted.length) {
+            if (provisional) return null;
+            const first = rows.find(canTrade);
+            if (first) pick[market] = keyOf(first);
+            return first ?? null;
         }
-        // Still listed but unsigned: retain the existing signing policy.
-        // A mode change can re-evaluate the previous list before the new
-        // one arrives. Never remember a default from that provisional list.
-        const first = all.find(a => a.account_type === type && canTrade(a));
-        if (first && !wanted && mode === listMode) pick[market] = keyOf(first);
-        return first ?? null;
+        const matches = rows.filter(a => wanted.includes(keyOf(a)));
+        if (matches.length === 1 && canTrade(matches[0])) return matches[0]!;
+        if (simulation !== undefined && !provisional) nextMissing.add(market);
+        return null;
     };
     state = {
         accounts: all,
@@ -177,10 +201,10 @@ function apply(all: Account[], fresh = true) {
         loaded: true,
         loadError: fresh ? false : state.loadError,
     };
+    if (simulation === undefined || provisional) return;
     if (!isChildWindow() && [...nextMissing].some(market => !missing.has(market))) {
-        // trade imports the account store too. Keep module initialization independent.
         void import('./trade').then(({ notify }) => notify({
-            kind: 'warn', title: '原本選的帳戶目前不在名單中，請重新選擇', body: '',
+            kind: 'warn', title: '原本使用的帳戶目前無法使用，請重新選擇', body: '',
         }));
     }
     missing = nextMissing;
@@ -188,7 +212,10 @@ function apply(all: Account[], fresh = true) {
 
 const stopServerInfo = subscribeServerInfo(() => {
     const next = knownServerInfo()?.simulation;
-    if (next === simulation) return;
+    if (next === simulation && !differentServer()) {
+        if (source) source.instance ??= knownServerInfo()?.instance_id;
+        return;
+    }
     simulation = next;
     if (state.loaded) {
         // Eligibility changed even though the wire rows didn't. Invalidate
@@ -234,7 +261,7 @@ function startLoad(): Promise<void> {
 // warming up and never saw the accounts). While the list is empty, every
 // call may retry; once accounts are in, this is a no-op.
 export function ensureAccounts() {
-    if (state.accounts.length > 0 || inflight) return;
+    if (inflight || (state.accounts.length && !state.loadError && !differentServer())) return;
     void startLoad();
 }
 
@@ -250,9 +277,16 @@ export function selectAccount(account: Account) {
     if (!market || !state.accounts.some(a => a.account_type === account.account_type
         && keyOf(a) === keyOf(account) && canTrade(a))) return;
     const id = keyOf(account);
-    selection()[market] = id;
-    if (lastConfirmedMode() === undefined) pendingEdits[market] = id;
-    persistSelection({ [market]: id });
+    const mode = lastConfirmedMode();
+    const pick = selection(mode);
+    // A manual choice settles all alternatives visible together. Keep
+    // choices from disjoint key lists so they can be restored later.
+    const previous = history(pick[market]);
+    const others = previous.filter(key => !state.accounts.some(a => a.account_type === account.account_type && keyOf(a) === key));
+    const value = others.length ? [id, ...others].slice(0, HISTORY_LIMIT) : id;
+    pick[market] = value;
+    if (mode === undefined) pendingEdits[market] = value;
+    persistSelection(mode, { [market]: value });
     apply(state.accounts, false);
     emit();
 }

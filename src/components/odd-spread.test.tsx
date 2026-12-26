@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
     accept: vi.fn((..._a: unknown[]) => true), env: { base: 'http://127.0.0.1:21322', simulation: true as boolean | undefined }, envOk: { value: true },
     risk: { confirmManualOrders: false },
 }));
-vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts: [], selectedStock: undefined }) }));
+vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, getAccountState: () => ({ accounts: [account] }), useAccounts: () => ({ loaded: true, accounts: [], selectedStock: undefined }) }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true, useQuote: () => undefined }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: undefined, book: undefined }) }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify, placeQuickOrder: mocks.place }));
@@ -672,4 +672,10 @@ it('第二腳等試撮結束：顯示等待補單，不能以最新價補單，�
     expect(button('以最新價補單').props.disabled).toBe(true);
     await act(async () => { button('取消').props.onClick(); });
     expect(mocks.action).toHaveBeenCalledWith('os-1', { type: 'hedgeDecline', version: 2 });
+});
+
+it('未選證券帳戶時提示選擇，整零價差不可送出 (#762)', async () => {
+    await render({ account: undefined });
+    expect(executeButton().props.title).toBe('請選擇帳戶');
+    expect(executeButton().props.disabled).toBe(true);
 });

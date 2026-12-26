@@ -58,7 +58,7 @@ import {
     type TimingOutcome,
 } from './startup-timing';
 import { appReadySignals, startStallProbe, watchFrontendReady } from './frontend-ready';
-import { ensureAccounts, loadAccountsShared } from './account-store';
+import { ensureAccounts, getAccountState, loadAccountsShared } from './account-store';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from './trade-permission';
 import {
     cancelPaperReportRetries, isPaperReportError, isPaperReportNotConfirmedError, isPaperReportRetrying, isPaperSessionInvalidError,
@@ -736,7 +736,11 @@ export function subscribeTradeReports(): Promise<void> {
     const run = (async () => {
         try {
             const retryFailures: unknown[] = [];
-            const accounts = await loadAccountsShared();
+            // An empty response during startup does not mean there is
+            // nothing to subscribe to. Retry once, then use retained rows.
+            const rows = await loadAccountsShared();
+            if (!rows.length) await loadAccountsShared();
+            const accounts = rows.length ? rows : getAccountState().accounts;
             const query = createAccountQuery();
             let sent = false;
             const tradable = accounts.filter(a => canTrade(a));

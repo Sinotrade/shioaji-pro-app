@@ -1924,9 +1924,10 @@ function FlashOrderTw({
     const rowCredit = useMemo(() => ({ buy: buyCredit, sell: sellCredit }), [buyCredit, sellCredit]);
     const flashSettings = normalizeChartOrder({ qty, lot }, market);
     const accountLabels = flashAccountLabels(eligible, privacy);
+    const accountPrompt = eligible.length ? '請選擇帳戶' : '無可用帳戶';
     const accountShort = activeAccount
         ? resolved.following ? `跟隨 ${accountLabels.short(activeAccount)}` : accountLabels.short(activeAccount)
-        : accountsLoading && !resolved.unset ? '帳戶載入中' : '請選擇帳戶';
+        : accountsLoading && !resolved.unset ? '帳戶載入中' : accountPrompt;
     const accountTitle = activeAccount
         ? `${resolved.following ? '跟隨主畫面：' : ''}${accountLabels.long(activeAccount)}`
         : '選擇閃電下單帳戶';
@@ -2006,10 +2007,10 @@ function FlashOrderTw({
                                       ? `跟隨主畫面 ${accountLabels.long(activeAccount)}`
                                       : accountsLoading
                                         ? '跟隨主畫面（帳戶載入中）'
-                                        : '請選擇帳戶'}
+                                        : accountPrompt}
                             </option>
-                        ) : resolved.unset && <option value=''>請選擇帳戶</option>}
-                        {resolved.missing && <option value='' disabled>{accountsLoading ? '帳戶載入中' : '請選擇帳戶'}</option>}
+                        ) : resolved.unset && <option value=''>{accountPrompt}</option>}
+                        {resolved.missing && <option value='' disabled>{accountsLoading ? '帳戶載入中' : accountPrompt}</option>}
                         {eligible.map((a, i) => <option key={flashAccountKey(a)} value={i}>
                             {accountLabels.long(a)}
                         </option>)}

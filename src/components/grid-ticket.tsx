@@ -25,7 +25,7 @@ import {
     usableCapturedAccount,
 } from '../lib/order-account';
 import { accountMatches } from '../lib/flash-account';
-import { useAccounts } from '../lib/account-store';
+import { getAccountState, useAccounts } from '../lib/account-store';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
 import { isSharedOrder, SHARED_ORDER_REASON, SharedOrderError } from '../lib/shared-order';
@@ -406,7 +406,8 @@ export function GridTicket({
     const cancelGrid = async () => {
         const account = captureSelectedAccount(futures ? 'F' : 'S');
         if (!account) {
-            notify({ kind: 'err', title: '鋪單全撤未執行', body: '沒有可用的下單帳戶，無法確認要撤哪個帳戶的鋪單' });
+            const eligible = getAccountState().accounts.some(a => a.account_type === (futures ? 'F' : 'S') && canTrade(a));
+            notify({ kind: 'err', title: '鋪單全撤未執行', body: eligible ? '請選擇帳戶' : '無可用帳戶' });
             return;
         }
         setBusy(true);

@@ -40,7 +40,7 @@ export interface ChartOrderAccountView {
 
 export function chartAccountLabel(view: ChartOrderAccountView): string {
     if (view.missing) return '（固定帳戶已不可用）';
-    if (!view.active) return '請選擇帳戶';
+    if (!view.active) return view.eligible.length ? '請選擇帳戶' : '無可用帳戶';
     return view.following ? `跟隨主畫面 ${view.short(view.active)}` : view.short(view.active);
 }
 
@@ -338,7 +338,7 @@ export function OrderSettingsPanel({
                         <option value={FOLLOW}>
                             {account.following ? chartAccountLabel(account) : '跟隨主畫面'}
                         </option>
-                        {account.missing && settings.accountKey && <option value='' disabled>請選擇帳戶</option>}
+                        {account.missing && settings.accountKey && <option value='' disabled>{account.eligible.length ? '請選擇帳戶' : '無可用帳戶'}</option>}
                         {account.eligible.map((a, i) => (
                             <option key={flashAccountKey(a)} value={i}>{account.long(a)}</option>
                         ))}

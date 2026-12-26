@@ -266,3 +266,16 @@ it('prompts when following a missing selection, leaving the other panel pinned (
     expect(button(p1, '啟用閃電下單').props.disabled).toBe(true);
     expect(text(p2)).toContain('多 5');
 });
+
+it('distinguishes no eligible accounts from an unselected account (#762)', async () => {
+    mocks.selected = 'gone';
+    keys = [{}, { F: 'F:BR:12345B' }];
+    accounts.forEach(a => { a.signed = false; });
+    try {
+        await act(async () => { view = create(render()); });
+        for (const panel of panels()) {
+            expect(text(select(panel))).toContain('無可用帳戶');
+            expect(text(panel)).not.toContain('請選擇帳戶');
+        }
+    } finally { accounts.forEach(a => { a.signed = true; }); }
+});

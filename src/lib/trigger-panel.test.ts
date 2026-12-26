@@ -976,3 +976,10 @@ describe('二擇一 lock safety (#226)', () => {
         expect(only().quantity).toBe(1);
     });
 });
+
+it('prompts for a selection before creating an unbound trigger (#762)', async () => {
+    await boot();
+    m.unselected = true;
+    expect(await entry()).toBeNull();
+    expect(m.notify).toHaveBeenCalledWith({ kind: 'err', title: '觸價單未建立', body: '請選擇帳戶' });
+});

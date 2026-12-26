@@ -1623,6 +1623,18 @@ describe('chart order settings button', () => {
         expect(operationNotice(m.notify, '停損未建立')).toMatchObject({ kind: 'err', body: expect.stringContaining('沒有持倉') });
     });
 
+    it.each([true, false])('shows the account issue before a chart order (candidates=%s)', async candidates => {
+        m.accounts = candidates ? [F1] : []; // no selectedFutures at index 2
+        await mount({ contract: fut, onOrderSettingsChange: vi.fn() });
+        await act(async () => { chip().props.onClick(); });
+        expect(text(pop()!)).toContain(candidates ? '請選擇帳戶' : '無可用帳戶');
+        await act(async () => { chip().props.onClick(); });
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await clickChart();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(operationNotice(m.notify, '圖表下單未送出')).toMatchObject({ body: candidates ? '請選擇帳戶' : '無可用帳戶' });
+    });
+
     it('Esc closes the popover; a pinned account that disappeared blocks the order', async () => {
         const target = new EventTarget();
         const w = window as any;

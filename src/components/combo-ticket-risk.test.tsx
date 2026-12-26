@@ -253,5 +253,6 @@ it('disables new combo orders and monitoring without a selection (#762)', async 
         await act(async () => { input('目標淨價')[0]!.props.onChange({ target: { value: '50' } }); });
         expect(btn('啟動監控').props.disabled).toBe(true);
         expect(btn('請選擇帳戶').props.disabled).toBe(true);
+        expect(text(view.root).match(/請選擇帳戶/g)).toHaveLength(2);
     } finally { m.missing = false; }
 });

@@ -14,7 +14,8 @@ import { reconcileAfterUnknownOutcome } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE, noTradePermissionNotice } from '../lib/trade-permission';
 import { Link2, Link2Off, Minus, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAccounts, ensureAccounts } from '../lib/account-store';
+import { canTrade } from '../lib/account-tradable';
+import { useAccounts, ensureAccounts, getAccountState } from '../lib/account-store';
 import { scopedFlashRows, accountMatches } from '../lib/flash-account';
 import { useTradingLive } from '../hooks/use-stream';
 import { EMPTY_BOOK, useOddSpreadFeed, type OddSpreadFeed } from '../hooks/use-odd-spread-feed';
@@ -238,7 +239,7 @@ export function OddSpreadView({
         if (trialBook && q.block === 'noQuote') return '試撮中';
         if (execUnavailable) return '請在主視窗執行';
         if (!live) return '行情或交易狀態未連線';
-        if (!account) return '沒有可用的證券帳戶';
+        if (!account) return getAccountState().accounts.some(a => a.account_type === 'S' && canTrade(a)) ? '請選擇帳戶' : '無可用帳戶';
         if (provisional && !running) return '先確認較早的未送出委託';
         if (running) return liveExecs.some(isPaused) ? '執行暫停（環境已切換）' : liveExecs.some(r => r.state.phase === 'unknown') ? '有委託結果未確認' : '價差單執行中';
         if (clickLocks.length > 0) return '有點價委託結果未確認';

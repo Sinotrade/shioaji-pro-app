@@ -678,6 +678,7 @@ function TwOrderTicket({
     const routable = accounts.filter(
         (a) => canTrade(a) && a.account_type === (isFutures ? 'F' : 'S'),
     );
+    const accountPrompt = routable.length ? '請選擇帳戶' : '無可用帳戶';
     const multi = routable.length >= 2;
     const canPick = multi || (!activeAccount && routable.length > 0);
     const production = simulation === false;
@@ -964,7 +965,7 @@ function TwOrderTicket({
                                 production ? '（正式環境）' : modeUnknown ? '（環境未確認）' : ''
                             }${multi ? ' — 點擊切換（與帳務查詢同步）' : ''}` : undefined}
                         >
-                            {activeAccount ? `${acctTag} ${activeAccount.broker_id}-${maskAccountId(activeAccount.account_id, priv)}` : '請選擇帳戶'}
+                            {activeAccount ? `${acctTag} ${activeAccount.broker_id}-${maskAccountId(activeAccount.account_id, priv)}` : accountPrompt}
                             {canPick && <ChevronDown size={11} />}
                         </button>
                         {production && (
@@ -1640,7 +1641,7 @@ function TwOrderTicket({
                     >
                         {!live
                             ? '⚠ 行情或交易狀態未連線，暫停下單'
-                            : !activeAccount ? '請選擇帳戶'
+                            : !activeAccount ? accountPrompt
                             : splitBusy
                               ? '傳送中…'
                               : splitArmed
@@ -1663,7 +1664,7 @@ function TwOrderTicket({
                     >
                         {!live
                             ? '⚠ 行情或交易狀態未連線，暫停下單'
-                            : !activeAccount ? '請選擇帳戶'
+                            : !activeAccount ? accountPrompt
                             : busy
                               ? '傳送中…'
                               : armed

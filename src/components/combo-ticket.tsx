@@ -1,5 +1,6 @@
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder } from '../lib/shared-order';
+import { AsyncStatus } from './async-status';
 import { RefreshButton } from './refresh-button';
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
@@ -708,7 +709,7 @@ export function ComboTicket() {
 
     const doCancel = async (t: ComboTrade) => {
         try {
-            await cancelComboOrder(t.order);
+            await cancelComboOrder({ ...t.order, account: t.account ?? t.order.account ?? selectedFutures ?? undefined });
             notify({ kind: 'ok', title: '組合刪單已送出', body: t.order.id });
         } catch (e) {
             notify(isNoTradePermissionError(e) ? noTradePermissionNotice('組合刪單') : {
@@ -727,8 +728,12 @@ export function ComboTicket() {
     return (
         <div className={styles.body}>
             <div className={panel.refreshToolbar}>
-                <span role="status">{tradesQuery.error || '組合委託為查詢快照，成交／取消後請手動更新'}</span>
-                <RefreshButton label="更新組合委託" loading={tradesQuery.loading} onClick={() => void tradesQuery.refresh()} />
+                {selectedFutures ? (
+                    <>
+                        <span role="status">{tradesQuery.error || '組合委託為查詢快照，成交／取消後請手動更新'}</span>
+                        <RefreshButton label="更新組合委託" loading={tradesQuery.loading} onClick={() => void tradesQuery.refresh()} />
+                    </>
+                ) : <AsyncStatus phase="idle" text="請選擇帳戶" />}
             </div>
             <div className={styles.fieldRow}>
                 <button

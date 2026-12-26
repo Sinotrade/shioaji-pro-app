@@ -1082,7 +1082,8 @@ function refreshTradingScopes(requested: TradingQueryScope[]): Promise<void> {
                 }
             }
             if (subscribed) {
-                if (!getAccountState().accounts.length) await refreshAccounts();
+                const current = getAccountState();
+                if (!current.accounts.length || current.loadError) await refreshAccounts();
                 const accounts = tradableAccounts();
                 if (!accounts.length) throw new Error('尚未取得可查詢帳戶；請連線後按更新');
                 if (readPositions) state = { ...state, positionStatusByAccount:

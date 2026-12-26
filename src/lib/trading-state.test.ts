@@ -10,6 +10,7 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 const mocks = vi.hoisted(() => ({
     extraAccounts: [] as Account[],
     accountsLoaded: true,
+    loadError: false,
     accountsChanged: new Set<() => void>(),
     status: 'live', order: null as ((r: OrderEventReport) => void) | null,
     statusChanged: null as (() => void) | null,
@@ -19,7 +20,7 @@ const mocks = vi.hoisted(() => ({
     positions: vi.fn(), trades: vi.fn(), balance: vi.fn(), margin: vi.fn(), subscribe: vi.fn(), health: vi.fn(),
     account: { account_type: 'S', broker_id: 'fixture', account_id: 'a', person_id: 'fixture', signed: true, username: 'fixture' },
 }));
-vi.mock('./account-store', () => ({ useAccounts: () => ({ accounts: [mocks.account, ...mocks.extraAccounts], selectedStock: mocks.account, selectedFutures: null }), getAccountState: () => ({ accounts: mocks.accountsLoaded ? [mocks.account, ...mocks.extraAccounts] : [], loaded: mocks.accountsLoaded }), refreshAccounts: vi.fn(), subscribeAccounts: (listener: () => void) => { mocks.accountsChanged.add(listener); return () => mocks.accountsChanged.delete(listener); } }));
+vi.mock('./account-store', () => ({ useAccounts: () => ({ accounts: [mocks.account, ...mocks.extraAccounts], selectedStock: mocks.account, selectedFutures: null }), getAccountState: () => ({ accounts: mocks.accountsLoaded ? [mocks.account, ...mocks.extraAccounts] : [], loaded: mocks.accountsLoaded, loadError: mocks.loadError }), refreshAccounts: vi.fn(), subscribeAccounts: (listener: () => void) => { mocks.accountsChanged.add(listener); return () => mocks.accountsChanged.delete(listener); } }));
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://fixture.invalid', isTauri: false }));
 vi.mock('./boot', () => ({ subscribeTradeReports: mocks.subscribe }));
 vi.mock('./trade-observations', () => ({ onTradeResponse: (cb: typeof mocks.response) => { mocks.response = cb; return vi.fn(); } }));
@@ -72,6 +73,7 @@ beforeEach(async () => {
     mocks.account.signed = true;
     mocks.extraAccounts = [];
     mocks.accountsLoaded = true;
+    mocks.loadError = false;
     mocks.accountsChanged.clear();
     mocks.positions.mockReset().mockImplementation(async () => [baseline()]);
     mocks.trades.mockReset().mockResolvedValue([]); mocks.balance.mockReset().mockResolvedValue({ acc_balance: 100, date: '2026-09-12', errmsg: '' });
@@ -3393,4 +3395,12 @@ describe('stock positions read before the broker counts a sell', () => {
         expect(quantities()).toEqual([['2330', 2000], ['2317', 2000]]);
         expect(store.getTradingState().positionStatusByAccount).not.toContain('error');
     });
+});
+
+it('retries the account list despite retained rows after an empty read (#762)', async () => {
+    const { refreshAccounts } = await import('./account-store');
+    mocks.loadError = true;
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    expect(refreshAccounts).toHaveBeenCalled();
 });
