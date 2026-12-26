@@ -81,7 +81,8 @@ export type BlockType =
     | 'optpnl'
     | 'backtest'
     | 'assistant'
-    | 'broadcast';
+    | 'broadcast'
+    | 'etfprem';
 
 // 'industries' 區塊已移出市場脈動（產業地圖歸產業全景面板）— 舊存檔的
 // 'industries' 值由面板端讀時過濾、權重按比例併入其餘區塊
@@ -638,6 +639,14 @@ export const BLOCK_META: Record<
         // 多個面板各有一份設定會互相衝突 → 只有一個全域設定中心。
         singleton: true,
         defaultSize: { w: 8, h: 14, minW: 6, minH: 8 },
+    },
+    etfprem: {
+        label: 'ETF 折溢價排行',
+        description: '全部 ETF 的市價對預估淨值折溢價排行（證交所 MIS），可依類型、成交值篩選，點一列換連動商品',
+        category: 'market',
+        pinnable: false,
+        singleton: false,
+        defaultSize: { w: 10, h: 14, minW: 6, minH: 8 },
     },
 };
 

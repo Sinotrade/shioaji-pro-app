@@ -56,8 +56,11 @@ function sameContent(left: readonly EtfNameEntry[], right: readonly EtfNameEntry
 
 /** Triggered by catalog reads, not a poller or a single search reader's lifecycle. */
 export function refreshEtfNames(): Promise<void> {
-    // Checked before the day rollover below, which would otherwise retry every day.
-    if (isTauri || isPublicMetadataUnavailable()) return Promise.resolve();
+    // Checked before the day rollover below, which would otherwise retry every day. Only this
+    // refresh's own routes count: a missing ETF premium route does not stop the names.
+    if (isTauri || isPublicMetadataUnavailable(ETF_SOURCE_ROUTES.tseFunds, ETF_SOURCE_ROUTES.otcFunds, ETF_SOURCE_ROUTES.tseNames)) {
+        return Promise.resolve();
+    }
     if (pending) return pending;
     const now = Date.now();
     const day = todayStr();

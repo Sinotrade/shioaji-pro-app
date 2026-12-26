@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mock = vi.hoisted(() => ({ fetch: vi.fn(), native: false, missing: false }));
+const mock = vi.hoisted(() => ({ fetch: vi.fn(), native: false, missing: false, missingRoutes: new Set<string>() }));
 vi.mock('./runtime', () => ({ get isTauri() { return mock.native; } }));
-vi.mock('./public-metadata', () => ({ fetchPublicJson: mock.fetch, isPublicMetadataUnavailable: () => mock.missing }));
+vi.mock('./public-metadata', () => ({
+    fetchPublicJson: mock.fetch,
+    isPublicMetadataUnavailable: (...asked: string[]) => mock.missing || asked.some(route => mock.missingRoutes.has(route)),
+}));
 vi.mock('@tauri-apps/plugin-http', () => { throw new Error('Equity path must not import native HTTP'); });
 const routes = {
     TSE: '/metadata/equity/tse-companies', OTC: '/metadata/equity/otc-companies', OES: '/metadata/equity/oes-companies',
@@ -25,6 +28,7 @@ beforeEach(async () => {
     vi.setSystemTime('2026-10-17T04:00:00Z');
     mock.native = false;
     mock.missing = false;
+    mock.missingRoutes.clear();
     mock.fetch.mockReset().mockImplementation(async route => payload(route));
     store = await import('./stock-runtime-catalog');
 });
@@ -154,6 +158,13 @@ describe('ordinary name runtime batch', () => {
         expect(mock.fetch).toHaveBeenCalledTimes(3);
         expect(store.equityNameForLive('TSE', '2330')).toBeUndefined();
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a missing ETF premium route does not stop company names: only these three routes are asked about', async () => {
+        mock.missingRoutes.add('/metadata/etf/premium');
+        store.ensureEquityNamesFresh(); await flush();
+        expect(mock.fetch).toHaveBeenCalledTimes(3);
+        expect(store.equityNameForLive('TSE', '2330')?.name).toBe('合成簡稱');
     });
 
     it('native is gated with zero requests, native imports or timers even on repeated reads', async () => {

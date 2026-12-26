@@ -1,15 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Connect, Plugin } from 'vite';
-import { EQUITY_SOURCE_ROUTES, EQUITY_SOURCES, ETF_SOURCE_ROUTES } from '../src/lib/public-metadata-routes';
+import { EQUITY_SOURCE_ROUTES, EQUITY_SOURCES, ETF_PREMIUM_ROUTE, ETF_PREMIUM_SOURCE, ETF_SOURCE_ROUTES } from '../src/lib/public-metadata-routes';
 import { ETF_SOURCES } from '../src/lib/etf-catalog-normalizer.mjs';
 
-const routes = new Map<string, { url: string; method: string }>([
+const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json(?:\s*;|$)/i;
+// TWSE MIS serves its JSON as text/plain; the body is still parsed as JSON below.
+const TEXT_TYPE = /^text\/plain(?:\s*;|$)/i;
+const routes = new Map<string, { url: string; method: string; type?: RegExp }>([
     [ETF_SOURCE_ROUTES.tseFunds, { url: ETF_SOURCES.TSE, method: 'GET' }],
     [ETF_SOURCE_ROUTES.otcFunds, { url: ETF_SOURCES.OTC, method: 'POST' }],
     [ETF_SOURCE_ROUTES.tseNames, { url: ETF_SOURCES.TSE_NAMES, method: 'GET' }],
     [EQUITY_SOURCE_ROUTES.tseCompanies, { url: EQUITY_SOURCES.TSE, method: 'GET' }],
     [EQUITY_SOURCE_ROUTES.otcCompanies, { url: EQUITY_SOURCES.OTC, method: 'GET' }],
     [EQUITY_SOURCE_ROUTES.oesCompanies, { url: EQUITY_SOURCES.OES, method: 'GET' }],
+    [ETF_PREMIUM_ROUTE, { url: ETF_PREMIUM_SOURCE, method: 'GET', type: TEXT_TYPE }],
 ]);
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -33,7 +37,7 @@ function isLoopback(req: IncomingMessage): boolean {
         && ['127.0.0.1', '::ffff:127.0.0.1', '::1'].includes(req.socket.remoteAddress ?? '');
 }
 
-/** Six fixed ETF/equity name-only routes. The injectable transport/bounds support local QA;
+/** Six fixed ETF/equity name-only routes plus the TWSE MIS ETF NAV snapshot. The injectable transport/bounds support local QA;
  * neither targets nor client request data are configurable or forwarded.
  */
 export function createEtfMetadataMiddleware(options: {
@@ -100,7 +104,7 @@ export function createEtfMetadataMiddleware(options: {
             reader = owned;
             if (response.headers.has('set-cookie')) throw new MetadataError(502, 'ETF_METADATA_COOKIE_FORBIDDEN');
             if (!response.ok) throw new MetadataError(502, 'ETF_METADATA_UPSTREAM_FAILED');
-            if (!/^application\/(?:[\w.+-]+\+)?json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
+            if (!(route.type ?? JSON_TYPE).test(response.headers.get('content-type') ?? '')) {
                 throw new MetadataError(502, 'ETF_METADATA_NOT_JSON');
             }
             if (!owned) throw new MetadataError(502, 'ETF_METADATA_INVALID_JSON');

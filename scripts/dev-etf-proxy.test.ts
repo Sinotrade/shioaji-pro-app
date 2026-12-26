@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { preview, resolveConfig, type Connect, type PreviewServer, type ViteDevServer } from 'vite';
 import { ETF_SOURCES } from '../src/lib/etf-catalog-normalizer.mjs';
-import { EQUITY_SOURCE_ROUTES, EQUITY_SOURCES, ETF_SOURCE_ROUTES } from '../src/lib/public-metadata-routes';
+import { EQUITY_SOURCE_ROUTES, EQUITY_SOURCES, ETF_PREMIUM_ROUTE, ETF_PREMIUM_SOURCE, ETF_SOURCE_ROUTES } from '../src/lib/public-metadata-routes';
 import { createEtfMetadataMiddleware, etfMetadataProxyPlugin } from './dev-etf-proxy';
 import configSource from '../vite.config.ts?raw';
 
@@ -376,5 +376,44 @@ describe('本機開發與 preview 的六條固定名稱 metadata 代理', () => 
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual([{ name: 'public' }]);
         expect(transport.mock.calls[0]?.[0]).toBe(EQUITY_SOURCES.TSE);
+    });
+});
+
+describe('證交所 MIS 的 ETF 預估淨值（固定一條，回 text/plain 的 JSON）', () => {
+    it('只以 GET 讀固定上游；text/plain 的 JSON 照樣解析，轉成 application/json', async () => {
+        const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response('{"a1":[{"msgArray":[{"a":"0050","g":0.1}]}]}', {
+            headers: { 'content-type': 'text/plain; charset=utf-8' },
+        }));
+        const origin = await listen(createEtfMetadataMiddleware({ fetch: transport }));
+        const response = await fetch(origin + ETF_PREMIUM_ROUTE);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-type')).toMatch(/^application\/json/);
+        expect(await response.json()).toEqual({ a1: [{ msgArray: [{ a: '0050', g: 0.1 }] }] });
+        expect(transport).toHaveBeenCalledExactlyOnceWith(ETF_PREMIUM_SOURCE, {
+            method: 'GET', headers: { Accept: 'application/json' }, credentials: 'omit', redirect: 'error', signal: expect.any(AbortSignal),
+        });
+        expect((await fetch(origin + ETF_PREMIUM_ROUTE, { method: 'POST' })).status).toBe(405);
+    });
+
+    it('上游帶 Set-Cookie、不是 text/plain、或內容不是 JSON 就拒絕', async () => {
+        const cases: [Response, string][] = [
+            [new Response('{}', { headers: { 'content-type': 'text/plain', 'set-cookie': 'a=b' } }), 'ETF_METADATA_COOKIE_FORBIDDEN'],
+            [new Response('<html></html>', { headers: { 'content-type': 'text/html' } }), 'ETF_METADATA_NOT_JSON'],
+            [new Response('not json', { headers: { 'content-type': 'text/plain' } }), 'ETF_METADATA_INVALID_JSON'],
+        ];
+        for (const [upstream, code] of cases) {
+            const origin = await listen(createEtfMetadataMiddleware({ fetch: vi.fn<typeof fetch>().mockResolvedValue(upstream) }));
+            const response = await fetch(origin + ETF_PREMIUM_ROUTE);
+            expect(response.status).toBe(502);
+            expect(await response.json()).toEqual({ error: code });
+        }
+    });
+
+    it('名稱類的 JSON 路徑照舊不收 text/plain', async () => {
+        const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response('[]', { headers: { 'content-type': 'text/plain' } }));
+        const origin = await listen(createEtfMetadataMiddleware({ fetch: transport }));
+        const response = await fetch(origin + ETF_SOURCE_ROUTES.tseFunds);
+        expect(response.status).toBe(502);
+        expect(await response.json()).toEqual({ error: 'ETF_METADATA_NOT_JSON' });
     });
 });

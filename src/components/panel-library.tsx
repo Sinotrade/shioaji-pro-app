@@ -33,6 +33,7 @@ import {
     LineChart,
     type LucideIcon,
     Package,
+    Percent,
     PieChart,
     Radio,
     Rows,
@@ -108,6 +109,7 @@ const PANEL_ICONS: Record<BlockType, LucideIcon> = {
     backtest: FlaskConical,
     assistant: Bot,
     broadcast: Volume2,
+    etfprem: Percent,
 };
 
 const ALL_TYPES = Object.keys(BLOCK_META) as BlockType[];
