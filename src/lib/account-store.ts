@@ -220,7 +220,7 @@ const stopServerInfo = subscribeServerInfo(() => {
     if (moved || restarted) {
         fetching = null;
         void refreshAccounts();
-    } else if (info && !lastReadEmpty) {
+    } else if (info && state.loaded && !lastReadEmpty) {
         ensureAccounts();
     }
     if (!moved && simulation === info?.simulation) return;

@@ -638,11 +638,15 @@ describe('account selection and server changes (#762)', () => {
         expect(fetchAccounts).toHaveBeenCalledTimes(4);
     });
 
-    it('loads on first /info and accepts a successful empty list until the instance changes', async () => {
+    it('does not start the first account read on /info', () => {
         fetchAccounts.mockResolvedValue([]);
         observe(false, 'one');
-        expect(fetchAccounts).toHaveBeenCalledOnce();
-        await mod.loadAccountsShared();
+        observe(false, 'one');
+        expect(fetchAccounts).not.toHaveBeenCalled();
+    });
+
+    it('accepts a successful empty list until the instance changes', async () => {
+        await readInMode(false, [], 'one');
         observe(false, 'one');
         info.forgetServerInfo('');
         observe(false, 'one');
