@@ -154,7 +154,9 @@ pause, still needs the native window for its first mutation.
 **Tasks.** A scheduled or triggered `auto` task does not start while Auto is
 off or paused, and is not made up for. The user stopping a running task, or the
 Agent it runs on, also disables that task; a failure or time limit does not.
-Deleting a task only stops it.
+Deleting a task only stops it. However it was stopped, its Agent may not trade
+from then on, later tasks do not wait for it, and one that has not ended after
+15 seconds has its process stopped.
 
 Risk rules still apply and may reject or require confirmation. Raw CLI trading
 remains unavailable in production; semantic App Tools are the execution path.
