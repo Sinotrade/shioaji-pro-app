@@ -136,3 +136,10 @@ describe('Agent runtime copied diagnostics', () => {
         expect(agentRuntimeDiagnostics()).toBe('');
     });
 });
+
+it('redacts server logs in Agent diagnostics before storage and clipping', () => {
+    const data = 'PYAPI/AB12345678/10.0.0.1/_ code: 403';
+    const text = recordAgentRuntimeFailure(data, JSON.stringify({ message: data }));
+    expect(text).not.toMatch(/AB12345678|10\.0\.0\.1/);
+    expect(text).toContain('code: 403');
+});

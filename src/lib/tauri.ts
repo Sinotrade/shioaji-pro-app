@@ -41,7 +41,7 @@ import {
 } from './server-adoption';
 import { FAST_START_SCHEDULE, STOP_SCHEDULE, pollDelay, pollUntil, throttled } from './poll-until';
 import { serverHealthReady } from './server-health';
-import { BINARY_PROBLEM_TEXT, classifyServerStart, type BinaryProblem, type ServerStartError, type StartFailureStage } from './server-start-error';
+import { BINARY_PROBLEM_TEXT, classifyServerStart, redactLogLine, type BinaryProblem, type ServerStartError, type StartFailureStage } from './server-start-error';
 import { startLoginWait } from './login-wait';
 import { serverIdentityVerified, serverReadsReady, setServerIdentityVerified } from './server-identity';
 import {
@@ -216,6 +216,7 @@ async function spawnServer(
     const fullEnv = { NO_COLOR: '1', ...env };
     const { invoke } = await import('@tauri-apps/api/core');
     markStage('spawn', `port=${port} ${args.includes('--production') ? 'prod' : 'sim'}`);
+    const startedAt = Date.now();
     let pid: number;
     try {
         setTrayStatus('boot');
@@ -262,15 +263,15 @@ async function spawnServer(
         // plugin-fs can take seconds and held back the first health check.
         // Only production needs that log here to surface CA activation
         // failures; simulation has no CA to validate.
-        return { ok: true, output: args.includes('--production') ? await readServerLog(port) : '' };
+        return { ok: true, output: args.includes('--production') ? await readServerLog(port, startedAt) : '' };
     }
     if (waited.value === 'died') {
         setServerPid(null);
-        return { ok: false, output: await readServerLog(port), stage: 'died' };
+        return { ok: false, output: await readServerLog(port, startedAt), stage: 'died' };
     }
     return {
         ok: false,
-        output: `${await readServerLog(port)}\n啟動逾時（45 秒未就緒）`.trim(),
+        output: `${await readServerLog(port, startedAt)}\n啟動逾時（45 秒未就緒）`.trim(),
         stage: 'timeout',
     };
 }
@@ -396,11 +397,19 @@ export async function openServerLogFolder(): Promise<void> {
     await invoke<string>('open_server_log_folder');
 }
 
-async function readServerLog(port: number): Promise<string> {
+async function readServerLog(port: number, startedAt: number): Promise<string> {
     try {
-        const { readTextFile } = await import('@tauri-apps/plugin-fs');
-        const text = await readTextFile(await serverLogPath(port));
-        return text.replace(ANSI_RE, '').trim().slice(-4000);
+        const { readTextFile, stat } = await import('@tauri-apps/plugin-fs');
+        const path = await serverLogPath(port);
+        // Skip a previous capture only when clearly stale, allowing for coarse timestamps.
+        try {
+            const { mtime } = await stat(path);
+            if (mtime && mtime.getTime() < startedAt - 2000) return '';
+        } catch {
+            // Older shells may allow reading the log without granting stat.
+        }
+        const text = await readTextFile(path);
+        return redactLogLine(text.replace(ANSI_RE, '').trim()).slice(-4000);
     } catch {
         return '';
     }

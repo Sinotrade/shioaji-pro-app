@@ -410,6 +410,17 @@ describe('credential profiles in server settings', () => {
         expect(text()).not.toContain('伺服器不健康');
     });
 
+    it('masks the server log before keeping the tail for copied diagnostics', async () => {
+        const copy = vi.fn(async (_text: string) => undefined);
+        vi.stubGlobal('navigator', { platform: 'test', clipboard: { writeText: copy } });
+        mocks.stop.mockResolvedValue({ ok: true, output: 'PYAPI/A123456789/10.0.0.1/_ code: 403' + '.'.repeat(572) });
+        await act(async () => { view = create(createElement(ServerManager, { open: true, onToggle: vi.fn() })); });
+        await click('停止');
+        await click('複製診斷');
+        await vi.waitFor(() => expect(copy).toHaveBeenCalledWith(expect.stringContaining('code: 403')));
+        expect(copy.mock.calls[0]![0]).not.toMatch(/456789|10\.0\.0\.1/);
+    });
+
     it('includes the Agent runtime exit cause in copied server diagnostics', async () => {
         const copy = vi.fn(async (_text: string) => undefined);
         vi.stubGlobal('navigator', { platform: 'test', clipboard: { writeText: copy } });

@@ -32,7 +32,7 @@ import { EXPECTED_SERVER_VERSION, sameServerVersion } from '../lib/runtime';
 import { diagnoseOutput, errorLines, LOGIN_LIMITED_RE, LOGIN_LIMITED_TEXT, validateDesktopSettings, validateProfileSettings } from '../lib/server-diagnostics';
 import { describeServerEnvNotice, type ServerSwitchTarget } from '../lib/server-env-notice';
 import { loginWaitLabel, useLoginWait } from '../lib/login-wait';
-import { serverStartErrorCopy } from '../lib/server-start-error';
+import { redactLogLine, serverStartErrorCopy } from '../lib/server-start-error';
 import { clearStoredSpawnKeyHash } from '../lib/spawn-keys';
 import { contractRefreshDiagnostics } from '../lib/contract-refresh-log';
 import { orderTraceDiagnostics } from '../lib/order-trace';
@@ -406,7 +406,7 @@ export function ServerManager({
         ].filter(Boolean);
         try {
             // 複製出去的文字不帶 #268 隱私標記字元
-            await navigator.clipboard.writeText(plainText(lines.join('\n')));
+            await navigator.clipboard.writeText(redactLogLine(plainText(lines.join('\n'))));
             notify({
                 kind: 'ok',
                 title: '已複製診斷資訊',
@@ -477,7 +477,7 @@ export function ServerManager({
             // (reload once healthy, or right away when the port moved)
             const res = await timedStart(cfg, scenario, serverActionDeps, nested);
             // keep the tail — start failures put the ERROR line last
-            setLastOutput(res.output.slice(-600));
+            setLastOutput(redactLogLine(res.output).slice(-600));
             notify({
                 kind: res.ok ? 'ok' : 'err',
                 title: res.ok
@@ -513,7 +513,7 @@ export function ServerManager({
         setBusy(true);
         try {
             const res = await timedStop(serverActionDeps);
-            setLastOutput(res.output.slice(-600));
+            setLastOutput(redactLogLine(res.output).slice(-600));
             notify({
                 kind: res.ok ? 'ok' : 'err',
                 title: res.ok ? '🔴 伺服器已停止' : '停止失敗',
