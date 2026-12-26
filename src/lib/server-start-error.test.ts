@@ -149,11 +149,24 @@ it('respects person ID boundaries including encoded and escaped separators', () 
     }
 });
 
+it.each(['%3A', '%20', '%22', '%3D', '\\r', '\\u0022', 'id'])('masks IDs after %s', prefix => {
+    expect(redactLogLine(prefix + 'A123456789')).toBe(prefix + '**********');
+});
+
+it.each([
+    ['client_ip=10.0.0.1.', 'client_ip=[IP].'],
+    ['client_ip=ip:10.0.0.1', 'client_ip=ip:[IP]'],
+    ['remote_addr=10.0.0.1:80', 'remote_addr=[IP]:80'],
+    ['ip=10.0.0.1', 'ip=[IP]'],
+])('masks a session address in %s', (input, expected) => {
+    expect(redactLogLine(input)).toBe(expected);
+});
+
 it('recognizes encoded sessions and escaped fields without masking times, names or versions', () => {
     for (const prefix of ['PYAPI%2Fabc%2F', '{\\"topic\\":\\"', 'client_ip=']) {
         expect(redactLogLine(prefix + '10.0.0.1')).toBe(prefix + '[IP]');
     }
-    const keep = 'topic=foo::bar::baz client_name=12:34:56 PYAPI/v1.2.3.4/999.0.0.1';
+    const keep = 'topic=foo::bar::baz client_name=12:34:56 PYAPI/v1.2.3.4/999.0.0.1 version=1.2.3.4 ip=v1.2.3.4. remote_addr=1.2.3.4.5';
     expect(redactLogLine(keep)).toBe(keep);
 });
 
