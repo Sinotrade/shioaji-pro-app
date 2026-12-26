@@ -734,20 +734,17 @@ export function subscribeTradeReports(): Promise<void> {
     // instance 要在送出前記下：回應回來時 sidecar 可能已換掉（#507）
     const instance = knownServerInfo()?.instance_id;
     const run = (async () => {
-        try {
-            const retryFailures: unknown[] = [];
-            // An empty response during startup does not mean there is
-            // nothing to subscribe to. Retry once, then use retained rows.
-            const rows = await loadAccountsShared();
-            if (!rows.length) await loadAccountsShared();
-            const accounts = rows.length ? rows : getAccountState().accounts;
+        const retryFailures: unknown[] = [];
+        const sent = new Set<string>();
+        let superseded = false;
+        async function check(accounts: Account[], mayRestart: boolean): Promise<void> {
             const query = createAccountQuery();
-            let sent = false;
             const tradable = accounts.filter(a => canTrade(a));
             const keys = tradable.map(accountKeyOf);
             prunePaperReport(keys);
             for (const account of tradable) {
                 const key = accountKeyOf(account);
+                if (sent.has(key)) continue;
                 // 等健康檢查期間這個帳戶的背景重試可能已結束：那時就不再送出（重複訂閱，sw#183）
                 const wasRetrying = isPaperReportRetrying(key);
                 let subscribed = false;
@@ -759,8 +756,21 @@ export function subscribeTradeReports(): Promise<void> {
                 } catch {
                     // Pre-1.7.6 sidecar or a transient health read failure.
                 }
-                query.assertCurrent();
-                const current = query.account(account.account_type as 'S' | 'F', account);
+                let current: Account;
+                try {
+                    query.assertCurrent();
+                    current = query.account(account.account_type as 'S' | 'F', account);
+                } catch (error) {
+                    // Late /info already queued a fresh pass. A list change alone
+                    // has no such listener: recheck the latest accounts once.
+                    if (query.version !== getServerModeVersion()) {
+                        superseded = tradeSubscriptionModeQueued;
+                    } else if (mayRestart && serverReadsReady() && sameInstance(instance)) {
+                        const latest = getAccountState().accounts;
+                        if (latest !== accounts && latest.some(canTrade)) return check(latest, false);
+                    }
+                    throw error;
+                }
                 // 已訂閱（例如 sidecar 自己接回來）：之前的重試與未接上狀態作廢（#507）
                 if (subscribed) { settlePaperReport(key); continue; }
                 // 這個帳戶正在自動重試、或剛重試完：不重疊送出，以重試的結果為準
@@ -769,6 +779,13 @@ export function subscribeTradeReports(): Promise<void> {
                     await subscribeTradeEvents(current);
                 } catch (error) {
                     if (!serverReadsReady() || !sameInstance(instance)) throw error;
+                    // Only a dispatch blocked by the mode guard is superseded.
+                    // Keep the original error if the request actually failed.
+                    if (query.version !== getServerModeVersion()) {
+                        superseded = tradeSubscriptionModeQueued && typeof error === 'object' && error !== null
+                            && 'subscriptionNotStarted' in error && error.subscriptionNotStarted === true;
+                        throw error;
+                    }
                     query.assertCurrent();
                     if (paperMode()) {
                         if (isPaperReportNotConfirmedError(error)) {
@@ -784,19 +801,26 @@ export function subscribeTradeReports(): Promise<void> {
                     }
                     throw error;
                 }
-                sent = true;
+                sent.add(key);
                 markPaperReportUp(key);
             }
             // only a subscribe the server accepted re-arms the notices: a run
             // where every account was already subscribed proves nothing (#507)
-            if (sent) rearmSubscribeNotices();
+            if (sent.size) rearmSubscribeNotices();
             // 以結束時的狀態為準：等待期間其他帳戶的重試可能已經成功，或已經放棄
             if (retryFailures.length && !keys.some(key => paperReportAccountStatus(key))) throw retryFailures[0];
             if (keys.some(key => paperReportAccountStatus(key))) throw paperReportPendingError();
+        }
+        try {
+            // An empty response during startup does not mean there is
+            // nothing to subscribe to. Retry once, then use retained rows.
+            const rows = await loadAccountsShared();
+            if (!rows.length) await loadAccountsShared();
+            await check(rows.length ? rows : getAccountState().accounts, true);
         } catch (error) {
             // the server went away or was replaced meanwhile (stopped or restarting):
             // the outcome belongs to the old sidecar, say nothing (#507)
-            if (!serverReadsReady() || !sameInstance(instance)) throw error;
+            if (superseded || !serverReadsReady() || !sameInstance(instance)) throw error;
             if (!(typeof error === 'object' && error !== null && notifiedErrors.has(error))) notifySubscribeFailure(error);
             throw error;
         }
