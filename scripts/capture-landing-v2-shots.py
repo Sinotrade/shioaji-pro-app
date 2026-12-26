@@ -36,19 +36,21 @@ TEST_WATCHLIST = [
     }
 ]
 
+# 標準看盤（src/lib/workspace.ts 的 rawStandardWorkspace）左邊加上 AI Agent 面板；24 欄、30 列排滿 1880x1128
+CELLS = [
+    ("assistant", 0, 0, 5, 30),
+    ("watchlist", 5, 0, 4, 30),
+    ("intraday", 9, 0, 4, 15),
+    ("chart", 13, 0, 7, 21),
+    ("depth", 9, 15, 4, 7),
+    ("tape", 9, 22, 4, 8),
+    ("dock", 13, 21, 7, 9),
+    ("flash", 20, 0, 4, 30),
+]
 WS = {
-    "blocks": [
-        {"id": "assistant-0", "type": "assistant", "pin": None},
-        {"id": "chart-a", "type": "chart", "pin": "2330"},
-        {"id": "watchlist-0", "type": "watchlist", "pin": None},
-        {"id": "flash-a", "type": "flash", "pin": "2330"},
-    ],
-    "layout": [
-        {"i": "assistant-0", "x": 0, "y": 0, "w": 7, "h": 25, "minW": 4, "minH": 6},
-        {"i": "chart-a", "x": 7, "y": 0, "w": 9, "h": 25, "minW": 6, "minH": 7},
-        {"i": "watchlist-0", "x": 16, "y": 0, "w": 4, "h": 25, "minW": 3, "minH": 6},
-        {"i": "flash-a", "x": 20, "y": 0, "w": 4, "h": 25, "minW": 4, "minH": 8},
-    ],
+    "blocks": [{"id": f"{t}-0", "type": t, "pin": None} for t, *_ in CELLS],
+    "layout": [{"i": f"{t}-0", "x": x, "y": y, "w": w, "h": h, "minW": 2, "minH": 3} for t, x, y, w, h in CELLS],
+    "fillHeight": True,
 }
 
 BLOCKED_ORDER_PATHS = (
@@ -88,6 +90,7 @@ SCRUB_JS = """() => {
     for (const n of hits) {
         const t = n.nodeValue || '';
         if (/[•·]{3,}\\s*\\d{1,4}/.test(t) || /[0-9A-Z]{3,}[•·]{3,}/.test(t)) n.nodeValue = '••••••';
+        else if (/claude|gpt|codex|sonnet|opus/i.test(t)) (n.parentElement.closest('button') || n.parentElement).style.visibility = 'hidden';
         else if (/App dev/.test(t)) n.nodeValue = t.replace(/\\s*[·・]?\\s*App dev.*$/, '');
     }
 }"""
@@ -186,7 +189,7 @@ def main():
             browser.close()
             return
         for mode, fname in [("dark", "landing-v2-app-dark.png"), ("light", "landing-v2-app-light.png")]:
-            ctx = new_ctx(browser, mode)
+            ctx = new_ctx(browser, mode, 1880, 1128, 2400 / 1880)
             page = ctx.new_page()
             seed(page, mode)
             print("waiting for data...", mode)
