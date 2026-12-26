@@ -16,6 +16,7 @@ import * as styles from './App.css';
 import { BottomDock } from './components/bottom-dock';
 import { AsyncStatus, type AsyncPhase } from './components/async-status';
 import { BroadcastPanel } from './components/broadcast-panel';
+import { OddRankPanel } from './components/odd-rank';
 import { LiveCandleChart } from './components/live-candle-chart';
 import { ChainMap } from './components/chain-map';
 import { PortfolioSectorPanel } from './components/portfolio-sector-panel';
@@ -536,6 +537,8 @@ function BlockBody({
             );
         case 'notices':
             return <NoticeCenter />;
+        case 'oddrank':
+            return <OddRankPanel onPick={onSelectCode} />;
         case 'broadcast':
             return (
                 <BroadcastPanel

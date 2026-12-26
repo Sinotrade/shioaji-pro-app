@@ -807,4 +807,19 @@ export const PANEL_PREVIEWS: Record<BlockType, ReactNode> = {
             <Ln x={62} y={56} w={36} />
         </Frame>
     ),
+    oddrank: (
+        <Frame>
+            <rect x='6' y='6' width='20' height='7' rx='1' fill={accent} fillOpacity='0.35' />
+            <Ln x={30} y={10} w={16} />
+            <Ln x={98} y={10} w={14} />
+            <Ln x={8} y={22} w={30} />
+            <Ln x={90} y={22} w={22} o={0.9} />
+            <Ln x={8} y={32} w={30} />
+            <Ln x={94} y={32} w={18} o={0.9} />
+            <Ln x={8} y={42} w={30} />
+            <Ln x={98} y={42} w={14} o={0.9} />
+            <Ln x={8} y={52} w={30} />
+            <Ln x={102} y={52} w={10} o={0.9} />
+        </Frame>
+    ),
 };
