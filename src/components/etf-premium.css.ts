@@ -1,4 +1,4 @@
-// src/components/etf-premium.css.ts — ETF 溢價排行（只用設計變數；表格用 controls.css.ts 的 table／th／td／tr／numCell）
+// src/components/etf-premium.css.ts — ETF 折溢價排行（只用設計變數；表格用 controls.css.ts 的 table／th／td／tr／numCell）
 
 import { createContainer, globalStyle, style } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
@@ -31,8 +31,10 @@ export const bar = style({
 
 export const searchBox = style({ flex: '1 1 3.5rem', minWidth: '3.5rem' });
 
-// 讀不到新資料時才出現
+// 讀不到新資料、或盤中所有投信都停更時才出現
 export const stale = style({ padding: `0 ${vars.space[3]} ${vars.space[2]}`, fontSize: vars.fontSize[1], color: vars.color.warning, flexShrink: 0 });
+// 成交值、漲跌還沒到或讀不到時的說明（完整檢視、或依成交值篩選時才出現）
+export const aux = style({ display: 'flex', padding: `0 ${vars.space[3]} ${vars.space[2]}`, fontSize: vars.fontSize[1], color: vars.color.mutedForeground, flexShrink: 0 });
 
 export const foot = style({
     display: 'flex',
@@ -109,15 +111,15 @@ export const name = style({
 
 export const wide = style({ '@container': { [NARROW]: { display: 'none' } } });
 
-// 完整檢視：3% 以上的標籤（用警示色，不用紅色：紅色在這裡是「漲」）：數字和同一欄其他列同字體、同字級，往右移回標籤的內距與外框，小數點才會對齊
+// 完整檢視：高於 3% 的標籤（用警示色，不用紅色：紅色在這裡是「漲」）：數字和同一欄其他列同字體、同字級，往右移回標籤的內距與外框，小數點才會對齊
 export const alert = style({
     selectors: {
         '&&': { fontFamily: vars.font.mono, fontSize: 'inherit', fontWeight: 600, marginRight: `calc(-1px - ${vars.space[3]})` },
     },
 });
-// 完整檢視：1% 以上只換字色、不加粗
+// 完整檢視：高於 1% 只換字色、不加粗
 export const watch = style({ color: vars.color.warning });
-// 精簡檢視：折溢價是主角，3% 以上只換字色，不加底色
+// 精簡檢視：折溢價是主角，高於 3% 只換字色，不加底色
 export const prem = style({ fontWeight: 600 });
 export const premAlert = style([prem, { color: vars.color.warning }]);
 export const nav = style({

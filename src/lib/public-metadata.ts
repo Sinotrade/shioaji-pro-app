@@ -6,11 +6,13 @@ const DEADLINE_MS = 5000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json(?:\s*;|$)/i;
 // Memory only: a reload is the retry, so a later deploy is picked up without stored state.
-let routesMissing = false;
+// Kept per route: an environment that predates one route (for example the ETF premium snapshot)
+// still serves the others, so one missing route must not stop the ETF and company name refreshes.
+const missingRoutes = new Set<PublicMetadataRoute>();
 
-/** True once this page has seen that the environment serves no /metadata route. */
-export function isPublicMetadataUnavailable(): boolean {
-    return routesMissing;
+/** True once this page has seen that the environment does not serve one of the given routes. */
+export function isPublicMetadataUnavailable(route: PublicMetadataRoute, ...more: PublicMetadataRoute[]): boolean {
+    return missingRoutes.has(route) || more.some(other => missingRoutes.has(other));
 }
 
 // 408/429 and every 5xx (including HTML error pages) stay retryable; the dev
@@ -61,7 +63,7 @@ export function fetchPublicJson(route: PublicMetadataRoute, options: { signal?: 
                 return;
             }
             if (missingRoute(response)) {
-                routesMissing = true;
+                missingRoutes.add(route);
                 throw new Error(response.ok ? 'Public metadata response is not JSON' : `Public metadata route unavailable (${response.status})`);
             }
             if (!response.ok) throw new Error(`Public metadata HTTP ${response.status}`);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ETF_SOURCE_ROUTES, EQUITY_SOURCE_ROUTES, type PublicMetadataRoute } from './public-metadata-routes';
+import { ETF_PREMIUM_ROUTE, ETF_SOURCE_ROUTES, EQUITY_SOURCE_ROUTES, type PublicMetadataRoute } from './public-metadata-routes';
 
 const m = vi.hoisted(() => ({ native: false, fetch: vi.fn() }));
 vi.mock('./runtime', () => ({ get isTauri() { return m.native; } }));
@@ -47,10 +47,21 @@ it.each([
 ])('marks the environment as having no route after %s', async (_label, reply) => {
     m.fetch.mockResolvedValue(reply());
     const { fetchPublicJson, isPublicMetadataUnavailable } = await import('./public-metadata');
-    expect(isPublicMetadataUnavailable()).toBe(false);
+    expect(isPublicMetadataUnavailable(ETF_SOURCE_ROUTES.tseFunds)).toBe(false);
     await expect(fetchPublicJson(ETF_SOURCE_ROUTES.tseFunds)).rejects.toThrow(/route unavailable|not JSON/);
-    expect(isPublicMetadataUnavailable()).toBe(true);
+    expect(isPublicMetadataUnavailable(ETF_SOURCE_ROUTES.tseFunds)).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+});
+
+it('marks only the route that was missing: a 404 on the ETF premium route keeps the name routes available', async () => {
+    m.fetch.mockResolvedValue(new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } }));
+    const { fetchPublicJson, isPublicMetadataUnavailable } = await import('./public-metadata');
+    await expect(fetchPublicJson(ETF_PREMIUM_ROUTE)).rejects.toThrow(/route unavailable/);
+    expect(isPublicMetadataUnavailable(ETF_PREMIUM_ROUTE)).toBe(true);
+    expect(isPublicMetadataUnavailable(ETF_SOURCE_ROUTES.tseFunds, ETF_SOURCE_ROUTES.otcFunds, ETF_SOURCE_ROUTES.tseNames)).toBe(false);
+    expect(isPublicMetadataUnavailable(EQUITY_SOURCE_ROUTES.tseCompanies, EQUITY_SOURCE_ROUTES.otcCompanies, EQUITY_SOURCE_ROUTES.oesCompanies)).toBe(false);
+    // Any one of a caller's routes counts for that caller.
+    expect(isPublicMetadataUnavailable(ETF_SOURCE_ROUTES.tseFunds, ETF_PREMIUM_ROUTE)).toBe(true);
 });
 
 it.each([
@@ -62,7 +73,7 @@ it.each([
     m.fetch.mockResolvedValue(new Response('<html>busy</html>', { status, headers: { 'Content-Type': type } }));
     const { fetchPublicJson, isPublicMetadataUnavailable } = await import('./public-metadata');
     await expect(fetchPublicJson(EQUITY_SOURCE_ROUTES.tseCompanies)).rejects.toThrow(`Public metadata HTTP ${status}`);
-    expect(isPublicMetadataUnavailable()).toBe(false);
+    expect(isPublicMetadataUnavailable(EQUITY_SOURCE_ROUTES.tseCompanies)).toBe(false);
 });
 
 it('counts body wait in its deadline and cancels the owned reader', async () => {

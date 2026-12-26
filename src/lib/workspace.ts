@@ -641,7 +641,7 @@ export const BLOCK_META: Record<
         defaultSize: { w: 8, h: 14, minW: 6, minH: 8 },
     },
     etfprem: {
-        label: 'ETF 溢價排行',
+        label: 'ETF 折溢價排行',
         description: '全部 ETF 的市價對預估淨值折溢價排行（證交所 MIS），可依類型、成交值篩選，點一列換連動商品',
         category: 'market',
         pinnable: false,
