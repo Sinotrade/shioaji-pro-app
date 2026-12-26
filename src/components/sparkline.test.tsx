@@ -3,10 +3,13 @@
 import { createElement, type ComponentProps } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { QUOTA_RECHECK_MS } from '../lib/quote-quota';
 import type { ContractBase } from '../lib/types/contract';
 import { Sparkline } from './sparkline';
 
 const mocks = vi.hoisted(() => ({ kbars: vi.fn(), usKbars: vi.fn(), retry: vi.fn((..._a: unknown[]) => () => {}), usage: vi.fn(), snapshot: vi.fn(), quote: vi.fn() }));
+const apiBase = vi.hoisted(() => vi.fn<() => string>());
+vi.mock('../lib/runtime', () => ({ getApiBase: apiBase }));
 vi.mock('../lib/stream', () => ({ getQuote: mocks.quote }));
 vi.mock('../lib/market-snapshot-store', () => ({ getMarketSnapshot: mocks.snapshot }));
 vi.mock('../lib/history-retry', () => ({ OPEN_GRACE_S: 300, scheduleRetry: mocks.retry }));
@@ -67,8 +70,10 @@ describe('Sparkline', () => {
     };
     const el = (props: ComponentProps<typeof Sparkline>) => createElement('div', null, [createElement(Sparkline, { key: 0, ...props })]);
 
-    beforeEach(() => {
+    beforeEach(({ task }) => {
         line = null;
+        // 假時鐘會往回跳，各案例用不同的伺服器，避免沿用別案的流量快取。
+        apiBase.mockReturnValue(task.id);
         mocks.kbars.mockReset();
         mocks.usKbars.mockReset();
         mocks.retry.mockClear();
@@ -262,9 +267,75 @@ describe('Sparkline', () => {
                     ['2026-12-24 23:59:00', 9], ['2026-12-25 00:01:00', 11]));
             await mount({ contract: c }, { contract: c });
             expect(line).toEqual({ points: 4, color: '--up' });
-            expect(mocks.kbars.mock.calls.map(call => call.slice(1))).toEqual([
+            expect(mocks.kbars.mock.calls.map(call => call.slice(1, 3))).toEqual([
                 ['2026-12-25', '2026-12-27'], ['2026-12-24', '2026-12-24'],
             ]);
+        });
+        const dawn = bars(['2026-12-25 00:01:00', 11], ['2026-12-25 05:00:00', 12]);
+        const evening = bars(['2026-12-24 23:59:00', 10]);
+        const pendingNight = async (code: string) => {
+            vi.setSystemTime(new Date('2026-12-26T07:00:00+08:00'));
+            let finish!: (k: typeof evening) => void;
+            mocks.kbars.mockResolvedValueOnce(dawn).mockReturnValueOnce(new Promise(r => { finish = r; }));
+            const c = contract(code, 'FUT');
+            await mount({ contract: c });
+            return { c, complete: (k = evening) => act(async () => { finish(k); }) };
+        };
+        it('先畫凌晨段，前一晚補查回來才接到前面', async () => {
+            const { complete } = await pendingNight('TXFSLOW');
+            const partial = line;
+            await complete();
+            expect(partial).toEqual({ points: 2, color: '--up' });
+            expect(line).toEqual({ points: 3, color: '--up' });
+            expect(mocks.kbars.mock.calls[1]![3]?.timeoutMs).toBeLessThan(10_000);
+        });
+        it('卸載後補查才遇到流量用完，不再登記重查', async () => {
+            const { complete } = await pendingNight('TXFUNMOUNT');
+            mocks.usage.mockResolvedValue({ connections: 1, bytes: 100, limit_bytes: 100, remaining_bytes: 0 });
+            act(() => renderer!.unmount());
+            await complete(bars());
+            expect(vi.getTimerCount()).toBe(0);
+        });
+        it.each(['換商品', '換伺服器'])('%s後，晚到的前一晚資料不改寫走勢', async change => {
+            const { c, complete } = await pendingNight('TXFLATE' + change);
+            if (change === '換伺服器') apiBase.mockReturnValue('server-b');
+            mocks.kbars.mockResolvedValue(kbars([9, 8, 7, 6], '2026-12-25 13:45:00'));
+            act(() => renderer!.update(el({ contract: change === '換商品' ? contract('TXFOTHER', 'FUT') : c })));
+            await dwell();
+            await complete();
+            expect(line).toEqual({ points: 4, color: '--down' });
+        });
+        it('補查期間切走又切回同一商品，只接一次前一晚', async () => {
+            const { c, complete } = await pendingNight('TXFBACK');
+            act(() => renderer!.update(el({ contract: contract('TXFAWAY', 'FUT') })));
+            act(() => renderer!.update(el({ contract: c })));
+            await dwell();
+            await complete();
+            expect(line?.points).toBe(3);
+        });
+        it('補查空白且流量用完：保留凌晨段，恢復後重查', async () => {
+            vi.setSystemTime(new Date('2026-12-26T11:00:00+08:00'));
+            mocks.usage.mockResolvedValueOnce({ connections: 1, bytes: 100, limit_bytes: 100, remaining_bytes: 0 })
+                .mockResolvedValue({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 });
+            mocks.kbars.mockResolvedValueOnce(dawn).mockResolvedValueOnce(bars())
+                .mockResolvedValueOnce(dawn).mockResolvedValueOnce(evening);
+            await mount({ contract: contract('TXFQUOTA', 'FUT') });
+            expect(line?.points).toBe(2);
+            expect(mocks.kbars).toHaveBeenCalledTimes(2);
+            await act(async () => { await vi.advanceTimersByTimeAsync(QUOTA_RECHECK_MS); });
+            await dwell();
+            expect(line?.points).toBe(3);
+        });
+        it('流量用完時不把不完整夜盤當成五分鐘內可沿用的結果', async () => {
+            vi.setSystemTime(new Date('2026-12-26T12:00:00+08:00'));
+            mocks.usage.mockResolvedValue({ connections: 1, bytes: 100, limit_bytes: 100, remaining_bytes: 0 });
+            mocks.kbars.mockResolvedValueOnce(dawn).mockResolvedValueOnce(bars())
+                .mockResolvedValueOnce(dawn).mockResolvedValueOnce(evening);
+            const c = contract('TXFCACHE', 'FUT');
+            await mount({ contract: c });
+            act(() => renderer!.unmount());
+            await mount({ contract: c });
+            expect(line?.points).toBe(3);
         });
         it('補前一晚失敗仍畫凌晨的走勢，不繼續重查', async () => {
             vi.setSystemTime(new Date('2026-12-26T10:00:00+08:00'));
@@ -322,6 +393,35 @@ describe('Sparkline', () => {
                 act(() => renderer!.update(el({ contract: c, last: 110, reference: 100 })));
                 await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
                 expect(line).toEqual({ points: 4, color: '--up' });
+            });
+            it('本機慢幾秒，14:59:58 已收到夜盤第一筆，之後同價仍換段', async () => {
+                const c = contract('TXFCLOCK', 'FUT');
+                await open('2026-12-04T14:58:58', down, { contract: c, last: 90 });
+                mocks.quote.mockReturnValue({ tick: { date: '2026-12-04', time: '15:00:01', close: '110' } });
+                act(() => renderer!.update(el({ contract: c, last: 110, reference: 100 })));
+                await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+                expect(line?.color).toBe('--down');
+                await act(async () => { await vi.advanceTimersByTimeAsync(30 * 60_000); });
+                expect(line).toEqual({ points: 2, color: '--up' });
+            });
+            it('14:30 補到日盤最後價，夜盤開盤後直到同價成交才換段', async () => {
+                const c = contract('TXFSAME', 'FUT');
+                await open('2026-12-04T14:29:00', down, { contract: c, last: 90 });
+                mocks.snapshot.mockReturnValue(snap('2026-12-04T13:45:00', 110, 10));
+                act(() => renderer!.update(el({ contract: c, last: 110, reference: 100 })));
+                await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000); });
+                expect(line?.color).toBe('--down');
+                mocks.quote.mockReturnValue({ tick: { date: '2026-12-04', time: '15:00:01', close: '110' } });
+                await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+                expect(line).toEqual({ points: 2, color: '--up' });
+            });
+            it('連續月換月後，新月份第一筆前不拿別名留下的舊成交補線尾', async () => {
+                const c = { ...contract('TXFR1', 'FUT'), target_code: 'TXFL6' };
+                const tick = { code: c.code, date: '2026-12-04', time: '13:44:59', close: '110', price_chg: '10' };
+                mocks.quote.mockImplementation(code => code === c.code ? { tick } : undefined);
+                mocks.snapshot.mockReturnValue(snap('2026-12-04T13:44:10', 90, -10));
+                await open('2026-12-04T14:56:00', [down[0]!, ['2026-12-04 13:44:00', 90]], { contract: c });
+                expect(line).toEqual({ points: 2, color: '--down' });
             });
             it('結算日提早收盤，夜盤時間才補到日盤快照仍畫日盤', async () => {
                 const c = { ...contract('TXOEND', 'OPT'), last_trading_date: '2026-12-16' };
