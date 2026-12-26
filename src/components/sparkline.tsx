@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { queueVisibleLoad, useOnScreen } from '../hooks/use-visible-load';
+import { marketTime } from '../lib/display-book';
 import { OPEN_GRACE_S, scheduleRetry } from '../lib/history-retry';
 import { CLOSE_GRACE, futuresHoursOf, pickIntradayWindow, sessionKindOf, sessionNow, sessionWindowFor } from '../lib/intraday-session';
 import { windowQuoteReference } from '../lib/limit-state';
@@ -15,7 +16,9 @@ import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { checkQuoteQuota, onQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import { fetchKbars } from '../lib/shioaji';
+import { getQuote } from '../lib/stream';
 import { useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
+import { realTrade } from '../lib/trial-frame';
 import type { ContractBase } from '../lib/types/contract';
 import { fetchUsKbars, isUsHistoryUnavailable } from '../lib/us/us-history';
 import { usMarketPhase } from '../lib/us/us-session-view';
@@ -51,6 +54,8 @@ const cache = new Map<string, CacheEntry>();
 const isUs = (contract: ContractBase) => contract.region === 'US';
 /** 商品所在市場現在的牆鐘秒（台股台北、美股紐約），與 K 棒時間同一種編碼 */
 const wallNow = (contract: ContractBase) => sessionNow(sessionKindOf(contract));
+/** 台股報價轉成與 K 棒相同的台北牆鐘秒數 */
+const quoteTime = (date?: string, time?: string) => marketTime(date, time) / 1000 + 8 * 3600;
 
 /** 台股 time 那個時段的起點，界線取在休市中間。期貨、選擇權的日盤與夜盤各一段，跨午夜的夜盤算前一天 */
 function sessionFrom(contract: ContractBase, time: number): number {
@@ -84,12 +89,25 @@ async function fetchLatestSession(contract: ContractBase, lookBack: boolean): Pr
     // 從前一個平日到明天：涵蓋週末、週一開盤前與期貨夜盤
     const weekday = new Date(nowWallClockUtc() * 1000).getUTCDay();
     const days = lookBack ? LOOK_BACK_DAYS : weekday === 0 ? 2 : weekday === 1 ? 3 : 1;
-    const k = await fetchKbars(contract, dateStrOffset(days), dateStrOffset(-1));
+    const since = dateStrOffset(days);
+    const k = await fetchKbars(contract, since, dateStrOffset(-1));
     const last = k.datetime[k.datetime.length - 1] ?? '';
     const end = last ? wallClockToUtc(last) : 0;
     const start = sessionFrom(contract, end);
     const closes = k.Close.filter((c, i) => c && wallClockToUtc(k.datetime[i]!) > start);
-    return { closes, end };
+    // 平日休市時可能只查到前一晚的凌晨段。只補被起日截斷的最新夜盤，不重抓已查過的日期。
+    const win = sessionWindowFor(sessionKindOf(contract), end - CLOSE_GRACE);
+    if (!closes.length || !win.night || win.start >= wallClockToUtc(since)) return { closes, end };
+    const first = wallClockToUtc(k.datetime[0]!);
+    if (first < wallClockToUtc(since)) return { closes, end };
+    const day = new Date(win.start * 1000).toISOString().slice(0, 10);
+    const prev = await fetchKbars(contract, day, day).catch(() => null);
+    if (!prev) return { closes, end };
+    const head = prev.Close.filter((c, i) => {
+        const t = wallClockToUtc(prev.datetime[i]!);
+        return c && t > win.start && t < first;
+    });
+    return { closes: head.concat(closes), end };
 }
 
 /** 同代碼的股票與指數、不同伺服器、換月後的連續月各是各的 */
@@ -177,8 +195,8 @@ export function Sparkline({
     const source = useRef<string>(undefined);
     /** 換月或換伺服器後還留在行情 store 的前一個價格，不畫在新的走勢上 */
     const held = useRef<number>(undefined);
-    /** 畫面上那個時段的參考價，換時段後還要用 */
-    const own = useRef({ from: 0, reference: 0 });
+    /** 畫面上那個時段的參考價與最後報價，換時段後還要用 */
+    const own = useRef<{ from: number; reference: number; last?: number }>({ from: 0, reference: 0 });
 
     useEffect(() => {
         setPts([]);
@@ -205,6 +223,17 @@ export function Sparkline({
             // 開著 App 換了時段（過一夜、週末、期貨日夜盤）：重新畫，不接在上一段後面
             const gap = newSession(contract, end.current, now);
             if (gap && !traded) return;
+            const kind = sessionKindOf(contract);
+            if (gap && futuresHoursOf(kind)) {
+                // 分段界線在休市中間。新盤尚未開，或只是補到開盤前的成交，都不能清掉上一段。
+                const win = sessionWindowFor(kind, now);
+                if (now < win.start) return;
+                const tick = realTrade(getQuote(contract.code));
+                const snapshot = getMarketSnapshot(contract);
+                const at = tick && Number(tick.close) === v ? quoteTime(tick.date, tick.time)
+                    : snapshot?.close === v ? quoteTime(snapshot.datetime) : NaN;
+                if (at < win.start) return;
+            }
             if (traded) end.current = now;
             setPts((p) => (gap ? [v] : [...p, v]));
         }, 60_000);
@@ -276,19 +305,33 @@ export function Sparkline({
             const stale = newSession(contract, end.current, wallNow(contract));
             // 線還是上一個時段的，傳進來的參考價卻可能已經換新（試撮時）：用那個時段自己的，不知道就不畫參考線
             let base = reference;
+            let tail = !stale && Number.isFinite(last) && last !== held.current ? last : undefined;
             if (!isUs(contract) && end.current > 0) {
                 const from = sessionFrom(contract, end.current);
-                if (!stale) own.current = { from, reference: reference ?? 0 };
+                if (!stale) own.current = { from, reference: reference ?? 0, last: tail };
                 else {
-                    const win = sessionWindowFor(sessionKindOf(contract), end.current - CLOSE_GRACE);
-                    base = windowQuoteReference(contract, win, { snapshot: getMarketSnapshot(contract) })
-                        ?? (own.current.from === from && own.current.reference || undefined);
+                    const kind = sessionKindOf(contract);
+                    const win = sessionWindowFor(kind, end.current - CLOSE_GRACE);
+                    const snapshot = getMarketSnapshot(contract);
+                    const saved = own.current.from === from ? own.current : undefined;
+                    const tick = futuresHoursOf(kind) ? realTrade(getQuote(contract.code)) : undefined;
+                    base = windowQuoteReference(contract, win, { snapshot, tick }) ?? (saved?.reference || undefined);
+                    // 收盤那根還沒發布：保留線尾，或用同一盤比 K 棒更新的最後成交補上。
+                    if (futuresHoursOf(kind) && end.current < win.end) {
+                        tail = saved?.last;
+                        let newest = end.current;
+                        const at = quoteTime(snapshot?.datetime);
+                        if (snapshot?.close && at > newest && at <= win.end + CLOSE_GRACE) {
+                            tail = snapshot.close;
+                            newest = at;
+                        }
+                        const traded = quoteTime(tick?.date, tick?.time);
+                        if (tick && traded >= newest && traded > end.current && traded <= win.end + CLOSE_GRACE) tail = Number(tick.close);
+                        if (!Number.isFinite(tail) || tail === pts.at(-1) || tail === held.current) tail = undefined;
+                    }
                 }
             }
-            const all =
-                last !== undefined && Number.isFinite(last) && !stale && last !== held.current
-                    ? [...pts, last]
-                    : pts;
+            const all = tail !== undefined ? [...pts, tail] : pts;
             // downsample at draw time so loaded and appended points stay evenly spaced
             const step = Math.max(1, all.length / MAX_POINTS);
             const data = all.filter((_, i) => i === all.length - 1 || i % step < 1);

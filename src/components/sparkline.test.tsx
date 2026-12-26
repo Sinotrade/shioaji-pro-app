@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase } from '../lib/types/contract';
 import { Sparkline } from './sparkline';
 
-const mocks = vi.hoisted(() => ({ kbars: vi.fn(), usKbars: vi.fn(), retry: vi.fn((..._a: unknown[]) => () => {}), usage: vi.fn(), snapshot: vi.fn() }));
+const mocks = vi.hoisted(() => ({ kbars: vi.fn(), usKbars: vi.fn(), retry: vi.fn((..._a: unknown[]) => () => {}), usage: vi.fn(), snapshot: vi.fn(), quote: vi.fn() }));
+vi.mock('../lib/stream', () => ({ getQuote: mocks.quote }));
 vi.mock('../lib/market-snapshot-store', () => ({ getMarketSnapshot: mocks.snapshot }));
 vi.mock('../lib/history-retry', () => ({ OPEN_GRACE_S: 300, scheduleRetry: mocks.retry }));
 vi.mock('../lib/api', () => ({ apiGet: mocks.usage }));
@@ -72,6 +73,7 @@ describe('Sparkline', () => {
         mocks.usKbars.mockReset();
         mocks.retry.mockClear();
         mocks.snapshot.mockReset();
+        mocks.quote.mockReset();
         mocks.usage.mockReset().mockRejectedValue(new Error('503'));
         startVisible = true;
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: new Date('2026-12-04T09:01:00+08:00') });
@@ -248,6 +250,35 @@ describe('Sparkline', () => {
             return line?.points;
         };
 
+        it.each([
+            ['TXFHOL', 'FUT', '15:01'],
+            ['TGFHOL', 'FUT', '17:26'],
+            ['TXOHOL', 'OPT', '15:01'],
+        ])('%s：週五休市，週六只補週四一天，不混入日盤或重複午夜的 K 棒', async (code, type, first) => {
+            vi.setSystemTime(new Date('2026-12-26T07:00:00+08:00'));
+            const c = contract(code, type);
+            mocks.kbars.mockResolvedValueOnce(bars(['2026-12-25 00:01:00', 11], ['2026-12-25 05:00:00', 12]))
+                .mockResolvedValueOnce(bars(['2026-12-24 13:45:00', 99], [`2026-12-24 ${first}:00`, 10],
+                    ['2026-12-24 23:59:00', 9], ['2026-12-25 00:01:00', 11]));
+            await mount({ contract: c }, { contract: c });
+            expect(line).toEqual({ points: 4, color: '--up' });
+            expect(mocks.kbars.mock.calls.map(call => call.slice(1))).toEqual([
+                ['2026-12-25', '2026-12-27'], ['2026-12-24', '2026-12-24'],
+            ]);
+        });
+        it('補前一晚失敗仍畫凌晨的走勢，不繼續重查', async () => {
+            vi.setSystemTime(new Date('2026-12-26T10:00:00+08:00'));
+            mocks.kbars.mockResolvedValueOnce(bars(['2026-12-25 00:01:00', 11], ['2026-12-25 05:00:00', 12]))
+                .mockRejectedValueOnce(new Error('timeout'));
+            await mount({ contract: contract('TXFPART', 'FUT') });
+            expect(mocks.kbars).toHaveBeenCalledTimes(2);
+            expect(line?.points).toBe(2);
+            expect(mocks.retry).not.toHaveBeenCalled();
+        });
+        it('起日有凌晨的 K 棒，最新時段已是日盤就不補查', async () => {
+            expect(await drawn('TXFONCE', '2026-12-05T10:00:00', [...night.slice(1), ...day])).toBe(2);
+            expect(mocks.kbars).toHaveBeenCalledTimes(1);
+        });
         it('日盤不含凌晨的夜盤', async () => {
             expect(await drawn('TXFDAY', '2026-12-04T13:50:00', [...night, ...day])).toBe(2);
         });
@@ -257,6 +288,7 @@ describe('Sparkline', () => {
         });
         it('凌晨的夜盤從前一晚開始', async () => {
             expect(await drawn('TXFLATE', '2026-12-04T05:00:30', [['2026-12-03 13:45:00', 9], ...night])).toBe(3);
+            expect(mocks.kbars).toHaveBeenCalledTimes(1);
         });
         it('日盤到 16:15 的商品，15:00 後仍是同一段', async () => {
             expect(await drawn('TGFDAY', '2026-12-04T15:30:00', [...night, ...day, ['2026-12-04 15:30:00', 6]], { underlying_kind: 'C' })).toBe(3);
@@ -279,6 +311,57 @@ describe('Sparkline', () => {
                 await mount(props);
             };
 
+            it.each([
+                ['TXFLAG', '13:44', '14:35'],
+                ['TGFLAG', '16:14', '17:00'],
+            ])('%s：收盤後才補到價格，夜盤開盤前不能清掉日盤', async (code, minute, now) => {
+                const c = contract(code, 'FUT');
+                await open(`2026-12-04T${now}:00`, [['2026-12-04 09:00:00', 97], ['2026-12-04 12:00:00', 90],
+                    [`2026-12-04 ${minute}:00`, 95]], { contract: c, last: 95 });
+                mocks.snapshot.mockReturnValue(snap(`2026-12-04T${minute}:59`, 110, 10));
+                act(() => renderer!.update(el({ contract: c, last: 110, reference: 100 })));
+                await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+                expect(line).toEqual({ points: 4, color: '--up' });
+            });
+            it('結算日提早收盤，夜盤時間才補到日盤快照仍畫日盤', async () => {
+                const c = { ...contract('TXOEND', 'OPT'), last_trading_date: '2026-12-16' };
+                await open('2026-12-16T15:10:00', [['2026-12-16 09:00:00', 95], ['2026-12-16 13:29:00', 90]], { contract: c, last: 90 });
+                mocks.snapshot.mockReturnValue(snap('2026-12-16T13:30:00', 110, 10));
+                act(() => renderer!.update(el({ contract: c, last: 110, reference: 100 })));
+                await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+                expect(line).toEqual({ points: 3, color: '--up' });
+            });
+            it('剛收盤少最後一根，夜盤試撮仍保留日盤的現價與漲跌方向', async () => {
+                const c = contract('TXFTAIL', 'FUT');
+                await open('2026-12-04T13:46:00', [['2026-12-04 09:00:00', 95], ['2026-12-04 13:44:00', 90]],
+                    { contract: c, last: 110, reference: 100 });
+                expect(line).toEqual({ points: 3, color: '--up' });
+                vi.setSystemTime(new Date('2026-12-04T14:56:00+08:00'));
+                act(() => renderer!.update(el({ contract: c, reference: 120 })));
+                expect(line).toEqual({ points: 3, color: '--up' });
+            });
+            it('同一分鐘較早的快照不能蓋掉最後成交，試撮也不算成交', async () => {
+                const c = contract('TXFTICK', 'FUT');
+                const trade = { date: '2026-12-04', time: '13:44:59', close: '110', price_chg: '10' };
+                mocks.snapshot.mockReturnValue(snap('2026-12-04T13:44:10', 90, -10));
+                mocks.quote.mockReturnValue({ tick: trade });
+                await open('2026-12-04T13:46:00', [['2026-12-04 09:00:00', 95], ['2026-12-04 13:44:00', 90]],
+                    { contract: c, last: 110, reference: 100 });
+                vi.setSystemTime(new Date('2026-12-04T14:56:00+08:00'));
+                mocks.quote.mockReturnValue({ tick: { ...trade, time: '14:56:00', close: '80', simtrade: true }, lastTrade: trade });
+                act(() => renderer!.update(el({ contract: c, reference: 120 })));
+                expect(line).toEqual({ points: 3, color: '--up' });
+            });
+            it('夜盤成交不能補到日盤，滿一分鐘後另起新線', async () => {
+                const c = contract('TXFNEXT', 'FUT');
+                await open('2026-12-04T13:46:00', down, { contract: c, last: 90, reference: 100 });
+                vi.setSystemTime(new Date('2026-12-04T15:01:00+08:00'));
+                mocks.snapshot.mockReturnValue(snap('2026-12-04T15:00:59', 110, 10));
+                act(() => renderer!.update(el({ contract: c, last: 110, reference: 100 })));
+                expect(line).toEqual({ points: 2, color: '--down' });
+                await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+                expect(line).toEqual({ points: 2, color: '--up' });
+            });
             it('夜盤試撮時才打開：用日盤的快照推', async () => {
                 mocks.snapshot.mockReturnValue(snap('2026-12-04T13:44:59', 90, -10));
                 await open('2026-12-04T14:56:00', down, { contract: contract('TXFTRIAL', 'FUT'), reference: 80 });
@@ -415,6 +498,7 @@ describe('Sparkline', () => {
             ['夏令 盤中', '2026-07-01T09:35:00-04:00', '2026-07-01'],
             ['冬令 開盤前', '2026-12-04T09:25:00-05:00', '2026-12-03'],
             ['冬令 盤中', '2026-12-04T09:35:00-05:00', '2026-12-04'],
+            ['台北已跨日', '2026-12-05T01:30:00+08:00', '2026-12-04'],
             ['盤後', '2026-12-04T17:00:00-05:00', '2026-12-04'],
             ['夜盤', '2026-12-07T22:00:00-05:00', '2026-12-07'],
             ['週日', '2026-12-06T10:00:00-05:00', '2026-12-04'],
