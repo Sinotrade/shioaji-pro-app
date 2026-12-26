@@ -160,6 +160,40 @@ describe('subscribeTradeReports', () => {
         expect(unsigned.signed).toBe(false);
     });
 
+    it.each(['health', 'dispatch'] as const)('notifies once if /info is lost again during %s before the queued recheck', async stage => {
+        function changeMode(simulation: boolean | undefined) {
+            mocks.simulation = simulation;
+            mocks.version += 1;
+            mocks.modeChanged!();
+        }
+        mocks.accounts.mockResolvedValue([stock]);
+        mocks.health.mockResolvedValue(health('NotSubscribed'));
+        const pending = deferred();
+        if (stage === 'health') {
+            mocks.health.mockImplementationOnce(() => pending.promise.then(() => health('NotSubscribed')));
+        } else {
+            mocks.subscribe.mockImplementationOnce(async () => {
+                await pending.promise;
+                throw Object.assign(new Error('模式已變更'), { subscriptionNotStarted: true });
+            });
+        }
+        const run = subscribeTradeReports();
+        await vi.waitFor(() => expect(stage === 'health' ? mocks.health : mocks.subscribe).toHaveBeenCalledOnce());
+        changeMode(false);
+        changeMode(undefined);
+        pending.resolve();
+        await expect(run).rejects.toThrow('模式已變更');
+        expect(mocks.accounts).toHaveBeenCalledOnce();
+        expect(mocks.subscribe).toHaveBeenCalledTimes(stage === 'health' ? 0 : 1);
+        expect(mocks.notify).toHaveBeenCalledOnce();
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
+
+        mocks.subscribe.mockClear();
+        changeMode(false);
+        await vi.waitFor(() => expect(mocks.subscribe.mock.calls).toEqual([[stock]]));
+        expect(mocks.notify).toHaveBeenCalledOnce();
+    });
+
     it('rechecks the remaining accounts without repeating an accepted subscription', async () => {
         mocks.simulation = true;
         const removed = { ...stock, account_id: 'removed' };
