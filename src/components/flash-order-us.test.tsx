@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
     observe: vi.fn(),
     notify: vi.fn(),
     confirm: vi.fn(),
-    selectedIntl: null as unknown,
+    selectedIntl: undefined as unknown,
     selectAccount: vi.fn(),
 }));
 const { H, H2, S } = vi.hoisted(() => {
@@ -31,7 +31,7 @@ const { H, H2, S } = vi.hoisted(() => {
 });
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => mocks.quote, useTradingLive: () => mocks.live }));
 vi.mock('../lib/account-store', () => {
-    const state = () => ({ loaded: true, accounts: [S, H, H2], selectedStock: S, selectedFutures: null, selectedIntl: mocks.selectedIntl ?? H });
+    const state = () => ({ loaded: true, accounts: [S, H, H2], selectedStock: S, selectedFutures: null, selectedIntl: mocks.selectedIntl === undefined ? H : mocks.selectedIntl });
     return { ensureAccounts: () => undefined, selectAccount: mocks.selectAccount, useAccounts: state, getAccountState: state, subscribeAccounts: () => () => undefined };
 });
 vi.mock('../hooks/use-us-snapshot', async importOriginal => ({ ...(await importOriginal<object>()), useUsSnapshot: () => mocks.snap }));
@@ -258,14 +258,14 @@ it('follows the global Intl selection and its picker selects globally, like the 
     try {
         await render();
         const select = () => view.root.find(n => n.type === 'select' && n.props['aria-label'] === '美股閃電下單帳戶');
-        expect(select().props.value).toBe(`${H.broker_id}-${H.account_id}`);
-        await act(async () => { select().props.onChange({ target: { value: `${H2.broker_id}-${H2.account_id}` } }); });
+        expect(select().props.value).toBe('0');
+        await act(async () => { select().props.onChange({ target: { value: '1' } }); });
         expect(mocks.selectAccount).toHaveBeenCalledWith(H2);
         // dock 選了 H2（selectAccount → selectedIntl）：面板跟著全域選擇
         mocks.selectedIntl = H2;
         await act(async () => { view.update(createElement(FlashOrder, { contract: aapl } as never)); });
-        expect(select().props.value).toBe(`${H2.broker_id}-${H2.account_id}`);
-    } finally { mocks.selectedIntl = null; }
+        expect(select().props.value).toBe('1');
+    } finally { mocks.selectedIntl = undefined; }
 });
 
 it('sending and cancelling hold the 一般／閃電 switch until answered', async () => {
@@ -291,4 +291,13 @@ it('sending and cancelling hold the 一般／閃電 switch until answered', asyn
     expect(holds.count).toBe(1);
     await act(async () => { cancelled(new Error('refused')); });
     expect(holds.count).toBe(0);
+});
+
+it('cannot arm without an H selection (#762)', async () => {
+    mocks.selectedIntl = null;
+    try {
+        await render();
+        expect(button('啟用閃電下單').props.disabled).toBe(true);
+        expect(text(view.root)).toContain('請選擇帳戶');
+    } finally { mocks.selectedIntl = undefined; }
 });

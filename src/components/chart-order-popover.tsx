@@ -40,7 +40,7 @@ export interface ChartOrderAccountView {
 
 export function chartAccountLabel(view: ChartOrderAccountView): string {
     if (view.missing) return '（固定帳戶已不可用）';
-    if (!view.active) return '（無可用帳戶）';
+    if (!view.active) return '請選擇帳戶';
     return view.following ? `跟隨主畫面 ${view.short(view.active)}` : view.short(view.active);
 }
 
@@ -327,15 +327,20 @@ export function OrderSettingsPanel({
                     <select
                         className={styles.select}
                         aria-label={`${layout.title.replace('設定', '')}帳號`}
-                        value={settings.accountKey ?? FOLLOW}
-                        onChange={e => set({ accountKey: e.target.value === FOLLOW ? undefined : e.target.value })}
+                        value={account.following ? FOLLOW : account.active ? String(account.eligible.indexOf(account.active)) : ''}
+                        onChange={e => {
+                            const value = e.target.value;
+                            const chosen = account.eligible[Number(value)];
+                            if (value === FOLLOW) set({ accountKey: undefined });
+                            else if (value && chosen) set({ accountKey: flashAccountKey(chosen) });
+                        }}
                     >
                         <option value={FOLLOW}>
-                            {account.following && account.active ? `跟隨主畫面 ${account.short(account.active)}` : '跟隨主畫面'}
+                            {account.following ? chartAccountLabel(account) : '跟隨主畫面'}
                         </option>
-                        {account.missing && settings.accountKey && <option value={settings.accountKey}>帳戶不可用</option>}
-                        {account.eligible.map(a => (
-                            <option key={flashAccountKey(a)} value={flashAccountKey(a)}>{account.long(a)}</option>
+                        {account.missing && settings.accountKey && <option value='' disabled>請選擇帳戶</option>}
+                        {account.eligible.map((a, i) => (
+                            <option key={flashAccountKey(a)} value={i}>{account.long(a)}</option>
                         ))}
                     </select>
                 </div>

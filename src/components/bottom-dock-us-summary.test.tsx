@@ -96,14 +96,14 @@ describe('Intl account scope (#502)', () => {
         };
     });
 
-    it('lists Intl accounts with the [美] tag and an H: key that never collides with the same-number stock account', async () => {
+    it('distinguishes same-number H and S accounts without putting account numbers in option values', async () => {
         await mount();
         const options = scopeSelect().findAllByType('option').map(o => [o.props.value, text(o)]);
         expect(options).toEqual([
             ['', '全部帳戶'],
-            ['9A95-0000001', '[證] 9A95-0000001'],
-            ['H:9A95-0000001', '[美] 9A95-0000001'],
-            ['H:9A95-0000002', '[美] 9A95-0000002'],
+            [0, '[證] 9A95-0000001'],
+            [1, '[美] 9A95-0000001'],
+            [2, '[美] 9A95-0000002'],
         ]);
     });
 
@@ -111,7 +111,7 @@ describe('Intl account scope (#502)', () => {
         await mount();
         expect(tabText('持倉')).toBe('持倉 Positions [3]');
         expect(tabText('委託')).toBe('委託 Orders [2/3]');
-        await pick('H:9A95-0000001');
+        await pick('1');
         expect(m.selectAccount).toHaveBeenCalledWith(H);
         expect(tabText('持倉')).toBe('持倉 Positions [1]');
         expect(tabText('委託')).toBe('委託 Orders [1/2]');
@@ -128,7 +128,7 @@ describe('Intl account scope (#502)', () => {
 
     it('selecting a stock account hides US rows, counters and the USD summary', async () => {
         await mount();
-        await pick('9A95-0000001');
+        await pick('0');
         expect(m.selectAccount).toHaveBeenCalledWith(S);
         expect(tabText('持倉')).toBe('持倉 Positions [1]');
         expect(tabText('委託')).toBe('委託 Orders [0/0]');
@@ -162,7 +162,7 @@ describe('Intl account scope (#502)', () => {
         m.twQuery = { updatedAt: null, error: null, needsReconcile: false, reasons: [] };
         await mount();
         expect(tabText('持倉')).toBe('持倉 Positions [3+]');
-        await pick('H:9A95-0000001');
+        await pick('1');
         expect(tabText('持倉')).toBe('持倉 Positions [1]');
         expect(tabText('委託')).toBe('委託 Orders [1/2]');
         expect(m.panes.positions!.initialStatus).toBe('ready');
@@ -183,7 +183,7 @@ describe('Intl account scope (#502)', () => {
         await mount();
         expect(status()).toContain('待對帳');
         expect(status()).toContain(at(twTime));
-        await pick('H:9A95-0000001');
+        await pick('1');
         expect(status()).toBe(`即時估算 · 查詢 ${at(usPosTime)}`);
         await clickTab('委託');
         expect(status()).toBe(`即時回報 · 查詢 ${at(usOrdTime)}`);
@@ -201,4 +201,16 @@ describe('Intl account scope (#502)', () => {
         await act(async () => view!.update(createElement(BottomDock, { positions: [twPos] as never, trades: [], onTradesChanged: vi.fn(), onSelectCode: vi.fn() })));
         expect(status()).toBe('即時估算 · 尚未查詢');
     });
+});
+
+it('does not widen a missing individual scope to all accounts (#762)', async () => {
+    await mount();
+    await pick('1');
+    await clickTab('帳務');
+    m.accounts = [S, H2];
+    await act(async () => { view!.update(createElement(BottomDock, { positions: [twPos] as never, trades: [], onTradesChanged: vi.fn(), onSelectCode: vi.fn() })); });
+    expect(text(view!.root)).toContain('請選擇帳戶');
+    expect(text(view!.root)).not.toContain('台股帳務');
+    expect(text(view!.root)).not.toContain('美股帳務');
+    expect(text(view!.root)).not.toContain('+100,000');
 });

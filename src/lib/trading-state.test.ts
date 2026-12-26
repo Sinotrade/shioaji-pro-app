@@ -1147,6 +1147,9 @@ describe('shared trading state with isolated broker fixtures', () => {
         mocks.margin.mockResolvedValue({ equity: 300 });
         vi.advanceTimersByTime(1500);
         await act(async () => { await store.refreshTradingState('account'); });
+        // The store mock has no selected account. Keep per-account funds only (#762).
+        expect(store.getTradingState().balance).toBeUndefined();
+        expect(store.getTradingState().margin).toBeUndefined();
         const before = store.getTradingState().funds!;
         expect(before.map(f => f.account.account_id)).toEqual(['a', 'b', 'f']);
         expect(before.map(f => f.balance?.acc_balance ?? f.margin?.equity)).toEqual([100, 200, 300]);

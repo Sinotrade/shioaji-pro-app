@@ -11,7 +11,10 @@ import { canTrade } from './account-tradable';
 import { useSyncExternalStore } from 'react';
 import { fetchAccounts } from './shioaji';
 import type { Account } from './types/portfolio';
-import { knownServerInfo, subscribeServerInfo } from './server-info-store';
+import { hashPerson } from './server-adoption';
+import { getApiBase } from './runtime';
+import { isChildWindow } from './window-role';
+import { knownServerInfo, lastConfirmedMode, subscribeServerInfo } from './server-info-store';
 
 const STORAGE_KEY = 'sj-pro-accounts-selected';
 
@@ -43,25 +46,76 @@ function keyOf(a: Account) {
     return `${a.broker_id}-${a.account_id}`;
 }
 
-function loadSelection(): { stock?: string; futures?: string; intl?: string } {
+type Market = 'stock' | 'futures' | 'intl';
+type Selection = Partial<Record<Market, string>>;
+type Saved = Selection & { person?: string; simulation?: boolean; byLogin?: Record<string, Selection> };
+
+// Only the server's confirmed login and mode distinguish account sets. A new
+// port, instance id or disjoint list alone cannot establish a new login.
+let person: string | undefined;
+let simulation = knownServerInfo()?.simulation;
+let listMode: boolean | undefined;
+const choices = new Map<string, Selection>();
+let missing = new Set<Market>();
+let pendingEdits: Selection = {};
+
+function scope(mode: boolean | undefined) {
+    return [person, mode].join(':');
+}
+
+function loadSelection(): Saved {
     try {
-        return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') ?? {};
     } catch {
         return {};
     }
 }
 
-function persistSelection() {
-    localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-            stock: state.selectedStock ? keyOf(state.selectedStock) : undefined,
-            futures: state.selectedFutures
-                ? keyOf(state.selectedFutures)
-                : undefined,
-            intl: state.selectedIntl ? keyOf(state.selectedIntl) : undefined,
-        }),
-    );
+function savedPick(saved: Saved, mode: boolean | undefined): Selection {
+    const scoped = saved.byLogin?.[scope(mode)];
+    if (scoped) return scoped;
+    const different = (person && saved.person && person !== saved.person)
+        || (mode !== undefined && saved.simulation !== undefined && mode !== saved.simulation);
+    // Legacy choices have no identity. Never discard them just because
+    // the selected account isn't in this response.
+    if (different) return {};
+    return { stock: saved.stock, futures: saved.futures, intl: saved.intl };
+}
+
+function selection(): Selection {
+    const mode = lastConfirmedMode();
+    const key = scope(mode);
+    const current = choices.get(key);
+    if (current) return current;
+    const saved = loadSelection();
+    // A first /info response may follow several account reads. Carry over
+    // the window's choice unless the saved login was for a different mode.
+    const pending = choices.get(scope(undefined));
+    const pick = pending && !saved.byLogin?.[key] && (saved.simulation === undefined || saved.simulation === mode)
+        ? { ...pending } : { ...savedPick(saved, mode) };
+    if (mode !== undefined && pending) {
+        choices.delete(scope(undefined));
+        if (Object.keys(pendingEdits).length) {
+            Object.assign(pick, pendingEdits);
+            persistSelection(pendingEdits);
+            pendingEdits = {};
+        }
+    }
+    choices.set(key, pick);
+    return pick;
+}
+
+function persistSelection(change: Selection) {
+    // Merge just this explicit choice, preserving the other markets even
+    // when a different window has selected one of them since our last read.
+    const saved = loadSelection();
+    const mode = lastConfirmedMode();
+    const pick = { ...savedPick(saved, mode), ...change };
+    // Keep the most recent choice for this login while /info is pending.
+    const byLogin = { ...saved.byLogin, [scope(mode)]: pick, [scope(undefined)]: pick };
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...pick, person, simulation: mode, byLogin }));
+    } catch { /* the in-memory choice remains authoritative */ }
 }
 
 let inflight: Promise<void> | null = null;
@@ -70,74 +124,76 @@ let inflight: Promise<void> | null = null;
 let fetching: Promise<Account[]> | null = null;
 function fetchShared(): Promise<Account[]> {
     if (!fetching) {
-        fetching = fetchAccounts().finally(() => {
+        const base = getApiBase();
+        fetching = fetchAccounts().then(async all => {
+            const id = all[0]?.person_id;
+            const owner = id && all.every(a => a.person_id === id) ? await hashPerson(id) : null;
+            if (base !== getApiBase()) throw new Error('查詢期間伺服器模式已變更，已丟棄回應；請重新更新');
+            if (owner && person !== owner) {
+                person = owner;
+                pendingEdits = {};
+                missing.clear();
+            }
+            return all;
+        }).finally(() => {
             fetching = null;
         });
     }
     return fetching;
 }
 
-// This window's in-memory choice wins while that account is still listed
-// and tradable; the saved selection only fills a type with no usable pick:
-// letting storage win on every re-read (each trade-report re-subscription)
-// would silently switch the order account to whatever ANOTHER window saved.
-function apply(all: Account[]) {
-    const tradable = all.filter(canTrade);
-    const stocks = tradable.filter((a) => a.account_type === 'S');
-    const futures = tradable.filter((a) => a.account_type === 'F');
-    const intl = tradable.filter((a) => a.account_type === 'H');
-    // Keep the current usable pick; otherwise apply the saved choice, then
-    // the first tradable account. This also handles late server mode info.
-    const current = (picked: Account | null, pool: Account[]) =>
-        picked ? pool.find((a) => keyOf(a) === keyOf(picked)) : undefined;
-    const saved = loadSelection();
+// Keep this window's intended account even when it cannot currently be
+// selected. Re-reading storage on each subscription could silently pick an
+// account saved by another window.
+function apply(all: Account[], fresh = true) {
+    if (!all.length && state.accounts.length) return;
+    const mode = lastConfirmedMode();
+    if (fresh || listMode === undefined) listMode = mode;
+    const pick = selection();
+    const nextMissing = new Set<Market>();
+    // A saved mode may not be this login's mode. Block substitution now,
+    // but wait for /info before announcing that the account is gone.
+    const waitingForMode = mode === undefined && loadSelection().simulation !== undefined;
+    const resolve = (market: Market, type: string) => {
+        const wanted = pick[market];
+        const listed = wanted && all.find(a => a.account_type === type && keyOf(a) === wanted);
+        if (listed && canTrade(listed)) return listed;
+        if (wanted && (!listed || missing.has(market))) {
+            if (all.length && !waitingForMode) nextMissing.add(market);
+            return null;
+        }
+        // Still listed but unsigned: retain the existing signing policy.
+        // A mode change can re-evaluate the previous list before the new
+        // one arrives. Never remember a default from that provisional list.
+        const first = all.find(a => a.account_type === type && canTrade(a));
+        if (first && !wanted && mode === listMode) pick[market] = keyOf(first);
+        return first ?? null;
+    };
     state = {
         accounts: all,
-        selectedStock:
-            current(state.selectedStock, stocks) ??
-            stocks.find((a) => keyOf(a) === saved.stock) ??
-            stocks[0] ??
-            null,
-        selectedFutures:
-            current(state.selectedFutures, futures) ??
-            futures.find((a) => keyOf(a) === saved.futures) ??
-            futures[0] ??
-            null,
-        selectedIntl:
-            current(state.selectedIntl, intl) ??
-            intl.find((a) => keyOf(a) === saved.intl) ??
-            intl[0] ??
-            null,
+        selectedStock: resolve('stock', 'S'),
+        selectedFutures: resolve('futures', 'F'),
+        selectedIntl: resolve('intl', 'H'),
         loaded: true,
-        loadError: false,
+        loadError: fresh ? false : state.loadError,
     };
+    if (!isChildWindow() && [...nextMissing].some(market => !missing.has(market))) {
+        // trade imports the account store too. Keep module initialization independent.
+        void import('./trade').then(({ notify }) => notify({
+            kind: 'warn', title: '原本選的帳戶目前不在名單中，請重新選擇', body: '',
+        }));
+    }
+    missing = nextMissing;
 }
 
-let simulation = knownServerInfo()?.simulation === true;
-let simulationSelection: { stock?: string; futures?: string; intl?: string } | undefined;
 const stopServerInfo = subscribeServerInfo(() => {
-    const next = knownServerInfo()?.simulation === true;
+    const next = knownServerInfo()?.simulation;
     if (next === simulation) return;
-    if (simulation) {
-        simulationSelection = {
-            stock: state.selectedStock ? keyOf(state.selectedStock) : undefined,
-            futures: state.selectedFutures ? keyOf(state.selectedFutures) : undefined,
-            intl: state.selectedIntl ? keyOf(state.selectedIntl) : undefined,
-        };
-    }
     simulation = next;
     if (state.loaded) {
-        const loadError = state.loadError;
-        if (next && simulationSelection) {
-            state = {
-                ...state,
-                selectedStock: state.accounts.find(a => a.account_type === 'S' && keyOf(a) === simulationSelection!.stock) ?? state.selectedStock,
-                selectedFutures: state.accounts.find(a => a.account_type === 'F' && keyOf(a) === simulationSelection!.futures) ?? state.selectedFutures,
-                selectedIntl: state.accounts.find(a => a.account_type === 'H' && keyOf(a) === simulationSelection!.intl) ?? state.selectedIntl,
-            };
-        }
-        apply(state.accounts);
-        state = { ...state, loadError };
+        // Eligibility changed even though the wire rows didn't. Invalidate
+        // menus memoized on the account array.
+        apply([...state.accounts], false);
     } else {
         state = { ...state };
     }
@@ -189,22 +245,15 @@ export function refreshAccounts(): Promise<void> {
 }
 
 export function selectAccount(account: Account) {
-    // Production and unknown modes require signing; simulation does not.
-    if (!canTrade(account)) return;
-    if (account.account_type === 'S') {
-        state = { ...state, selectedStock: account };
-    } else if (account.account_type === 'F') {
-        state = { ...state, selectedFutures: account };
-    } else if (account.account_type === 'H') {
-        state = { ...state, selectedIntl: account };
-    }
-    // Chosen while the mode is unknown: it must not be undone by the choice
-    // remembered from before once the mode turns out to be simulation again.
-    if (simulationSelection && knownServerInfo()?.simulation === undefined) {
-        const type = account.account_type === 'S' ? 'stock' : account.account_type === 'F' ? 'futures' : 'intl';
-        simulationSelection = { ...simulationSelection, [type]: keyOf(account) };
-    }
-    persistSelection();
+    const market = account.account_type === 'S' ? 'stock' : account.account_type === 'F' ? 'futures'
+        : account.account_type === 'H' ? 'intl' : null;
+    if (!market || !state.accounts.some(a => a.account_type === account.account_type
+        && keyOf(a) === keyOf(account) && canTrade(a))) return;
+    const id = keyOf(account);
+    selection()[market] = id;
+    if (lastConfirmedMode() === undefined) pendingEdits[market] = id;
+    persistSelection({ [market]: id });
+    apply(state.accounts, false);
     emit();
 }
 
@@ -212,8 +261,7 @@ export function getAccountState(): AccountState {
     return state;
 }
 
-// the account to use for a contract/account type — undefined means
-// "let the server pick its default". Only returns a tradable account.
+// Undefined means no usable selection. Never send to a server default.
 export function accountFor(type: 'S' | 'F' | 'H'): Account | undefined {
     const acc = type === 'S' ? state.selectedStock : type === 'F' ? state.selectedFutures : state.selectedIntl;
     return acc && canTrade(acc) ? acc : undefined;

@@ -12,13 +12,14 @@ const m = vi.hoisted(() => ({
     snap: null as unknown,
     session: undefined as string | undefined,
     quoteKeys: [] as (string | null)[],
+    missing: false,
     accounts: [
         { account_type: 'S', broker_id: '9A95', account_id: '0000001', signed: true, person_id: 'P', username: 'u' },
         { account_type: 'H', broker_id: '9A95', account_id: '0000001', signed: true, person_id: 'P', username: 'u' },
     ],
 }));
 vi.mock('../lib/account-store', () => {
-    const state = () => ({ accounts: m.accounts, selectedStock: m.accounts[0], selectedFutures: null, selectedIntl: m.accounts.find(a => a.account_type === 'H') ?? null, loaded: true });
+    const state = () => ({ accounts: m.accounts, selectedStock: m.accounts[0], selectedFutures: null, selectedIntl: m.missing ? null : m.accounts.find(a => a.account_type === 'H') ?? null, loaded: true });
     return { useAccounts: state, getAccountState: state, selectAccount: vi.fn(), subscribeAccounts: () => () => {} };
 });
 vi.mock('../lib/account-tradable', () => ({ canTrade: (a: { signed: boolean }) => a.signed }));
@@ -259,4 +260,13 @@ it('shows the extended-session icon (aria-label 盤後) instead of text', async 
     } finally {
         m.session = undefined;
     }
+});
+
+it('does not fall back to the only remaining H account (#762)', async () => {
+    m.missing = true;
+    try {
+        await mount();
+        expect(all()).toContain('請選擇帳戶');
+        expect(view.root.findByType('select').props.value).toBe('');
+    } finally { m.missing = false; }
 });

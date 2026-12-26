@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+let missing = false;
 const F = { account_type: 'F', broker_id: 'b', account_id: '9804567', person_id: '', signed: true, username: '' };
 const TXF = { code: 'TXFJ6', name: '臺股期貨', security_type: 'FUT', exchange: 'TAIFEX', tick: 1, target_code: 'TXFJ6', multiplier: 200 };
 
@@ -13,7 +14,7 @@ const STK = { code: '2330', name: '台積電', security_type: 'STK', exchange: '
 const m = vi.hoisted(() => ({ add: vi.fn(), group: vi.fn(), bracket: vi.fn(), contract: null as unknown, state: null as unknown, quote: { tick: { close: 48212 } } as unknown }));
 vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.add, addTriggerGroup: m.group }));
 vi.mock('../lib/contracts-cache', () => ({ useContract: (c: string | null) => c ? (m.contract ?? TXF) : undefined, ensureContract: async () => m.contract ?? TXF }));
-vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [F, S], selectedFutures: F, selectedStock: S }) }));
+vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: [F, S], selectedFutures: missing ? null : F, selectedStock: S }) }));
 vi.mock('../lib/account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../lib/privacy', () => ({ usePrivacyMode: () => true, usePrivacyMoney: () => false, maskMoney: (t: string) => t,
     maskAccountId: (id: string) => `•••••${id.slice(-2)}` }));
@@ -575,4 +576,14 @@ describe('NewConditionalDialog', () => {
             expect(roleOf()).toBe('entry');
         });
     });
+});
+
+it('requires a choice instead of creating a trigger on the first account (#762)', async () => {
+    missing = true;
+    const r = render();
+    try {
+        await type(r, '觸發價', '47900');
+        expect(button(r, '建立').props.disabled).toBe(true);
+        expect(text(r.root)).toContain('請選擇帳戶');
+    } finally { missing = false; act(() => r.unmount()); }
 });

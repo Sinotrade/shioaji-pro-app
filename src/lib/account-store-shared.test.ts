@@ -6,6 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { fetchAccounts } = vi.hoisted(() => ({ fetchAccounts: vi.fn() }));
 vi.mock('./shioaji', () => ({ fetchAccounts }));
 
+const notify = vi.hoisted(() => vi.fn());
+vi.mock('./trade', () => ({ notify }));
+
 const store = new Map<string, string>();
 (globalThis as { localStorage?: unknown }).localStorage = {
     getItem: (k: string) => store.get(k) ?? null,
@@ -14,7 +17,7 @@ const store = new Map<string, string>();
     clear: () => store.clear(),
 };
 
-const account = { account_type: 'S', broker_id: 'b', account_id: 'a', person_id: 'p', signed: true, username: 'u' };
+const account = { account_type: 'S', broker_id: 'b', account_id: 'a', person_id: 'A123456789', signed: true, username: 'u' };
 
 let mod: typeof import('./account-store');
 let info: typeof import('./server-info-store');
@@ -22,6 +25,7 @@ beforeEach(async () => {
     vi.resetModules();
     store.clear();
     fetchAccounts.mockReset();
+    notify.mockClear();
     mod = await import('./account-store');
     info = await import('./server-info-store');
 });
@@ -140,7 +144,7 @@ describe('shared account read', () => {
         expect(mod.getAccountState().selectedStock).toEqual(account);
     });
 
-    it('falls back when the selected account is gone or no longer signed', async () => {
+    it('keeps the signing fallback for an account still listed but no longer signed', async () => {
         const a2 = { ...account, account_id: 'a2' };
         fetchAccounts.mockResolvedValue([account, a2]);
         await mod.loadAccountsShared();
@@ -194,4 +198,195 @@ describe('H (複委託) accounts', () => {
         expect(mod.accountFor('S')).toBe(s);
         expect(JSON.parse(store.get('sj-pro-accounts-selected')!).intl).toBe('b-h2');
     });
+});
+
+describe('missing selection (#762)', () => {
+    const other = { ...account, account_id: 'other' };
+    const read = async (...list: typeof account[]) => {
+        fetchAccounts.mockResolvedValue(list);
+        await mod.loadAccountsShared();
+    };
+    it.each(['S', 'F', 'H'] as const)('never substitutes another %s and restores the fresh account', async type => {
+        const a = { ...account, account_type: type };
+        const b = { ...other, account_type: type };
+        await read(a, b);
+        mod.selectAccount(b);
+        await read(a);
+        expect.soft(mod.accountFor(type)).toBeUndefined();
+        await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
+        await read(a);
+        const back = { ...b };
+        await read(a, back);
+        expect(mod.accountFor(type)).toBe(back);
+        expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'warn', title: '原本選的帳戶目前不在名單中，請重新選擇', body: '' });
+    });
+
+    it('keeps the missing choice across another market pick and restart, unless explicitly replaced', async () => {
+        const f = { ...account, account_type: 'F' };
+        await read(account, other, f);
+        mod.selectAccount(other);
+        await read(account, f);
+        mod.selectAccount(f);
+        vi.resetModules();
+        mod = await import('./account-store');
+        await read(account, f);
+        expect(mod.accountFor('S')).toBeUndefined();
+        await read(account, other, f);
+        expect(mod.accountFor('S')).toBe(other);
+        await read(account, f);
+        mod.selectAccount(account);
+        await read(other, account, f);
+        expect(mod.accountFor('S')).toBe(account);
+    });
+
+    it('keeps the first default while missing, even when another window saves a different choice', async () => {
+        await read(account);
+        store.set('sj-pro-accounts-selected', JSON.stringify({ stock: 'b-other' }));
+        await read(other);
+        expect(mod.accountFor('S')).toBeUndefined();
+        await read(other, account);
+        expect(mod.accountFor('S')).toBe(account);
+    });
+
+    it('does not treat a failed or empty refresh as removal', async () => {
+        await read(account);
+        fetchAccounts.mockRejectedValue(new Error('offline'));
+        await mod.refreshAccounts();
+        expect(mod.accountFor('S')).toBe(account);
+        await read();
+        expect(mod.accountFor('S')).toBe(account);
+        expect(mod.getAccountState().accounts).toEqual([account]);
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('does not assume a legacy selection belongs to another login', async () => {
+        store.set('sj-pro-accounts-selected', JSON.stringify({ stock: 'b-other' }));
+        await read(account);
+        expect(mod.accountFor('S')).toBeUndefined();
+    });
+
+    it('separates confirmed login identities and restores each choice on return', async () => {
+        const second = { ...account, person_id: 'B123456789', account_id: 'second' };
+        await read(account, other);
+        mod.selectAccount(other);
+        await read(second);
+        expect(mod.accountFor('S')).toBe(second);
+        mod.selectAccount(second);
+        await read(account, other);
+        expect(mod.accountFor('S')).toBe(other);
+        expect(store.get('sj-pro-accounts-selected')).not.toContain(second.person_id);
+    });
+});
+
+it('keeps separate choices for known simulation and production across restart (#762)', async () => {
+    const other = { ...account, account_id: 'other' };
+    const mode = (simulation: boolean) => info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo);
+    mode(true);
+    fetchAccounts.mockResolvedValue([account, other]);
+    await mod.loadAccountsShared();
+    mod.selectAccount(other);
+    mode(false);
+    mod.selectAccount(account);
+    vi.resetModules();
+    mod = await import('./account-store');
+    info = await import('./server-info-store');
+    await mod.loadAccountsShared();
+    mode(true);
+    expect(mod.accountFor('S')).toBe(other);
+    mode(false);
+    expect(mod.accountFor('S')).toBe(account);
+});
+
+it('does not pin a default from the previous mode before the new list arrives', async () => {
+    const mode = (simulation: boolean) => info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo);
+    mode(true);
+    fetchAccounts.mockResolvedValue([account]);
+    await mod.loadAccountsShared();
+    mod.selectAccount(account);
+    mode(false);
+    const production = { ...account, account_id: 'production' };
+    fetchAccounts.mockResolvedValue([production]);
+    await mod.loadAccountsShared();
+    expect(mod.accountFor('S')).toBe(production);
+});
+
+it('first mode discovery must not forget a missing in-memory default', async () => {
+    fetchAccounts.mockResolvedValue([account]);
+    await mod.loadAccountsShared();
+    fetchAccounts.mockResolvedValue([{ ...account, account_id: 'other' }]);
+    await mod.loadAccountsShared();
+    info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo);
+    expect(mod.accountFor('S')).toBeUndefined();
+});
+
+it('a manual change in another window survives saving a different market here', async () => {
+    const f = { ...account, account_type: 'F' };
+    fetchAccounts.mockResolvedValue([account, f]);
+    await mod.loadAccountsShared();
+    store.set('sj-pro-accounts-selected', JSON.stringify({ stock: 'b-other' }));
+    mod.selectAccount(f);
+    expect(mod.accountFor('S')).toBe(account);
+    expect(JSON.parse(store.get('sj-pro-accounts-selected')!).stock).toBe('b-other');
+});
+
+it('a new choice before the first mode response wins over a saved mode-specific choice', async () => {
+    const mode = () => info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+    const other = { ...account, account_id: 'other' };
+    mode();
+    fetchAccounts.mockResolvedValue([account, other]);
+    await mod.loadAccountsShared();
+    mod.selectAccount(account);
+    vi.resetModules();
+    mod = await import('./account-store');
+    info = await import('./server-info-store');
+    await mod.loadAccountsShared();
+    mod.selectAccount(other);
+    mode();
+    expect(mod.accountFor('S')).toBe(other);
+    vi.resetModules();
+    mod = await import('./account-store');
+    info = await import('./server-info-store');
+    mode();
+    await mod.loadAccountsShared();
+    expect(mod.accountFor('S')).toBe(other);
+});
+
+it('does not mistake a production selection for a simulation choice when mode arrives late', async () => {
+    const mode = (simulation: boolean) => info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo);
+    const other = { ...account, account_id: 'other' };
+    mode(false);
+    fetchAccounts.mockResolvedValue([account, other]);
+    await mod.loadAccountsShared();
+    mod.selectAccount(other);
+    vi.resetModules();
+    mod = await import('./account-store');
+    info = await import('./server-info-store');
+    fetchAccounts.mockResolvedValue([account]);
+    await mod.loadAccountsShared();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    mode(true);
+    expect(mod.accountFor('S')).toBe(account);
+    expect(notify).not.toHaveBeenCalled();
+});
+
+it('does not assume a different login when the new list lacks a person id', async () => {
+    const other = { ...account, account_id: 'other' };
+    fetchAccounts.mockResolvedValue([account, other]);
+    await mod.loadAccountsShared();
+    mod.selectAccount(other);
+    fetchAccounts.mockResolvedValue([{ ...account, person_id: '' }]);
+    await mod.loadAccountsShared();
+    expect(mod.accountFor('S')).toBeUndefined();
+    await mod.loadAccountsShared();
+    expect(mod.accountFor('S')).toBeUndefined();
+});
+
+it('remembers the first tradable account even when it became eligible only after /info', async () => {
+    fetchAccounts.mockResolvedValue([{ ...account, signed: false }]);
+    await mod.loadAccountsShared();
+    info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+    expect(mod.accountFor('S')?.account_id).toBe('a');
+    fetchAccounts.mockResolvedValue([{ ...account, account_id: 'other', signed: false }]);
+    await mod.loadAccountsShared();
+    expect(mod.accountFor('S')).toBeUndefined();
 });

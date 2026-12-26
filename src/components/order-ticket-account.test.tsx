@@ -14,7 +14,7 @@ const h = vi.hoisted(() => {
 });
 const accounts = h.accounts as Account[];
 vi.mock('../lib/account-store', () => {
-    const state = () => ({ accounts: m.dropped ? h.accounts.filter(a => !a.account_id.endsWith(m.selected)) : h.accounts, selectedStock: null, selectedFutures: h.accounts.find(a => a.account_id.endsWith(m.selected)) ?? null, loaded: true });
+    const state = () => ({ accounts: m.selected === 'gone' ? h.accounts.slice(0, 1) : m.dropped ? h.accounts.filter(a => !a.account_id.endsWith(m.selected)) : h.accounts, selectedStock: null, selectedFutures: h.accounts.find(a => a.account_id.endsWith(m.selected)) ?? null, loaded: true });
     return { useAccounts: state, getAccountState: state, selectAccount: vi.fn(), subscribeAccounts: () => () => {} };
 });
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
@@ -214,4 +214,13 @@ it('refuses when the quantity is changed while the mode is being asked', async (
     await act(async () => { answered(); await sending; });
     expect(m.future).not.toHaveBeenCalled();
     expect(feedback()).toContain('委託內容已變更');
+});
+
+it('keeps the account menu available with one remaining choice and disables sending (#762)', async () => {
+    m.selected = 'gone';
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    const prompts = view.root.findAllByType('button').filter(b => text(b).includes('請選擇帳戶'));
+    expect(prompts.some(b => b.props.disabled)).toBe(true);
+    await act(async () => { prompts.find(b => !b.props.disabled)!.props.onClick(); });
+    expect(view.root.findAllByType('button').some(b => text(b).includes('[期]'))).toBe(true);
 });

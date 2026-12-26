@@ -140,7 +140,7 @@ it('an account switch midway never cancels the other account’s orders, and dis
     await arm();
     await act(async () => { cell('buy').props.onClick(); });
     // the panel moves to account B while A's cancels are still waiting
-    await act(async () => { view.root.findByType('select').props.onChange({ target: { value: 'S:BR:B' } }); });
+    await act(async () => { view.root.findByType('select').props.onChange({ target: { value: '1' } }); });
     await act(async () => { release(); });
     expect(cancelled()).toEqual(['a-buy-1', 'a-buy-2']);
     // B is not armed yet: clicking sends nothing

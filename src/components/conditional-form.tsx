@@ -63,8 +63,10 @@ function useTarget(initial: ContractInfo | null) {
     const accounts = useMemo(() => marketAccounts(demo ? DEMO_ACCOUNTS : state.accounts, futures), [demo, state.accounts, futures]);
     const preferred = futures ? state.selectedFutures : state.selectedStock;
     const [accountId, setAccountId] = useState<string | null>(null);
-    const account = accounts.find(a => accountKey(a) === accountId)
-        ?? accounts.find(a => preferred && accountKey(a) === accountKey(preferred)) ?? accounts[0] ?? null;
+    const chosen = accountId?.startsWith(futures ? 'F:' : 'S:') ? accountId : null;
+    const preferredId = preferred && accountKey(preferred);
+    const account = chosen ? accounts.find(a => accountKey(a) === chosen) ?? null
+        : demo ? accounts[0] ?? null : accounts.find(a => accountKey(a) === preferredId) ?? null;
     const resolve = (raw: string) => {
         const c = raw.trim().toUpperCase();
         if (!c || c === resolved) return;
@@ -134,10 +136,14 @@ function TargetRows({ target }: { target: Target }) {
                 {target.accounts.length === 0 ? (
                     <span className={styles.tone.err}>沒有可下單的{target.futures ? '期貨' : '證券'}帳戶</span>
                 ) : (
-                    <select className={styles.select} aria-label='帳戶' value={target.account ? accountKey(target.account) : ''}
-                        onChange={e => target.setAccountId(e.target.value)}>
-                        {target.accounts.map(a => (
-                            <option key={accountKey(a)} value={accountKey(a)}>
+                    <select className={styles.select} aria-label='帳戶' value={target.account ? String(target.accounts.indexOf(target.account)) : ''}
+                        onChange={e => {
+                            const a = target.accounts[Number(e.target.value)];
+                            if (e.target.value && a) target.setAccountId(accountKey(a));
+                        }}>
+                        {!target.account && <option value='' disabled>請選擇帳戶</option>}
+                        {target.accounts.map((a, i) => (
+                            <option key={accountKey(a)} value={i}>
                                 {a.account_type === 'F' ? '[期]' : '[證]'} {maskAccountId(a.account_id, priv)}
                             </option>
                         ))}
@@ -371,7 +377,7 @@ function commonProblem(target: Target): string | null {
     if (!c || target.resolved !== target.code.trim().toUpperCase()) return '請先選擇商品（輸入代碼後按 Enter）';
     // 股票與權證（WRT）走證券帳戶，期權走期貨帳戶；權證規則由觸價引擎與括號單把關
     if (!contractMarket(c.security_type)) return '此商品不支援條件單';
-    if (!target.account) return `沒有可下單的${target.futures ? '期貨' : '證券'}帳戶`;
+    if (!target.account) return target.accounts.length ? '請選擇帳戶' : `沒有可下單的${target.futures ? '期貨' : '證券'}帳戶`;
     return null;
 }
 

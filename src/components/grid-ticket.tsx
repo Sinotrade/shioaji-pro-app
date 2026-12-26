@@ -777,11 +777,12 @@ export function GridTicket({
                         styles.execBtn[side === 'Buy' ? 'buy' : 'sell']
                     }
                     style={{ flex: 1 }}
-                    disabled={!armed || busy || last === null || !live}
+                    disabled={!armed || busy || last === null || !live || !shownAccount}
                     onClick={() => void layGrid()}
                 >
                     {!live
                         ? '⚠ 未連線'
+                        : !shownAccount ? '請選擇帳戶'
                         : waitingOdd
                           ? '等待零股行情'
                           : waitingTrade
@@ -802,7 +803,7 @@ export function GridTicket({
 
             <button
                 className={flash.followBtn[follow ? 'on' : 'off']}
-                disabled={!armed}
+                disabled={!armed || (!follow && !shownAccount)}
                 title='價格移動時自動撤舊補新，維持與現價的相對距離'
                 onClick={() => setFollow((f) => !f)}
             >

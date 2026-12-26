@@ -980,11 +980,12 @@ export function ComboTicket() {
 
             <button
                 className={styles.execBtn[armed ? 'armed' : action === 'Buy' ? 'buy' : 'sell']}
-                disabled={busy || !ready || !live}
+                disabled={busy || !ready || !live || !selectedFutures}
                 onClick={execute}
             >
                 {!live
                     ? '⚠ 行情或交易狀態未連線，暫停下單'
+                    : !selectedFutures ? '請選擇帳戶'
                     : busy
                       ? '傳送中…'
                       : armed
@@ -1008,7 +1009,7 @@ export function ComboTicket() {
                 />
                 <button
                     className={styles.seg[watchOn ? 'on' : 'off']}
-                    disabled={!ready || !watchPrice}
+                    disabled={!ready || !watchPrice || (!watchOn && !selectedFutures)}
                     title={`組合${action === 'Buy' ? '賣價跌至' : '買價漲至'}目標時自動送 IOC（最多 ${MAX_ATTEMPTS} 次，間隔 ${COOLDOWN_MS / 1000}s）`}
                     onClick={() => {
                         setAttempts(0);

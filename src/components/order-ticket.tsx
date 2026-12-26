@@ -679,6 +679,7 @@ function TwOrderTicket({
         (a) => canTrade(a) && a.account_type === (isFutures ? 'F' : 'S'),
     );
     const multi = routable.length >= 2;
+    const canPick = multi || (!activeAccount && routable.length > 0);
     const production = simulation === false;
     const modeUnknown = typeof simulation !== 'boolean';
 
@@ -737,6 +738,7 @@ function TwOrderTicket({
     };
 
     const executeSplit = async () => {
+        if (!activeAccount) return;
         if (!splitArmed) {
             setSplitArmed(true);
             setFeedback(null);
@@ -938,32 +940,32 @@ function TwOrderTicket({
 
     return (
         <div className={styles.body}>
-                {activeAccount && (
+                {(activeAccount || canPick) && (
                     <div className={styles.chipRow} ref={chipRef}>
                         <button
                             className={
                                 styles.acctChip[
                                     production
-                                        ? multi
+                                        ? canPick
                                             ? 'dangerMulti'
                                             : 'dangerSingle'
-                                        : multi
+                                        : canPick
                                           ? 'multi'
                                           : 'single'
                                 ]
                             }
                             onClick={
-                                multi
+                                canPick
                                     ? () => setAcctMenuOpen((v) => !v)
                                     : undefined
                             }
-                            title={`下單帳號 ${maskName(activeAccount.username, priv)}${
+                            aria-expanded={canPick ? acctMenuOpen : undefined}
+                            title={activeAccount ? `下單帳號 ${maskName(activeAccount.username, priv)}${
                                 production ? '（正式環境）' : modeUnknown ? '（環境未確認）' : ''
-                            }${multi ? ' — 點擊切換（與帳務查詢同步）' : ''}`}
+                            }${multi ? ' — 點擊切換（與帳務查詢同步）' : ''}` : undefined}
                         >
-                            {acctTag} {activeAccount.broker_id}-
-                            {maskAccountId(activeAccount.account_id, priv)}
-                            {multi && <ChevronDown size={11} />}
+                            {activeAccount ? `${acctTag} ${activeAccount.broker_id}-${maskAccountId(activeAccount.account_id, priv)}` : '請選擇帳戶'}
+                            {canPick && <ChevronDown size={11} />}
                         </button>
                         {production && (
                             <span className={styles.prodTag}>正式</span>
@@ -975,7 +977,7 @@ function TwOrderTicket({
                             <div className={styles.acctMenu}>
                                 {routable.map((a) => {
                                     const on =
-                                        acctKey(a) === acctKey(activeAccount);
+                                        acctKey(a) === activeAccountKey;
                                     return (
                                         <button
                                             key={acctKey(a)}
@@ -1634,10 +1636,11 @@ function TwOrderTicket({
                             ]
                         }
                         onClick={executeSplit}
-                        disabled={splitBusy || !live || !splitValid}
+                        disabled={splitBusy || !live || !activeAccount || !splitValid}
                     >
                         {!live
                             ? '⚠ 行情或交易狀態未連線，暫停下單'
+                            : !activeAccount ? '請選擇帳戶'
                             : splitBusy
                               ? '傳送中…'
                               : splitArmed
@@ -1656,10 +1659,11 @@ function TwOrderTicket({
                             ]
                         }
                         onClick={execute}
-                        disabled={busy || qty < 1 || !live}
+                        disabled={busy || qty < 1 || !live || !activeAccount}
                     >
                         {!live
                             ? '⚠ 行情或交易狀態未連線，暫停下單'
+                            : !activeAccount ? '請選擇帳戶'
                             : busy
                               ? '傳送中…'
                               : armed

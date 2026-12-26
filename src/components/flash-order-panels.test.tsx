@@ -74,7 +74,7 @@ it('scopes positions, working orders, cancels and sends to each panel\'s own acc
 
 it('switching one panel changes only that panel, never the other or the app-wide selection', async () => {
     await act(async () => { view = create(render()); });
-    await act(async () => { select(panels()[1]).props.onChange({ target: { value: 'F:BR:12345A' } }); });
+    await act(async () => { select(panels()[1]).props.onChange({ target: { value: '0' } }); });
     expect(onChange[1]).toHaveBeenCalledWith({ F: 'F:BR:12345A' });
     expect(onChange[0]).not.toHaveBeenCalled();
     expect(mocks.selected).toBe('A');
@@ -98,7 +98,7 @@ it('a panel without a saved account follows the app-wide selection and shows it 
     mocks.selected = 'B';
     await act(async () => { view.update(render()); });
     expect(text(panels()[0])).toContain('多 5');
-    expect(select(p2).props.value).toBe('F:BR:12345B');
+    expect(select(p2).props.value).toBe('1');
 });
 
 it('masks the position quantity with the money privacy toggle, like the positions panel (#85 B-3)', async () => {
@@ -114,7 +114,7 @@ it('a saved account that disappears is shown unavailable, not replaced by the gl
     keys = [{ F: 'F:BR:gone' }, { F: 'F:BR:12345B' }];
     await act(async () => { view = create(render()); });
     const p1 = panels()[0];
-    expect(text(select(p1))).toContain('帳戶不可用');
+    expect(text(select(p1))).toContain('請選擇帳戶');
     expect(text(p1)).not.toContain('多 3');
     expect(button(p1, '啟用閃電下單').props.disabled).toBe(true);
 });
@@ -211,7 +211,7 @@ it('a popout (followMain=false) uses only its pinned account and never follows t
     const pop = (k: FlashAccountKeys) => createElement(FlashOrder, { contract, trades, positions, accountKeys: k, onAccountKeysChange: onPop, followMain: false });
     await act(async () => { view = create(pop({ F: 'F:BR:12345B' })); });
     const sel = () => view.root.findByType('select');
-    expect(sel().props.value).toBe('F:BR:12345B');
+    expect(sel().props.value).toBe('1');
     expect(text(sel())).not.toContain('跟隨主畫面');
     expect(text(view.root)).toContain('多 5');
     mocks.selected = 'B';
@@ -222,7 +222,7 @@ it('a popout (followMain=false) uses only its pinned account and never follows t
     // the follow value is refused in a popout
     await act(async () => { sel().props.onChange({ target: { value: '__follow__' } }); });
     expect(onPop).not.toHaveBeenCalled();
-    await act(async () => { sel().props.onChange({ target: { value: 'F:BR:12345A' } }); });
+    await act(async () => { sel().props.onChange({ target: { value: '0' } }); });
     expect(onPop).toHaveBeenCalledWith({ F: 'F:BR:12345A' });
 });
 
@@ -255,4 +255,14 @@ it('shows 帳戶載入中 (not 帳戶不可用) until the account list has loade
     mocks.loaded = false;
     await act(async () => { view.update(createElement(FlashOrder, { contract, trades, positions, accountKeys: {}, onAccountKeysChange: vi.fn() })); });
     expect(text(view.root.findByType('select'))).toContain('跟隨主畫面（帳戶載入中）');
+});
+
+it('prompts when following a missing selection, leaving the other panel pinned (#762)', async () => {
+    keys = [{}, { F: 'F:BR:12345B' }];
+    mocks.selected = 'gone';
+    await act(async () => { view = create(render()); });
+    const [p1, p2] = panels();
+    expect(text(select(p1))).toContain('請選擇帳戶');
+    expect(button(p1, '啟用閃電下單').props.disabled).toBe(true);
+    expect(text(p2)).toContain('多 5');
 });
