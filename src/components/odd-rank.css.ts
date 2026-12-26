@@ -100,6 +100,8 @@ export const empty = style({ display: 'flex', justifyContent: 'center', padding:
 
 // 收盤集合競價的提示
 export const notice = style({ padding: `${vars.space[2]} ${edge}`, lineHeight: 1.5, color: vars.color.warningForeground, background: vars.color.warningBg });
+// 讀不到的提示：字在左、「重試」接在後面，放不下時「重試」換到下一行
+export const retryNotice = style({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: vars.space[3], rowGap: vars.space[2] });
 
 // 表格下面固定顯示的範圍與風險提醒，後面接「說明」。換行只斷在標點，每行差不多長，「說明」不會自己一行。
 // 上面不畫線：和最後一列之間有空白，已經分得開

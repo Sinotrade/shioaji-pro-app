@@ -42,6 +42,8 @@ export interface LastTrade {
 export const FRESH_MS = 60_000;
 /** 個股期貨成交比較少：5 分鐘內的成交才拿來比 */
 export const FUT_FRESH_MS = 5 * 60_000;
+/** 零股委賣一也要在市場時鐘 60 秒內更新過：面板不顯示委賣價，舊的委賣排上去看不出來 */
+export const ODD_FRESH_MS = 60_000;
 
 /** 'YYYY-MM-DD'（或 YYYY/MM/DD）＋'HH:MM:SS(.ffffff)'，台北時間 → epoch ms；格式不對回 NaN */
 export function tickTimeMs(date: string | undefined, time: string | undefined): number {
@@ -300,7 +302,7 @@ export interface CheapRow {
 type Stock = Pick<PoolEntry, 'code' | 'name' | 'exchange' | 'etf'>;
 
 /**
- * 零股比整股便宜：整股要在市場時鐘 60 秒內有成交、跟零股委賣同一個交易日；
+ * 零股比整股便宜：整股成交、零股委賣都要在市場時鐘 60 秒內，而且是同一個交易日；
  * 只留零股委賣比整股現價低的，便宜越多越前面（一樣多時委賣量大的在前），取前 limit 名。
  */
 export function rankCheap(stocks: readonly Stock[], ask: ReadonlyMap<string, OddAsk>, reg: ReadonlyMap<string, LastTrade>, clock: number, limit: number): CheapRow[] {
@@ -308,7 +310,7 @@ export function rankCheap(stocks: readonly Stock[], ask: ReadonlyMap<string, Odd
     for (const s of stocks) {
         const a = ask.get(s.code);
         const r = reg.get(s.code);
-        if (!a || !r || a.date !== r.date || !(clock - r.at <= FRESH_MS)) continue;
+        if (!a || !r || a.date !== r.date || !(clock - r.at <= FRESH_MS) || !(clock - a.at <= ODD_FRESH_MS)) continue;
         const pct = ((a.price - r.close) / r.close) * 100;
         if (!(pct < 0)) continue;
         out.push({ ...s, ask: a, ref: r, pct });
@@ -317,7 +319,7 @@ export function rankCheap(stocks: readonly Stock[], ask: ReadonlyMap<string, Odd
 }
 
 /**
- * 股期與零股正價差：股期要在市場時鐘 5 分鐘內有成交、跟零股委賣同一個交易日；
+ * 股期與零股正價差：股期要在市場時鐘 5 分鐘內有成交、零股委賣要在 60 秒內，而且是同一個交易日；
  * 只留股期現價比零股委賣高的，差越多越前面（一樣多時委賣量大的在前），取前 limit 名。
  */
 export function rankFutures(
@@ -333,7 +335,7 @@ export function rankFutures(
         const a = ask.get(s.code);
         const f = fut.get(s.code);
         const leg = futs.get(s.code);
-        if (!a || !f || !leg || a.date !== f.date || !(clock - f.at <= FUT_FRESH_MS)) continue;
+        if (!a || !f || !leg || a.date !== f.date || !(clock - f.at <= FUT_FRESH_MS) || !(clock - a.at <= ODD_FRESH_MS)) continue;
         const pct = ((f.close - a.price) / a.price) * 100;
         if (!(pct > 0)) continue;
         out.push({ ...s, ask: a, ref: f, pct, futName: leg.name });
@@ -363,6 +365,25 @@ export function twDate(ms: number): string {
 /** 台北時間 HH:MM:SS */
 export function twClock(ms: number): string {
     return Number.isFinite(ms) ? new Date(ms + 8 * 3_600_000).toISOString().slice(11, 19) : '';
+}
+
+/** 盤中超過這麼久（電腦時間）沒有收到新的一筆行情，就當作行情停住，排行先不列 */
+export const FEED_STALL_MS = 60_000;
+
+/** 行情是舊的：old＝最新一筆不是今天的；quiet＝今天的行情停住了 */
+export type FeedStale = 'old' | 'quiet';
+
+/**
+ * 盤中（9:00～13:25）的行情是不是舊的，用電腦時間判斷：行情自己的時間在整條行情停住時也跟著停，
+ * 拿它來比看不出來。seenAt＝最後一次看到新行情時的電腦時間（9:00 以前看到的從 9:00 算）。
+ * 其他時段、還沒有行情（dataDate 空的）回 null。
+ */
+export function feedStaleAt(now: number, dataDate: string, seenAt: number): FeedStale | null {
+    if (!dataDate || phaseAt(now) !== 'live') return null;
+    const today = twDate(now);
+    if (dataDate < today) return 'old';
+    const open = Date.parse(`${today}T09:00:00+08:00`);
+    return now - Math.max(seenAt, open) > FEED_STALL_MS ? 'quiet' : null;
 }
 
 // ── 更新頻率：排行多久重算一次（看得很花時可以放慢） ──

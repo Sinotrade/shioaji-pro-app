@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    FEED_STALL_MS,
     FRESH_MS,
     FUT_FRESH_MS,
     HOT_CODES_KEY,
     HOT_ODD_CODES,
+    ODD_FRESH_MS,
     buildPool,
+    feedStaleAt,
     loadHotCodes,
     netCheapPct,
     parseHotCodes,
@@ -186,6 +189,55 @@ describe('兩個排行', () => {
         const stale = new Map(fut);
         stale.set('2890', { close: 36.95, at: T - FUT_FRESH_MS - 1, date: D });
         expect(rankFutures(stocks, ask, stale, futs, T, 10).map((r) => r.code)).toEqual(['2330']);
+    });
+
+    it('舊的零股委賣不列：整股、股期還在成交，零股委賣超過 60 秒沒更新的（同一個交易日也一樣）兩個排行都不比', () => {
+        expect(ODD_FRESH_MS).toBe(60_000);
+        const old = new Map(ask);
+        old.set('2330', { price: 2120, volume: 420, at: T - ODD_FRESH_MS - 1, date: D }); // 一分鐘多以前的委賣
+        old.set('2890', { price: 36.7, volume: 3200, at: T - ODD_FRESH_MS, date: D }); // 剛好 60 秒：還算
+        expect(rankCheap(stocks, old, reg, T, 10).map((r) => r.code)).toEqual(['2890', '0050']);
+        // 一小時前的委賣也是同一個交易日：以前會排上去
+        old.set('2890', { price: 36.7, volume: 3200, at: T - 3_600_000, date: D });
+        expect(rankCheap(stocks, old, reg, T, 10).map((r) => r.code)).toEqual(['0050']);
+        const futs = stockFutMap([
+            { code: 'CDFR1', target_code: 'CDFL6', spec_kind: 'stock_fut', underlying_code: '2330', multiplier: 2000, name: '台積電期' },
+            { code: 'DHFR1', target_code: 'DHFL6', spec_kind: 'stock_fut', underlying_code: '2890', multiplier: 2000, name: '永豐金期' },
+        ]);
+        const fut = new Map<string, LastTrade>([
+            ['2330', { close: 2135, at: T, date: D }],
+            ['2890', { close: 36.95, at: T, date: D }],
+        ]);
+        expect(rankFutures(stocks, ask, fut, futs, T, 10).map((r) => r.code)).toEqual(['2330', '2890']);
+        expect(rankFutures(stocks, old, fut, futs, T, 10)).toEqual([]);
+    });
+});
+
+describe('行情是舊的（用電腦時間判斷）', () => {
+    const at = (hms: string, date = D) => tw(date, hms);
+
+    it('盤中最新一筆不是今天的：old（隔夜開著 App，開盤前的行情還留著）', () => {
+        expect(feedStaleAt(at('09:00:01'), '2026-12-15', at('08:50:00'))).toBe('old');
+        expect(feedStaleAt(at('11:00:00'), '2026-12-15', at('10:59:59'))).toBe('old');
+    });
+
+    it('盤中電腦時間超過 1 分鐘沒看到新行情：quiet；1 分鐘內不算（行情自己的時間停住時也看得出來）', () => {
+        expect(FEED_STALL_MS).toBe(60_000);
+        expect(feedStaleAt(at('11:01:00'), D, at('11:00:00'))).toBeNull();
+        expect(feedStaleAt(at('11:01:01'), D, at('11:00:00'))).toBe('quiet');
+        expect(feedStaleAt(at('12:00:00'), D, at('11:00:00'))).toBe('quiet');
+    });
+
+    it('開盤前看到的行情從 9:00 算起：9:00 剛開盤不會馬上算停住', () => {
+        expect(feedStaleAt(at('09:00:30'), D, at('08:40:00'))).toBeNull();
+        expect(feedStaleAt(at('09:01:01'), D, at('08:40:00'))).toBe('quiet');
+    });
+
+    it('盤中以外不判斷（開盤前、收盤集合競價、收盤後停在最後一筆）；還沒有行情也不判斷', () => {
+        expect(feedStaleAt(at('08:59:59'), '2026-12-15', 0)).toBeNull();
+        expect(feedStaleAt(at('13:26:00'), D, at('13:00:00'))).toBeNull();
+        expect(feedStaleAt(at('14:00:00'), D, at('13:30:00'))).toBeNull();
+        expect(feedStaleAt(at('11:00:00'), '', 0)).toBeNull();
     });
 });
 

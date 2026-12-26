@@ -1,5 +1,5 @@
 // 零股撿便宜排行榜：候選名單 → 照額度訂閱（零股五檔＋整股或股期 Tick）→ 讀行情暫存 → 兩個排行；換排行換訂閱；關掉面板全部退訂
-import { createElement } from 'react';
+import { createElement, useSyncExternalStore } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SseBidAsk, SseTick } from '../lib/types/market';
@@ -12,13 +12,42 @@ const m = vi.hoisted(() => ({
     quotes: new Map<string, Q>(),
     marketData: 45,
     scan: ['2454', '1101'] as string[],
+    /** 讀了幾次行情暫存（getQuote）、查了幾次訂閱數 */
+    reads: 0,
+    subChecks: 0,
+    /** 讀不到：自選清單、成交值排行、個股期貨清單 */
+    watchFails: false,
+    scanFails: false,
+    futuresFails: false,
+    /** 換掉股票目錄的讀法（rows＝平常讀到的那一份）；null＝照常 */
+    loadCatalog: null as null | ((rows: unknown[]) => Promise<unknown[]>),
 }));
 const MANY = Array.from({ length: 30 }, (_, i) => String(4101 + i));
+// 商品目錄版本（行情第一次連上時會換版）：測試自己換
+const ver = vi.hoisted(() => ({ version: 0, listeners: new Set<() => void>() }));
 
 vi.mock('../lib/stream', () => ({
-    getQuote: (code: string, odd?: boolean) => m.quotes.get(`${code}|${odd ? 'odd' : 'reg'}`),
+    getQuote: (code: string, odd?: boolean) => {
+        m.reads++;
+        return m.quotes.get(`${code}|${odd ? 'odd' : 'reg'}`);
+    },
     registerCodeAlias: (actual: string, alias: string) => m.aliases.push([actual, alias]),
 }));
+vi.mock('../lib/product-catalog-version', () => ({
+    getProductCatalogVersion: () => ver.version,
+    useProductCatalogVersion: () =>
+        useSyncExternalStore(
+            (listener) => {
+                ver.listeners.add(listener);
+                return () => {
+                    ver.listeners.delete(listener);
+                };
+            },
+            () => ver.version,
+            () => 0,
+        ),
+}));
+vi.mock('../hooks/use-product-names-version', () => ({ useProductNamesVersion: () => '0:0' }));
 vi.mock('../lib/quote-ownership', () => ({
     retainQuote: (c: { code: string; security_type: string }, type: string, opts?: { oddLot?: boolean }) => {
         const rec = { code: c.code, type, odd: !!opts?.oddLot, sec: c.security_type };
@@ -29,31 +58,38 @@ vi.mock('../lib/quote-ownership', () => ({
     },
 }));
 vi.mock('../lib/api', () => ({
-    apiGet: () => Promise.resolve({ total: m.marketData, market_data: m.marketData, trade_accounts: 0, by_type: {}, partial: false, unavailable: false }),
+    apiGet: () => {
+        m.subChecks++;
+        return Promise.resolve({ total: m.marketData, market_data: m.marketData, trade_accounts: 0, by_type: {}, partial: false, unavailable: false });
+    },
 }));
+const offline = () => Promise.reject(new Error('offline'));
 vi.mock('../lib/shioaji', () => ({
-    fetchWatchlists: () => Promise.resolve([{ id: 'w', name: '自選', contracts: [{ security_type: 'STK', exchange: 'OTC', code: '6488', region: 'TW' }] }]),
-    fetchScanner: () => Promise.resolve(m.scan.map((code) => ({ code }))),
+    fetchWatchlists: () =>
+        m.watchFails ? offline() : Promise.resolve([{ id: 'w', name: '自選', contracts: [{ security_type: 'STK', exchange: 'OTC', code: '6488', region: 'TW' }] }]),
+    fetchScanner: () => (m.scanFails ? offline() : Promise.resolve(m.scan.map((code) => ({ code })))),
     fetchFutures: () =>
-        Promise.resolve([
-            { code: 'CDFR1', target_code: 'CDFL6', spec_kind: 'stock_fut', underlying_code: '2330', multiplier: 2000, name: '台積電期' },
-            { code: 'DHFR1', target_code: 'DHFL6', spec_kind: 'stock_fut', underlying_code: '2890', multiplier: 2000, name: '永豐金期' },
-            { code: 'DXFR1', target_code: 'DXFL6', spec_kind: 'stock_fut', underlying_code: '2317', multiplier: 2000, name: '鴻海期' },
-        ]),
+        m.futuresFails
+            ? offline()
+            : Promise.resolve([
+                  { code: 'CDFR1', target_code: 'CDFL6', spec_kind: 'stock_fut', underlying_code: '2330', multiplier: 2000, name: '台積電期' },
+                  { code: 'DHFR1', target_code: 'DHFL6', spec_kind: 'stock_fut', underlying_code: '2890', multiplier: 2000, name: '永豐金期' },
+                  { code: 'DXFR1', target_code: 'DXFL6', spec_kind: 'stock_fut', underlying_code: '2317', multiplier: 2000, name: '鴻海期' },
+              ]),
 }));
-vi.mock('../lib/stock-index', () => ({
-    loadStockCatalog: () =>
-        Promise.resolve([
-            { code: '2330', name: '台積電', exchange: 'TSE', category: '' },
-            { code: '0050', name: '元大台灣50', exchange: 'TSE', category: '', kind: 'ETF' },
-            { code: '6488', name: '環球晶', exchange: 'OTC', category: '' },
-            { code: '2454', name: '聯發科', exchange: 'TSE', category: '' },
-            { code: '2317', name: '鴻海', exchange: 'TSE', category: '' },
-            { code: '2890', name: '永豐金', exchange: 'TSE', category: '' },
-            { code: '1101', name: '台泥', exchange: 'TSE', category: '' },
-            ...Array.from({ length: 30 }, (_, i) => ({ code: String(4101 + i), name: `股${i}`, exchange: 'TSE', category: '' })),
-        ]),
-}));
+vi.mock('../lib/stock-index', () => {
+    const rows = [
+        { code: '2330', name: '台積電', exchange: 'TSE', category: '' },
+        { code: '0050', name: '元大台灣50', exchange: 'TSE', category: '', kind: 'ETF' },
+        { code: '6488', name: '環球晶', exchange: 'OTC', category: '' },
+        { code: '2454', name: '聯發科', exchange: 'TSE', category: '' },
+        { code: '2317', name: '鴻海', exchange: 'TSE', category: '' },
+        { code: '2890', name: '永豐金', exchange: 'TSE', category: '' },
+        { code: '1101', name: '台泥', exchange: 'TSE', category: '' },
+        ...Array.from({ length: 30 }, (_, i) => ({ code: String(4101 + i), name: `股${i}`, exchange: 'TSE', category: '' })),
+    ];
+    return { loadStockCatalog: () => (m.loadCatalog ? m.loadCatalog(rows) : Promise.resolve(rows)) };
+});
 
 const m2 = vi.hoisted(() => ({
     market: null as null | Record<string, { close: number | null; market_cap_twd: number | null; shares: number | null }>,
@@ -77,9 +113,10 @@ const flush = async () => {
 };
 const D = '2026-12-16';
 const T = '11:00:00.000000';
-const oddAsk = (code: string, price: string, vol: number) => m.quotes.set(`${code}|odd`, { bidask: { code, date: D, time: T, bid_price: [], bid_volume: [], ask_price: [price], ask_volume: [vol], intraday_odd: true } });
-const last = (code: string, close: string) =>
-    m.quotes.set(`${code}|reg`, { tick: { code, date: D, time: T, open: close, high: close, low: close, close, volume: 2, total_volume: 100, tick_type: 1 } as SseTick });
+const oddAsk = (code: string, price: string, vol: number, time = T) =>
+    m.quotes.set(`${code}|odd`, { bidask: { code, date: D, time, bid_price: [], bid_volume: [], ask_price: [price], ask_volume: [vol], intraday_odd: true } });
+const last = (code: string, close: string, time = T) =>
+    m.quotes.set(`${code}|reg`, { tick: { code, date: D, time, open: close, high: close, low: close, close, volume: 2, total_volume: 100, tick_type: 1 } as SseTick });
 const textOf = (n: ReactTestInstance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
 /** 排行的一列（表格的 tr，帶 data-code） */
 const rows = () => view!.root.findAll((n) => n.type === 'tr' && typeof n.props['data-code'] === 'string');
@@ -92,6 +129,41 @@ const settingsButton = () => view!.root.findAll((n) => n.type === 'button' && St
 const openSettings = () => act(() => settingsButton().props.onClick());
 function tab(label: string) {
     return view!.root.findAll((n) => n.type === 'button' && n.props.role === 'tab' && n.children.includes(label))[0]!;
+}
+const codes = () => rows().map((r) => r.props['data-code']);
+const cells = (code: string) => rowOf(code).findAll((n) => n.type === 'td').map(textOf);
+const list = () => view!.root.findAllByType('tbody')[0]!;
+/** 「重試」按鈕（表格裡的讀取錯誤、表格下面的讀不到提示） */
+const retryButtons = () => view!.root.findAll((n) => n.type === 'button' && textOf(n) === '重試');
+async function retry() {
+    await act(async () => {
+        retryButtons()[0]!.props.onClick();
+        await flush();
+    });
+}
+/** 視窗看得到／藏起來：node 沒有 document，換一個只有 visibilityState 與事件的 */
+function stubPage() {
+    let state: 'visible' | 'hidden' = 'visible';
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('document', {
+        get visibilityState() {
+            return state;
+        },
+        get hidden() {
+            return state === 'hidden';
+        },
+        addEventListener: (type: string, fn: () => void) => {
+            if (type === 'visibilitychange') listeners.add(fn);
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+            if (type === 'visibilitychange') listeners.delete(fn);
+        },
+    });
+    const set = (next: 'visible' | 'hidden') => {
+        state = next;
+        for (const fn of [...listeners]) fn();
+    };
+    return { hide: () => set('hidden'), show: () => set('visible') };
 }
 /** 目前還訂著的（訂了沒退的） */
 function held() {
@@ -132,6 +204,14 @@ beforeEach(() => {
     m.quotes = new Map();
     m.marketData = 45;
     m.scan = ['2454', '1101'];
+    m.reads = 0;
+    m.subChecks = 0;
+    m.watchFails = false;
+    m.scanFails = false;
+    m.futuresFails = false;
+    m.loadCatalog = null;
+    ver.version = 0;
+    ver.listeners.clear();
     __resetOddRankCache();
     m2.market = null;
     m2.marketFails = false;
@@ -458,5 +538,199 @@ describe('零股撿便宜排行榜', () => {
             await flush();
         });
         expect(localStorage.getItem('sj-oddrank-refresh')).toBe('1');
+    });
+});
+
+// 12-25 review：合併前要修的 5 項＋建議的 1 項
+describe('零股撿便宜排行榜：舊價格、視窗隱藏、讀取失敗、暫停時的列、股票目錄、等待股期成交', () => {
+    it('舊價格：整股還在成交、零股委賣停在 1 分鐘前的不排（面板不顯示委賣價，排上去看不出來）', async () => {
+        await mount();
+        oddAsk('2330', '2120', 420, '10:58:59'); // 比最新一筆早 61 秒
+        last('2330', '2130');
+        oddAsk('2317', '227', 680);
+        last('2317', '228');
+        await tickSecond();
+        expect(codes()).toEqual(['2317']);
+        // 說明寫出兩邊的時間門檻
+        expect(text()).toContain('整股 60 秒內要有成交，零股委賣要是 60 秒內的');
+    });
+
+    it('舊價格：整條行情停住（電腦時間超過 1 分鐘沒有新的一筆，行情自己的時間也停著）時排行先不列、寫出最後一筆的時間；新行情進來就恢復', async () => {
+        await mount();
+        oddAsk('2330', '2120', 420);
+        last('2330', '2130');
+        await tickSecond(); // 台北 11:00:06 看到 11:00:00 的行情
+        expect(codes()).toEqual(['2330']);
+        await act(async () => {
+            vi.advanceTimersByTime(60_000); // 11:01:06：剛好 60 秒，還不算
+            await flush();
+        });
+        expect(codes()).toEqual(['2330']);
+        await tickSecond(); // 11:01:07：超過 60 秒
+        expect(codes()).toEqual([]);
+        expect(text()).toContain('行情超過 1 分鐘沒有更新（最後一筆 11:00:00），先不排；有新行情會自動重排。');
+        const alert = view!.root.findAll((n) => n.props.role === 'alert');
+        expect(alert.map(textOf).join('')).toContain('行情超過 1 分鐘沒有更新');
+
+        oddAsk('2330', '2120', 420, '11:01:07');
+        last('2330', '2130', '11:01:07');
+        await tickSecond();
+        expect(codes()).toEqual(['2330']);
+        expect(text()).not.toContain('行情超過');
+    });
+
+    it('舊價格：盤中暫存裡只有前一天的行情（隔夜開著）時不排，等今天的行情', async () => {
+        await mount();
+        m.quotes.set('2330|odd', { bidask: { code: '2330', date: '2026-12-15', time: '13:30:00.000000', bid_price: [], bid_volume: [], ask_price: ['2120'], ask_volume: [420], intraday_odd: true } });
+        m.quotes.set('2330|reg', { tick: { code: '2330', date: '2026-12-15', time: '13:30:00.000000', open: '2130', high: '2130', low: '2130', close: '2130', volume: 2, total_volume: 100, tick_type: 1 } as SseTick });
+        await tickSecond();
+        expect(codes()).toEqual([]);
+        expect(text()).toContain('已訂閱 7 檔，等待今天的零股行情…');
+    });
+
+    it('視窗藏起來時不讀行情、不查訂閱數（UX-PERF-1）：訂閱留著；回到前景馬上照新行情重排、補查一次訂閱數', async () => {
+        const page = stubPage();
+        await mount();
+        oddAsk('2330', '2120', 420);
+        last('2330', '2130');
+        await tickSecond();
+        expect(codes()).toEqual(['2330']);
+        const subs = held().sort();
+        act(() => page.hide());
+        const reads = m.reads;
+        const checks = m.subChecks;
+        await act(async () => {
+            vi.advanceTimersByTime(60_000);
+            await flush();
+        });
+        expect(m.reads).toBe(reads);
+        expect(m.subChecks).toBe(checks);
+        expect(held().sort()).toEqual(subs);
+
+        // 藏起來的時候行情照樣進來（訂閱沒退）
+        oddAsk('2330', '2110', 420, '11:01:05');
+        last('2330', '2130', '11:01:05');
+        await act(async () => {
+            page.show();
+            await flush();
+        });
+        expect(m.reads).toBeGreaterThan(reads);
+        expect(m.subChecks).toBe(checks + 1);
+        expect(cells('2330')).toEqual(['台積電2330', '2,130', '0.94%']);
+    });
+
+    it('讀不到個股期貨清單：股期排行寫「個股期貨清單讀不到」、給重試（不是「沒有個股期貨的股票」）；便宜排行不受影響；重試讀到就訂股期', async () => {
+        m.futuresFails = true;
+        await mount();
+        expect(text()).not.toContain('讀不到');
+        await act(async () => {
+            tab('股期正價差').props.onClick();
+            await flush();
+        });
+        expect(text()).toContain('個股期貨清單讀不到，排不出股期正價差。');
+        expect(text()).not.toContain('候選名單裡沒有個股期貨的股票');
+        expect(retryButtons()).toHaveLength(1);
+
+        m.futuresFails = false;
+        await retry();
+        expect(text()).not.toContain('讀不到');
+        expect(held().filter((k) => k.endsWith(':Tick:false')).sort()).toEqual(['CDFR1:Tick:false', 'DHFR1:Tick:false', 'DXFR1:Tick:false']);
+    });
+
+    it('讀不到自選清單、成交值排行：照樣排熱門名單，表格下面寫哪一份讀不到、給重試；重試讀到的就補進來', async () => {
+        m.watchFails = true;
+        m.scanFails = true;
+        await mount();
+        expect(held().filter((k) => k.endsWith(':BidAsk:true')).sort()).toEqual(['0050:BidAsk:true', '2317:BidAsk:true', '2330:BidAsk:true', '2454:BidAsk:true', '2890:BidAsk:true']);
+        expect(text()).toContain('自選清單、成交值排行讀不到，這次只排熱門名單。');
+        expect(footnote()).toContain('只排熱門共 5 檔，不是全市場。');
+
+        m.watchFails = false;
+        await retry();
+        expect(text()).toContain('成交值排行讀不到，這次沒排成交值前 200 名。');
+        expect(held()).toContain('6488:BidAsk:true');
+
+        m.scanFails = false;
+        await retry();
+        expect(text()).not.toContain('讀不到');
+        expect(retryButtons()).toHaveLength(0);
+        expect(held()).toContain('1101:BidAsk:true');
+    });
+
+    it('讀不到股票目錄：寫「股票目錄讀不到」、給重試，不當成空的排行；重試讀到就照常訂閱', async () => {
+        m.loadCatalog = () => Promise.reject(new Error('offline'));
+        await mount();
+        expect(text()).toContain('股票目錄讀不到，排不出候選名單。');
+        expect(text()).not.toContain('等待零股行情');
+        expect(held()).toEqual([]);
+
+        m.loadCatalog = null;
+        await retry();
+        expect(text()).not.toContain('股票目錄讀不到');
+        expect(held().filter((k) => k.endsWith(':BidAsk:true'))).toHaveLength(7);
+    });
+
+    it('滑鼠停在列表上：不再便宜的那一列留在原位、折價寫「—」，點下去換的還是那一檔；移開才拿掉', async () => {
+        const picked: string[] = [];
+        await mount((c) => picked.push(c));
+        oddAsk('2330', '2120', 420); // 0.47%
+        last('2330', '2130');
+        oddAsk('2317', '227', 680); // 0.44%
+        last('2317', '228');
+        await tickSecond();
+        act(() => list().props.onMouseEnter());
+        oddAsk('2330', '2140', 420); // 零股比整股貴了：不在排行裡
+        await tickSecond();
+        expect(codes()).toEqual(['2330', '2317']);
+        expect(cells('2330')).toEqual(['台積電2330', '2,130', '—']);
+        expect(cells('2317')).toEqual(['鴻海2317', '228.0', '0.44%']);
+        act(() => rowOf('2330').props.onClick());
+        expect(picked).toEqual(['2330']);
+
+        act(() => list().props.onMouseLeave());
+        expect(codes()).toEqual(['2317']);
+    });
+
+    it('開程式時股票目錄換版（行情第一次連上）：換版前還在讀的那一次丟掉、照新版重讀，不顯示讀取失敗（useStockCatalog）', async () => {
+        let first: ((e: Error) => void) | undefined;
+        m.loadCatalog = (rows) =>
+            first
+                ? Promise.resolve(rows)
+                : new Promise<unknown[]>((_, reject) => {
+                      first = reject;
+                  });
+        await mount();
+        expect(text()).toContain('挑選零股名單…');
+        // 目錄換版：照新版重讀；舊的那一次之後才失敗（stock-index：股票目錄載入期間伺服器已切換）
+        await act(async () => {
+            ver.version += 1;
+            for (const listener of [...ver.listeners]) listener();
+            await flush();
+        });
+        await act(async () => {
+            first!(new Error('股票目錄載入期間伺服器已切換'));
+            await flush();
+        });
+        expect(text()).not.toContain('讀不到');
+        expect(held().filter((k) => k.endsWith(':BidAsk:true'))).toHaveLength(7);
+    });
+
+    it('切到股期排行時，股期第一筆成交還沒到：寫等待中，不是「目前沒有」；成交到了才排', async () => {
+        await mount();
+        oddAsk('2330', '2120', 420);
+        oddAsk('2890', '36.7', 3200);
+        last('2330', '2130');
+        await tickSecond();
+        await act(async () => {
+            tab('股期正價差').props.onClick();
+            await flush();
+        });
+        await tickSecond();
+        expect(text()).toContain('已訂閱 3 檔股期，等待股期成交…');
+        expect(text()).not.toContain('目前沒有股期比零股貴');
+
+        last('CDFR1', '2135');
+        await tickSecond();
+        expect(codes()).toEqual(['2330']);
     });
 });
