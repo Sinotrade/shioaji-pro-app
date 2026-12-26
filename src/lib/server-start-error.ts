@@ -5,6 +5,7 @@
 // (SIDECAR_ERROR_MARKER + JSON) for an unusable bundled binary; everything
 // else is read from the sidecar's start log.
 
+import { maskLogIdentifiers } from './log-identifiers';
 import { diagnoseOutput, LOGIN_LIMITED_RE, LOGIN_LIMITED_TEXT } from './server-diagnostics';
 
 /** Prefix of the native machine-readable error line (bundled_bin.rs). */
@@ -37,20 +38,13 @@ const LAST_LINES = 6;
 // The native log writer already masks the launch's secrets; this is a second
 // net for anything shaped like a credential that reaches the screen.
 const SECRET_ASSIGN_RE =
-    /\b([A-Za-z0-9_-]*(?:api[_-]?key|sec(?:ret)?[_-]?key|secret|passw(?:or)?d|passwd|token))(\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi;
-const BEARER_RE = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/g;
-// IDs may touch underscores or Chinese text. Restrict address masking to
-// session fields so the local diagnostic URL and version stay readable.
-const PERSON_ID_RE = /[A-Z][1289A-D]\d{8}/gi;
-const SESSION_RE = /(?:#P2P\/|PYAPI\/|(?:client[ _-]?name|topic)["']?\s*[:=]\s*["']?)[^\s"',;}]+/gi;
-const ADDRESS_RE = /(?:\d{1,3}\.){3}\d{1,3}|(?:[\da-f]{0,4}:){2,7}[\da-f:.]*/gi;
+    /\b([A-Za-z0-9_-]{0,64}(?:api[_-]?key|sec(?:ret)?[_-]?key|secret|passw(?:or)?d|passwd|token))([ \t]*[:=][ \t]*)("[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi;
+const BEARER_RE = /\b(Bearer)[ \t]+[A-Za-z0-9._~+/=-]+/g;
 
 export function redactLogLine(line: string): string {
-    return line
+    return maskLogIdentifiers(line
         .replace(SECRET_ASSIGN_RE, '$1$2***')
-        .replace(BEARER_RE, '$1 ***')
-        .replace(PERSON_ID_RE, '**********')
-        .replace(SESSION_RE, session => session.replace(ADDRESS_RE, '[IP]'));
+        .replace(BEARER_RE, '$1 ***'));
 }
 
 /** The last few meaningful log lines, redacted. */

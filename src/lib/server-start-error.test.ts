@@ -140,3 +140,31 @@ it('masks reply topics, resident IDs and client addresses, retaining error codes
     expect(text).toContain('code: 403, error_code: E4001');
     expect(redactLogLine('http://127.0.0.1:12345 v1.2.3.4')).toBe('http://127.0.0.1:12345 v1.2.3.4');
 });
+
+it('respects person ID boundaries including encoded and escaped separators', () => {
+    const keep = 'ts1729400000000 rec20261226 ordno=C1234567890 0x1234567890ab a123456789abcdef0123456789abcdef01234567';
+    expect(redactLogLine(keep)).toBe(keep);
+    for (const prefix of ['x', '\\n', '\\t', '%2F', '_', '中文']) {
+        expect(redactLogLine(prefix + 'A123456789')).toBe(prefix + '**********');
+    }
+});
+
+it('recognizes encoded sessions and escaped fields without masking times, names or versions', () => {
+    for (const prefix of ['PYAPI%2Fabc%2F', '{\\"topic\\":\\"', 'client_ip=']) {
+        expect(redactLogLine(prefix + '10.0.0.1')).toBe(prefix + '[IP]');
+    }
+    const keep = 'topic=foo::bar::baz client_name=12:34:56 PYAPI/v1.2.3.4/999.0.0.1';
+    expect(redactLogLine(keep)).toBe(keep);
+});
+
+it('keeps credential assignments on one line', () => {
+    const text = 'token:\nError: Authentication failed';
+    expect(redactLogLine(text)).toBe(text);
+});
+
+it('handles long hyphenated fields without quadratic backtracking', () => {
+    const text = 'a-'.repeat(40_000);
+    const start = performance.now();
+    expect(redactLogLine(text)).toBe(text);
+    expect(performance.now() - start).toBeLessThan(500);
+}, 30_000);
