@@ -189,8 +189,8 @@ export const approveBtn = style({
     borderRadius: vars.radius.sm,
     padding: '9px 0',
     cursor: 'pointer',
-    ':hover': { background: vars.color.accentHover },
-    ':disabled': { opacity: 0.4, cursor: 'not-allowed' },
+    selectors: { '&:hover:not(:disabled)': { background: vars.color.accentHover } },
+    ':disabled': { opacity: 0.5, cursor: 'default' },
 });
 
 export const hint = style({
