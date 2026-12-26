@@ -253,30 +253,37 @@ export interface FutListRow {
     underlying_code?: string;
     multiplier?: number;
     name?: string;
+    last_trading_date?: string;
 }
 
-/** 一檔股票的個股期貨近月：R1 代號（訂閱與行情都掛在這個代號）、實際月份代號、名稱 */
+/** 一檔股票的個股期貨近月：合約用實際月份的代號（CDFL6，不是 CDFR1），換月時代號會變，才會退舊訂新 */
 export interface FutLeg {
     contract: ContractBase;
     name: string;
     multiplier: number;
+    /** 最後交易日 YYYY-MM-DD（'' 清單沒寫）：那天只交易到 13:30 */
+    lastDay: string;
 }
 
 /**
  * 從期貨合約清單挑出個股期貨近月（R1、有現貨代號）：現貨代號 → 期貨。
+ * 只收標準契約（代號第 3 碼是 F）：除權息後的調整契約（第 3 碼是數字，例如智邦 OP1R1）股數、價格、月份會不一樣。
  * 同一檔現貨有一般（每口 2000 股）和小型（100 股）兩種時，用一般的。
  */
 export function stockFutMap(list: readonly FutListRow[]): Map<string, FutLeg> {
     const out = new Map<string, FutLeg>();
+    // 近月代號那一列不一定有最後交易日：看實際月份那一列
+    const lastDay = new Map(list.map((c) => [c.code, c.last_trading_date]));
     for (const c of list) {
-        if (c.spec_kind !== 'stock_fut' || !c.code.endsWith('R1') || !c.underlying_code) continue;
+        if (c.spec_kind !== 'stock_fut' || !/^..FR1$/.test(c.code) || !c.underlying_code) continue;
         const mult = Number(c.multiplier) || 2000;
         const had = out.get(c.underlying_code);
         if (had && had.multiplier >= mult) continue;
         out.set(c.underlying_code, {
-            contract: { region: 'TW', exchange: 'TAIFEX', code: c.code, security_type: 'FUT', target_code: c.target_code ?? null },
+            contract: { region: 'TW', exchange: 'TAIFEX', code: c.target_code || c.code, security_type: 'FUT', target_code: null },
             name: c.name || c.code,
             multiplier: mult,
+            lastDay: tradeDate(lastDay.get(c.target_code || c.code)),
         });
     }
     return out;
@@ -301,6 +308,23 @@ export interface CheapRow {
 
 type Stock = Pick<PoolEntry, 'code' | 'name' | 'exchange' | 'etf'>;
 
+/** ms 那個時間，但最晚只到同一個交易日（台北）的 hms；早上 8 點前算前一天的（股期夜盤到隔天 5:00） */
+export function noLaterThan(ms: number, hms: string): number {
+    return Math.min(ms, tickTimeMs(twDate(ms - 8 * 3_600_000), hms));
+}
+
+/** 零股委賣夠不夠新。最晚跟 13:30 比：股期交易到 13:45，零股收盤時的委賣才不會被它擠成過期 */
+export const askIsFresh = (a: OddAsk, clock: number) => noLaterThan(clock, '13:30:00') - a.at <= ODD_FRESH_MS;
+
+/**
+ * 整股、股期的成交夠不夠新。整股最晚跟 13:25 比：13:25～13:30 收盤集合競價沒有成交，不能把 13:25 前的都當成過期。
+ * 股期最後交易日（lastDay）只交易到 13:30，那天最晚跟 13:30 比。夜盤（台積電 17:25～隔天 5:00）比市場時鐘晚很多，那時沒有零股可以比，也不算。
+ */
+export const refIsFresh = (t: LastTrade, clock: number, tab: CheapTab, lastDay?: string) =>
+    tab === 'futures'
+        ? Math.abs(noLaterThan(clock, t.date === lastDay ? '13:30:00' : '13:45:00') - t.at) <= FUT_FRESH_MS
+        : noLaterThan(clock, '13:25:00') - t.at <= FRESH_MS;
+
 /**
  * 零股比整股便宜：整股成交、零股委賣都要在市場時鐘 60 秒內，而且是同一個交易日；
  * 只留零股委賣比整股現價低的，便宜越多越前面（一樣多時委賣量大的在前），取前 limit 名。
@@ -310,7 +334,7 @@ export function rankCheap(stocks: readonly Stock[], ask: ReadonlyMap<string, Odd
     for (const s of stocks) {
         const a = ask.get(s.code);
         const r = reg.get(s.code);
-        if (!a || !r || a.date !== r.date || !(clock - r.at <= FRESH_MS) || !(clock - a.at <= ODD_FRESH_MS)) continue;
+        if (!a || !r || a.date !== r.date || !askIsFresh(a, clock) || !refIsFresh(r, clock, 'cheap')) continue;
         const pct = ((a.price - r.close) / r.close) * 100;
         if (!(pct < 0)) continue;
         out.push({ ...s, ask: a, ref: r, pct });
@@ -335,7 +359,7 @@ export function rankFutures(
         const a = ask.get(s.code);
         const f = fut.get(s.code);
         const leg = futs.get(s.code);
-        if (!a || !f || !leg || a.date !== f.date || !(clock - f.at <= FUT_FRESH_MS) || !(clock - a.at <= ODD_FRESH_MS)) continue;
+        if (!a || !f || !leg || a.date !== f.date || !askIsFresh(a, clock) || !refIsFresh(f, clock, 'futures', leg.lastDay)) continue;
         const pct = ((f.close - a.price) / a.price) * 100;
         if (!(pct > 0)) continue;
         out.push({ ...s, ask: a, ref: f, pct, futName: leg.name });
@@ -347,14 +371,24 @@ export function rankFutures(
 
 export type OddPhase = 'pre' | 'live' | 'auction' | 'closed';
 
-/** 台北時間的時段：開盤前、盤中、整股收盤集合競價（13:25～13:30）、收盤後 */
-export function phaseAt(ms: number): OddPhase {
+/** 台北時間的時段：開盤前、盤中、整股收盤集合競價（13:25～13:30）、收盤後；週六、週日整天算收盤後。股期盤中到 13:45，沒有收盤集合競價 */
+export function phaseAt(ms: number, tab: CheapTab = 'cheap'): OddPhase {
     const tw = new Date(ms + 8 * 3_600_000);
+    if (tw.getUTCDay() % 6 === 0) return 'closed';
     const sec = tw.getUTCHours() * 3600 + tw.getUTCMinutes() * 60 + tw.getUTCSeconds();
     if (sec < 9 * 3600) return 'pre';
+    if (tab === 'futures') return sec < 13 * 3600 + 45 * 60 ? 'live' : 'closed';
     if (sec < 13 * 3600 + 25 * 60) return 'live';
     if (sec < 13 * 3600 + 30 * 60) return 'auction';
     return 'closed';
+}
+
+/**
+ * 股期排行現在算幾點：最新一筆的時間（at）加上它來了多久（waited），最晚到那天的 13:45。
+ * 零股收盤後只剩股期成交，行情停住時市場時鐘也停著，不加的話十幾分鐘前的價格會一直列到收盤。
+ */
+export function futClock(at: number, waited: number): number {
+    return Math.min(at + Math.max(0, waited), tickTimeMs(twDate(at), '13:45:00'));
 }
 
 /** 台北時間的日期 YYYY-MM-DD */
@@ -374,16 +408,17 @@ export const FEED_STALL_MS = 60_000;
 export type FeedStale = 'old' | 'quiet';
 
 /**
- * 盤中（9:00～13:25）的行情是不是舊的，用電腦時間判斷：行情自己的時間在整條行情停住時也跟著停，
- * 拿它來比看不出來。seenAt＝最後一次看到新行情時的電腦時間（9:00 以前看到的從 9:00 算）。
- * 其他時段、還沒有行情（dataDate 空的）回 null。
+ * 行情是不是舊的，用電腦時間判斷：行情自己的時間在整條行情停住時也跟著停，拿它來比看不出來。
+ * dataDate＝最新一筆的交易日；seenAt＝最後一次看到新行情時的電腦時間（9:00 以前看到的從 9:00 算）。
+ * 只看盤中（9:00～13:25）停了多久；盤中就停住的，收盤後還是停住，不當成收盤的排行。股期 13:25 後的看 futClock。
+ * 還沒有行情（dataDate 空的）回 null。
  */
 export function feedStaleAt(now: number, dataDate: string, seenAt: number): FeedStale | null {
-    if (!dataDate || phaseAt(now) !== 'live') return null;
-    const today = twDate(now);
-    if (dataDate < today) return 'old';
-    const open = Date.parse(`${today}T09:00:00+08:00`);
-    return now - Math.max(seenAt, open) > FEED_STALL_MS ? 'quiet' : null;
+    if (!dataDate) return null;
+    const phase = phaseAt(now);
+    if (dataDate < twDate(now) && (phase === 'live' || phase === 'auction')) return 'old';
+    const until = Math.min(now, tickTimeMs(dataDate, '13:25:00'));
+    return until - Math.max(seenAt, tickTimeMs(dataDate, '09:00:00')) > FEED_STALL_MS ? 'quiet' : null;
 }
 
 // ── 更新頻率：排行多久重算一次（看得很花時可以放慢） ──

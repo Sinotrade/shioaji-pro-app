@@ -96,10 +96,11 @@ export const net = styleVariants({
 });
 // 數字欄是等寬字型，中文字改回內文字型。行高 0 的理由同 pct
 export const word = style({ fontFamily: vars.font.body, lineHeight: 0 });
-export const empty = style({ display: 'flex', justifyContent: 'center', padding: vars.space[6] });
+// 空的時候寫原因；窄面板放不下一行時，換行只斷在標點或空格（下面的提示也是）
+export const empty = style({ display: 'flex', justifyContent: 'center', padding: vars.space[6], textAlign: 'center', lineHeight: 1.5, wordBreak: 'keep-all', overflowWrap: 'anywhere' });
 
 // 收盤集合競價的提示
-export const notice = style({ padding: `${vars.space[2]} ${edge}`, lineHeight: 1.5, color: vars.color.warningForeground, background: vars.color.warningBg });
+export const notice = style({ padding: `${vars.space[2]} ${edge}`, lineHeight: 1.5, wordBreak: 'keep-all', overflowWrap: 'anywhere', color: vars.color.warningForeground, background: vars.color.warningBg });
 // 讀不到的提示：字在左、「重試」接在後面，放不下時「重試」換到下一行
 export const retryNotice = style({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: vars.space[3], rowGap: vars.space[2] });
 

@@ -37,7 +37,7 @@ import {
 } from '../lib/odd-rank';
 import { loadOddSpreadPrefs, type OddSpreadPrefs } from '../lib/odd-spread';
 import { fmtNum } from '../lib/utils/format';
-import { formatToTick } from '../lib/utils/ticksize';
+import { tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
 import { Dialog, HoverPopover, Switch, Tabs, Tooltip } from '../ui';
 import { AsyncStatus, type AsyncPhase } from './async-status';
 import * as c from './controls.css';
@@ -119,9 +119,9 @@ const SETTINGS_HELP: HelpItem[] = [
     { term: '買零賣整', tab: 'cheap', text: roundTripHelp },
     { term: '前幾名', text: '每個排行列幾檔，也決定最多訂閱幾檔行情（檔數 × 4；一檔訂零股五檔＋整股或股期兩個）。檔數越少訂閱越少，排行涵蓋的股票也越少。' },
     { term: '市值', text: '只列收盤市值至少幾億元的股票（Sinotrade 公開資料，跟「公司資訊」同一份；ETF 不篩）。空白或 0＝不篩。' },
-    { term: '更新', text: '排行多久重排一次；看得很花可以放慢。滑鼠停在列表上時排序暫停，列不移動，已經不在排行裡的折價寫「—」；移開才重新排。' },
+    { term: '更新', text: '排行多久重排一次；看得很花可以放慢。滑鼠停在列表上時排序暫停，列不移動，不再符合條件的寫「—」；移開才重新排。' },
     { term: '熱門名單', text: '自選以外，另外要排的股票；用空白、逗號或換行分開，「還原預設」回到內建那份。' },
-    { term: '重選名單', text: '重新讀一次自選清單與整股成交值前 200 名，再挑要排的股票。' },
+    { term: '重選名單', text: '重新讀一次自選清單、整股成交值前 200 名、個股期貨清單與市值，再挑要排的股票。' },
 ];
 
 const helpItems = (items: HelpItem[], prefs: OddSpreadPrefs) =>
@@ -131,8 +131,11 @@ const helpItems = (items: HelpItem[], prefs: OddSpreadPrefs) =>
         </p>
     ));
 
-/** 價格照交易所的跳動點寫小數位（台積電 2,130、鴻海 228.0、永豐金 36.85）；股期的價格級距跟現貨一樣，用現貨合約算 */
-const px = (r: CheapRow, v: number) => formatToTick(contractOf(r.code, r.exchange), v);
+/** 小數位數照現貨的跳動點（台積電 2,130、鴻海 228.0、永豐金 36.85），數字照實寫：千元以上的股期每 1 元一檔，湊成現貨的 5 元一檔會寫錯 */
+const px = (r: CheapRow, v: number) => {
+    const digits = tickDecimals(tickSizeFor(contractOf(r.code, r.exchange), v));
+    return fmtNum(v, { min: digits, max: digits });
+};
 
 /** 市值門檻：打完按 Enter 或離開格子才套用 */
 function CapInput({ value, onSave }: { value: number; onSave: (v: number) => void }) {
@@ -252,9 +255,11 @@ export function OddRankPanel({ onPick }: { onPick: (code: string) => void }) {
     const [showNet, setShowNet] = useState(() => readPref('net') === '1');
     const feed = useOddRankFeed(tab, top, { capMin, refreshSec, hot });
     const [picked, setPicked] = useState<string | null>(null);
+    const topRows = useMemo(() => feed.rows.slice(0, top), [feed.rows, top]);
     // 滑鼠停在列表上時排序暫停：留著當下的那幾列（不消失、不移位，點到的就是看到的那一檔）
     const [frozen, setFrozen] = useState<CheapRow[] | null>(null);
     const hovering = useRef(false);
+    const hold = () => setFrozen((f) => f ?? topRows);
     // 買零賣整的費用設定跟整零價差面板同一份（那邊改了，下次重排就用新的）
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const spreadPrefs = useMemo(() => loadOddSpreadPrefs(), [feed.rows]);
@@ -267,17 +272,24 @@ export function OddRankPanel({ onPick }: { onPick: (code: string) => void }) {
         return () => clearInterval(id);
     }, [feed.visible]);
     const phase = phaseAt(now);
+    // 這個排行的時段：股期交易到 13:45
+    const tabPhase = phaseAt(now, tab);
 
-    // 換排行、換檔數：暫停中的那一份作廢，重算好的新排行進來時（滑鼠還在列表上）再接著暫停
+    // 沒有可以比的行情：還沒到、停住了，或收盤後才切過來
+    const noQuotes = feed.stale !== null || feed.withAsk === 0 || feed.withRef === 0;
+    // 換排行、換檔數、沒有行情了：暫停中的那一份作廢，重算好的新排行進來時（滑鼠還在列表上）再接著暫停
     useEffect(() => {
         setFrozen(null);
-    }, [tab, top]);
+    }, [tab, top, noQuotes]);
     useEffect(() => {
-        if (hovering.current) setFrozen((f) => f ?? feed.rows);
-    }, [feed.rows]);
+        // 列清掉了：滑鼠底下沒東西，移開時不一定收得到「離開」，不再當成停著（不然回來後會一直暫停）
+        if (topRows.length === 0) hovering.current = false;
+        else if (hovering.current) hold();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [topRows]);
     const byCode = useMemo(() => new Map(feed.rows.map((r) => [r.code, r])), [feed.rows]);
-    // 暫停中：還在排行裡的換成最新的數字；已經不在排行裡的（不再便宜、行情舊了）留著那一列，折價寫「—」
-    const shown: ShownRow[] = frozen ? frozen.map((r) => byCode.get(r.code) ?? { ...r, gone: true }) : feed.rows;
+    // 暫停中：還符合條件的換成最新的數字（被擠出前幾名的也是）；不再便宜、行情舊了的留著那一列，數字寫「—」
+    const shown: ShownRow[] = frozen ? frozen.map((r) => byCode.get(r.code) ?? { ...r, gone: true }) : topRows;
 
     const pick = (r: CheapRow) => {
         setPicked(r.code);
@@ -288,7 +300,7 @@ export function OddRankPanel({ onPick }: { onPick: (code: string) => void }) {
     const isToday = feed.date === twDate(now);
     const clock = twClock(feed.clock);
     const day = feed.date.slice(5).replace('-', '/');
-    const timeLabel = !feed.date ? '—' : phase === 'closed' ? `已收盤 ${isToday ? clock.slice(0, 5) : day}` : isToday ? clock : `${day} ${clock.slice(0, 5)}`;
+    const timeLabel = !feed.date ? '—' : tabPhase === 'closed' ? `已收盤 ${isToday ? clock.slice(0, 5) : day}` : isToday ? clock : `${day} ${clock.slice(0, 5)}`;
     // 市值門檻：表格下面寫短的（label），「說明」寫整句（help）
     const cap =
         capMin <= 0
@@ -316,7 +328,7 @@ export function OddRankPanel({ onPick }: { onPick: (code: string) => void }) {
         `候選 ${feed.candidates} 檔${tab === 'futures' ? '（候選裡有個股期貨的）' : '：自選 → 熱門名單 → 整股成交值前 200 名'}，訂閱額度不夠時從後面減。`,
         ...(cap ? [cap.help] : []),
         `每榜前 ${top} 名：最多訂 ${feed.cap} 個行情（零股五檔＋${tab === 'futures' ? '股期近月' : '整股'}，一檔兩個），其他面板用掉的會再讓出來。`,
-        `時間是最新一筆行情的時間（${feed.date || '還沒有資料'}），收盤後停在最後一筆；盤中超過 ${FEED_STALL_MS / 60_000} 分鐘（照電腦時間）沒有新行情時，排行先不列。排行${refreshSec === 1 ? '一有新行情就更新（每秒）' : `每 ${refreshSec} 秒更新一次`}。`,
+        `時間是最新一筆行情的時間（${feed.date || '還沒有資料'}），收盤後停在最後一筆；13:25 以前超過 ${FEED_STALL_MS / 60_000} 分鐘（照電腦時間）沒有新行情時，排行先不列。排行${refreshSec === 1 ? '一有新行情就更新（每秒）' : `每 ${refreshSec} 秒更新一次`}。`,
     ];
 
     // 表格是空的時候寫為什麼：讀取中、讀不到（寫哪一份，給重試）、行情是舊的、還在等行情、真的沒有
@@ -333,19 +345,20 @@ export function OddRankPanel({ onPick }: { onPick: (code: string) => void }) {
         else if (capMin > 0 && feed.capState === 'ok' && feed.candidates === 0 && feed.beforeCap > 0)
             empty = { phase: 'empty', text: `候選名單裡沒有市值至少 ${capMin} 億的${tab === 'futures' ? '有個股期貨的' : ''}股票（候選是自選、熱門名單、整股成交值前 200 名）。` };
         else if (tab === 'futures' && feed.candidates === 0) empty = { phase: 'empty', text: '候選名單裡沒有個股期貨的股票。' };
-        else if (feed.withAsk === 0) {
-            empty = phase === 'pre'
-                ? { phase: 'empty', text: '盤中零股 9:00 開始撮合（8:30～9:00 是試算），開始後才有排行。' }
-                : phase === 'closed'
-                    ? { phase: 'empty', text: '收盤了，沒有零股行情。盤中（9:00～13:30）開著這個面板才看得到。' }
-                    : { phase: 'loading', text: `已訂閱 ${feed.subscribed} 檔，等待零股行情…` };
-        } else if (feed.stale === 'old') {
-            empty = { phase: 'loading', text: `已訂閱 ${feed.subscribed} 檔，等待今天的零股行情…` };
-        } else if (feed.stale === 'quiet') {
-            empty = { phase: 'error', text: `行情超過 ${FEED_STALL_MS / 60_000} 分鐘沒有更新（最後一筆 ${clock}），先不排；有新行情會自動重排。` };
-        } else if (feed.withRef === 0 && (phase === 'live' || phase === 'auction')) {
-            // 剛切到股期排行（或剛訂整股）：第一筆成交還沒到，不是「目前沒有」
-            empty = { phase: 'loading', text: `已訂閱 ${feed.sideSubscribed} 檔${refName}，等待${refName}成交…` };
+        else if (phase === 'pre') empty = { phase: 'empty', text: '盤中零股 9:00 開始撮合（8:30～9:00 是試算），開始後才有排行。' };
+        else if (feed.withAsk === 0 || feed.stale) {
+            empty = phase === 'closed'
+                ? { phase: 'empty', text: '收盤了，沒有零股行情。盤中（9:00～13:30）開著這個面板才看得到。' }
+                : !feed.idle
+                    ? { phase: 'loading', text: `已訂閱 ${feed.subscribed} 檔，等待${feed.stale === 'old' ? '今天的' : ''}零股行情…` }
+                    : feed.stale === 'quiet'
+                        ? { phase: 'error', text: `行情超過 ${FEED_STALL_MS / 60_000} 分鐘沒有更新${clock && `（最後一筆 ${clock}）`}，先不排；有新行情會自動重排。` }
+                        : { phase: 'empty', text: '今天還沒有行情，可能是休市或行情中斷；有行情會自動重排。' };
+        } else if (feed.withRef === 0) {
+            // 剛切過來，夠新的成交還沒到（切走時退訂了，手上的是舊的），不是「目前沒有」；收盤後就不會來了
+            empty = tabPhase === 'closed'
+                ? { phase: 'empty', text: `收盤了，沒有夠新的${refName}成交可以比。盤中才看得到。` }
+                : { phase: 'loading', text: `已訂閱 ${feed.sideSubscribed} 檔${refName}，等待${refName}成交…` };
         } else if (tab === 'cheap') {
             empty = { phase: 'empty', text: `目前沒有零股比整股便宜的股票（整股 ${FRESH_MS / 1000} 秒內要有成交，零股委賣要是 ${ODD_FRESH_MS / 1000} 秒內的）。` };
         } else {
@@ -405,11 +418,12 @@ export function OddRankPanel({ onPick }: { onPick: (code: string) => void }) {
                             </tr>
                         </thead>
                         <tbody
-                            onMouseEnter={() => {
+                            // 用 pointer 事件：觸控點一下，手指放開就算離開
+                            onPointerEnter={() => {
                                 hovering.current = true;
-                                setFrozen(feed.rows);
+                                hold();
                             }}
-                            onMouseLeave={() => {
+                            onPointerLeave={() => {
                                 hovering.current = false;
                                 setFrozen(null);
                             }}
@@ -436,10 +450,10 @@ export function OddRankPanel({ onPick }: { onPick: (code: string) => void }) {
                                                 </span>
                                             </button>
                                         </td>
-                                        <td className={`${c.td} ${s.num}`}>{px(r, r.ref.close)}</td>
+                                        <td className={`${c.td} ${s.num}`}>{r.gone ? '—' : px(r, r.ref.close)}</td>
                                         {netOn && <td className={`${c.td} ${s.num} ${net !== null && net < 0 ? s.net.gain : s.net.loss}`}>{net === null ? '—' : netLabel(net)}</td>}
                                         <td className={`${c.td} ${s.num} ${s.pctCell}`}>
-                                            {/* 折價、正價差不是漲跌：不帶正負號、不用漲跌色。暫停中已經不在排行裡的寫「—」 */}
+                                            {/* 折價、正價差不是漲跌：不帶正負號、不用漲跌色 */}
                                             <span className={s.pct}>{r.gone ? '—' : `${fmtNum(Math.abs(r.pct), { min: 2, max: 2 })}%`}</span>
                                         </td>
                                     </tr>
@@ -453,21 +467,21 @@ export function OddRankPanel({ onPick }: { onPick: (code: string) => void }) {
                         </div>
                     )}
                 </div>
-                {/* 放在表格下面：出現、收起時表格的列不位移 */}
-                {listsText && (
-                    <div className={`${s.notice} ${s.retryNotice}`} role='alert'>
-                        <span>
-                            <TriangleAlert className={c.icon.inline} aria-hidden='true' /> {listsText}
-                        </span>
-                        <RetryButton busy={feed.loading} onRetry={feed.reload} />
-                    </div>
-                )}
-                {tab === 'cheap' && phase === 'auction' && (
-                    <div className={s.notice} aria-live='polite'>
-                        <TriangleAlert className={c.icon.inline} aria-hidden='true' /> 整股收盤集合競價中（13:25～13:30），整股現價 13:30 收盤後再更新。
-                    </div>
-                )}
             </Tabs>
+            {/* 放在表格下面：出現、收起時表格的列不位移。在分頁外面，表格才會照剩下的高度取整列 */}
+            {listsText && (
+                <div className={`${s.notice} ${s.retryNotice}`} role='alert'>
+                    <span>
+                        <TriangleAlert className={c.icon.inline} aria-hidden='true' /> {listsText}
+                    </span>
+                    <RetryButton busy={feed.loading} onRetry={feed.reload} />
+                </div>
+            )}
+            {tab === 'cheap' && phase === 'auction' && shown.length > 0 && (
+                <div className={s.notice} aria-live='polite'>
+                    <TriangleAlert className={c.icon.inline} aria-hidden='true' /> 整股收盤集合競價中（13:25～13:30），整股現價 13:30 收盤後再更新。
+                </div>
+            )}
             <p className={s.footnote}>
                 {/* 空格換成 \u00a0：換行只斷在標點 */}
                 {(scopeLine + RISK[tab]).replace(/ /g, '\u00a0')}{' '}

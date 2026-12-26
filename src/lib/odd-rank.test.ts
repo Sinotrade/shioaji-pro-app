@@ -8,6 +8,7 @@ import {
     ODD_FRESH_MS,
     buildPool,
     feedStaleAt,
+    futClock,
     loadHotCodes,
     netCheapPct,
     parseHotCodes,
@@ -20,6 +21,7 @@ import {
     refreshLabel,
     isForeignCurrencyEtf,
     lastTradeFromTick,
+    noLaterThan,
     normTop,
     oddAskFromBidAsk,
     oddBudgetFor,
@@ -119,7 +121,7 @@ describe('候選名單與個股期貨', () => {
         expect(isForeignCurrencyEtf('00631L')).toBe(false);
     });
 
-    it('個股期貨近月：只收 R1、有現貨代號的；同一檔有大小兩種時用一般的（每口 2000 股）', () => {
+    it('個股期貨近月：只收 R1、有現貨代號的，用實際月份的代號；同一檔有大小兩種時用一般的（每口 2000 股）', () => {
         const m = stockFutMap([
             { code: 'CDFR1', target_code: 'CDFL6', spec_kind: 'stock_fut', underlying_code: '2330', multiplier: 2000, name: '台積電期近月' },
             { code: 'QFFR1', target_code: 'QFFL6', spec_kind: 'stock_fut', underlying_code: '2330', multiplier: 100, name: '小型台積電期' },
@@ -128,8 +130,25 @@ describe('候選名單與個股期貨', () => {
             { code: 'DHFR1', target_code: 'DHFL6', spec_kind: 'stock_fut', underlying_code: '2890', multiplier: 100, name: '小型永豐金期' },
         ]);
         expect([...m.keys()]).toEqual(['2330', '2890']);
-        expect(m.get('2330')?.contract).toEqual({ region: 'TW', exchange: 'TAIFEX', code: 'CDFR1', security_type: 'FUT', target_code: 'CDFL6' });
+        expect(m.get('2330')?.contract).toEqual({ region: 'TW', exchange: 'TAIFEX', code: 'CDFL6', security_type: 'FUT', target_code: null });
         expect(m.get('2890')?.multiplier).toBe(100);
+    });
+
+    it('除權息後的調整契約（代號第 3 碼是數字）不收，用標準的近月：股數一樣或更多、排在前面都一樣', () => {
+        const near = (list: [string, string, number][]) =>
+            stockFutMap(list.map(([code, target_code, multiplier]) => ({ code, target_code, spec_kind: 'stock_fut', underlying_code: '2345', multiplier }))).get('2345')?.contract.code;
+        expect(near([['OP1R1', 'OP1A7', 2000], ['OPFR1', 'OPFA7', 2000]])).toBe('OPFA7'); // 智邦
+        expect(near([['CMFR1', 'CMFA7', 2000], ['CM1R1', 'CM1C7', 2020]])).toBe('CMFA7'); // 台新新光金：調整契約是 3 月的
+    });
+
+    it('近月的最後交易日看實際月份那一列（近月代號那一列不一定有）；清單沒寫就是空的', () => {
+        const m = stockFutMap([
+            { code: 'CDFR1', target_code: 'CDFL6', spec_kind: 'stock_fut', underlying_code: '2330', multiplier: 2000 },
+            { code: 'CDFL6', spec_kind: 'stock_fut', underlying_code: '2330', multiplier: 2000, last_trading_date: '2026/12/16' },
+            { code: 'DHFR1', target_code: 'DHFL6', spec_kind: 'stock_fut', underlying_code: '2890', multiplier: 2000 },
+        ]);
+        expect(m.get('2330')?.lastDay).toBe('2026-12-16');
+        expect(m.get('2890')?.lastDay).toBe('');
     });
 });
 
@@ -211,6 +230,37 @@ describe('兩個排行', () => {
         expect(rankFutures(stocks, ask, fut, futs, T, 10).map((r) => r.code)).toEqual(['2330', '2890']);
         expect(rankFutures(stocks, old, fut, futs, T, 10)).toEqual([]);
     });
+
+    it('整股 13:25 起收盤集合競價：之前 1 分鐘內的成交，競價時和收盤後都照樣拿來比；14:30 的盤後定價成交也算', () => {
+        const cheap = (trade: string, clock: string) => {
+            const ask1 = new Map<string, OddAsk>([['2330', { price: 2120, volume: 420, at: tw(D, clock), date: D }]]);
+            const reg1 = new Map<string, LastTrade>([['2330', { close: 2130, at: tw(D, trade), date: D }]]);
+            return rankCheap(stocks, ask1, reg1, tw(D, clock), 10).map((r) => r.code);
+        };
+        expect(cheap('13:24:00', '13:28:00')).toEqual(['2330']);
+        expect(cheap('13:23:59', '13:28:00')).toEqual([]);
+        expect(cheap('14:30:00', '13:30:00')).toEqual(['2330']);
+    });
+
+    it('股期交易到 13:45，最後交易日只到 13:30：零股 13:30 收盤時的委賣照樣拿來比；夜盤成交（台積電 17:25～隔天 5:00）沒有零股可以比', () => {
+        const near = (askAt: string, futAt: string, clock: string, last_trading_date?: string) => {
+            const futs = stockFutMap([
+                { code: 'CDFR1', target_code: 'CDFL6', spec_kind: 'stock_fut', underlying_code: '2330', multiplier: 2000, name: '台積電期' },
+                { code: 'CDFL6', last_trading_date },
+            ]);
+            const ask1 = new Map<string, OddAsk>([['2330', { price: 2120, volume: 420, at: tw(D, askAt), date: D }]]);
+            const fut1 = new Map<string, LastTrade>([['2330', { close: 2135, at: tw(D, futAt), date: D }]]);
+            return rankFutures(stocks, ask1, fut1, futs, tw(D, clock), 10).map((r) => r.code);
+        };
+        expect(near('13:30:00', '13:44:00', '13:44:00')).toEqual(['2330']);
+        expect(near('13:28:59', '13:44:00', '13:44:00')).toEqual([]);
+        expect(near('13:30:00', '13:45:00.500000', '13:45:00')).toEqual(['2330']); // 日盤最後一筆會晚一點點
+        expect(near('13:30:00', '20:00:00', '13:45:00')).toEqual([]);
+        expect(near('13:30:00', '13:28:00', '13:45:00')).toEqual([]);
+        expect(near('13:30:00', '13:28:00', '13:45:00', D)).toEqual(['2330']);
+        expect(near('13:30:00', '13:24:59', '13:45:00', D)).toEqual([]);
+        expect(near('13:30:00', '13:28:00', '13:45:00', '2027-01-20')).toEqual([]);
+    });
 });
 
 describe('行情是舊的（用電腦時間判斷）', () => {
@@ -233,11 +283,23 @@ describe('行情是舊的（用電腦時間判斷）', () => {
         expect(feedStaleAt(at('09:01:01'), D, at('08:40:00'))).toBe('quiet');
     });
 
-    it('盤中以外不判斷（開盤前、收盤集合競價、收盤後停在最後一筆）；還沒有行情也不判斷', () => {
-        expect(feedStaleAt(at('08:59:59'), '2026-12-15', 0)).toBeNull();
-        expect(feedStaleAt(at('13:26:00'), D, at('13:00:00'))).toBeNull();
+    it('開盤前、收盤後停在最後一筆不算停住，週末也是；還沒有行情不判斷', () => {
+        expect(feedStaleAt(at('08:59:59'), '2026-12-15', at('13:30:00', '2026-12-15'))).toBeNull();
+        expect(feedStaleAt(at('13:26:00'), D, at('13:24:59'))).toBeNull();
         expect(feedStaleAt(at('14:00:00'), D, at('13:30:00'))).toBeNull();
+        expect(feedStaleAt(at('11:00:00', '2026-12-19'), '2026-12-18', at('13:30:00', '2026-12-18'))).toBeNull();
         expect(feedStaleAt(at('11:00:00'), '', 0)).toBeNull();
+    });
+
+    it('盤中就停住的，收盤集合競價、收盤後、隔天開盤前都還是 quiet：那不是收盤的排行', () => {
+        expect(feedStaleAt(at('13:26:00'), D, at('13:00:00'))).toBe('quiet');
+        expect(feedStaleAt(at('20:00:00'), D, at('11:00:00'))).toBe('quiet');
+        expect(feedStaleAt(at('08:00:00', '2026-12-17'), D, at('11:00:00'))).toBe('quiet');
+    });
+
+    it('國定假日 13:25～13:30 一樣是 old；13:30 後跟平常收盤後一樣，列得出前一個交易日的（畫面寫日期）', () => {
+        expect(feedStaleAt(at('13:26:00'), '2026-12-15', at('13:30:00', '2026-12-15'))).toBe('old');
+        expect(feedStaleAt(at('13:30:00'), '2026-12-15', at('13:30:00', '2026-12-15'))).toBeNull();
     });
 });
 
@@ -248,6 +310,29 @@ describe('時段與格式', () => {
         expect(phaseAt(tw(D, '13:24:59'))).toBe('live');
         expect(phaseAt(tw(D, '13:25:00'))).toBe('auction');
         expect(phaseAt(tw(D, '13:30:00'))).toBe('closed');
+        // 股期交易到 13:45，沒有收盤集合競價
+        expect(phaseAt(tw(D, '08:50:00'), 'futures')).toBe('pre');
+        expect(phaseAt(tw(D, '13:25:00'), 'futures')).toBe('live');
+        expect(phaseAt(tw(D, '13:44:59'), 'futures')).toBe('live');
+        expect(phaseAt(tw(D, '13:45:00'), 'futures')).toBe('closed');
+        // 週六、週日整天都算收盤後
+        expect(phaseAt(tw('2026-12-19', '10:00:00'))).toBe('closed');
+        expect(phaseAt(tw('2026-12-20', '08:00:00'))).toBe('closed');
+        expect(phaseAt(tw('2026-12-21', '10:00:00'))).toBe('live');
+    });
+
+    it('時間最晚算到收盤：盤後定價、股期夜盤都停在收盤，過了午夜還是前一天的', () => {
+        expect(noLaterThan(tw(D, '08:45:00'), '13:45:00')).toBe(tw(D, '08:45:00'));
+        expect(noLaterThan(tw(D, '14:30:00'), '13:30:00')).toBe(tw(D, '13:30:00'));
+        expect(noLaterThan(tw('2026-12-17', '04:59:59'), '13:45:00')).toBe(tw(D, '13:45:00'));
+    });
+
+    it('股期排行現在算幾點：行情停住也照樣往前走，最晚到最新一筆那天的 13:45', () => {
+        const min = 60_000;
+        expect(futClock(tw(D, '13:26:00'), 5 * min)).toBe(tw(D, '13:31:00'));
+        expect(futClock(tw(D, '13:32:00'), 60 * min)).toBe(tw(D, '13:45:00'));
+        expect(futClock(tw(D, '13:32:00'), 24 * 60 * min)).toBe(tw(D, '13:45:00')); // 隔天才回來
+        expect(futClock(tw(D, '13:32:00'), -min)).toBe(tw(D, '13:32:00')); // 電腦時鐘往回調
     });
 
     it('台北時間 HH:MM:SS；沒有時間給空字串', () => {
