@@ -31,7 +31,6 @@ function MainWindowGate() {
     const [state, setState] = useState<MainGateState>(
         isTauri ? 'loading' : 'app',
     );
-    const [attempt, setAttempt] = useState(0);
     useEffect(() => {
         if (!isTauri) return;
         let cancelled = false;
@@ -47,7 +46,7 @@ function MainWindowGate() {
         return () => {
             cancelled = true;
         };
-    }, [attempt]);
+    }, []);
     // parent effects run after the whole subtree committed: this marks the
     // dashboard's first mount for startup timing (#142; no-op without a run)
     useEffect(() => {
@@ -55,14 +54,9 @@ function MainWindowGate() {
     }, [state]);
     if (state === 'loading') return null; // instant local read, no flash
     if (state === 'error') {
-        return (
-            <SettingsLoadError
-                onRetry={() => {
-                    setState('loading');
-                    setAttempt((n) => n + 1);
-                }}
-            />
-        );
+        // Bootstrap shares the failed read and has stopped. Reload the main
+        // WebView so retry also runs server startup and identity checks.
+        return <SettingsLoadError onRetry={() => window.location.reload()} />;
     }
     return state === 'setup' ? <OnboardingSetup /> : <App />;
 }

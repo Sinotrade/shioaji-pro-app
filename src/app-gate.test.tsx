@@ -42,7 +42,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('localStorage', new MemoryStorage());
     const target = new EventTarget();
-    vi.stubGlobal('window', Object.assign(target, { location: { search: '' } }));
+    vi.stubGlobal('window', Object.assign(target, { location: { search: '', reload: vi.fn() } }));
     mocks.search = '';
     mocks.label = null;
     mocks.load.mockReset();
@@ -131,6 +131,12 @@ describe('main window still loads settings', () => {
 
         mocks.load.mockResolvedValueOnce({ configured: true });
         await act(async () => view!.root.findByType('button').props.onClick());
+        // Bootstrap also stopped on the shared rejection. Retry must re-enter it.
+        expect(window.location.reload).toHaveBeenCalledTimes(1);
+        expect(mocks.load).toHaveBeenCalledTimes(1);
+
+        await act(async () => view!.unmount());
+        await mount();
         expect(mocks.load).toHaveBeenCalledTimes(2);
         expect(text()).toContain('APP');
     });
