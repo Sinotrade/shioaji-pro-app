@@ -124,15 +124,23 @@ is every side after the App starts again. Choosing confirmation turns off the
 side on screen; choosing analysis only turns off every side. Moving to another
 mode or account changes no choice, and the user is told what applies there.
 
+**Accounts.** An order goes to the account selected on screen; if that account
+is not in the current list, the order is refused as not sent and no other
+account is used. Auto covers only orders and cancels of the selected accounts:
+cancelling an order that belongs to another account asks for confirmation, with
+`agentAuto` false. The order's own account is compared again before dispatch.
+
 **Pause.** While the stream is down or the mode is unknown, nothing is sent on
 Auto: orders and cancels are refused as not sent, never turned into a
 confirmation, and native grants are revoked. It resumes only on an `/info`
 requested after the stream came back that reports the same mode and accounts,
 also when the server process is another one. Production Auto that is not ready
-blocks the same way. An order being checked across a pause is not sent.
+blocks the same way. Every Agent cancel needs the same live connection as an
+order. An order being checked across a pause is not sent.
 
 **Authority of one Agent.** Every runtime stop or exit revokes that runtime's
-own authority, and it never sends an order again. An Agent failing, a task
+own authority; the App sends no more orders for it, also not one the user
+approves on a card that was still open. An Agent failing, a task
 passing its time limit or a termination that could not be confirmed costs no
 other Agent anything and leaves the choice as it is. The host reports the reason
 with `runtime_stopped`; a missing or unknown reason counts as a failure. An
