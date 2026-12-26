@@ -27,6 +27,7 @@ import {
     usAccountErrorKind,
     usAccountErrorText,
     usHeldAmount,
+    usSettlementsErrorText,
     type IntlAccountBalance,
     type IntlDividend,
     type IntlPositionDetail,
@@ -98,10 +99,10 @@ function UsHeader({ title }: { title: string }) {
 
 function FundRow({ label, value, dir }: { label: ReactNode; value: string; dir?: 'up' | 'down' | 'flat' }) {
     return (
-        // 放不下時金額整個換到下一行靠右，幣別不會被切掉
+        // 放不下時金額整個換到下一行靠右，幣別不會被切掉；比一行還長的失敗說明再折行
         <div className={dock.fundRow} style={{ flexWrap: 'wrap', rowGap: 0 }}>
             <span className={dock.fundLabel} style={{ whiteSpace: 'normal' }}>{label}</span>
-            <span className={`${dock.fundValue} ${dir ? panel.dirText[dir] : ''}`} style={{ marginLeft: 'auto' }}>{value}</span>
+            <span className={`${dock.fundValue} ${dir ? panel.dirText[dir] : ''}`} style={{ marginLeft: 'auto', whiteSpace: 'normal', textAlign: 'right' }}>{value}</span>
         </div>
     );
 }
@@ -123,7 +124,7 @@ export function UsAccountSection({ accounts, onStatus }: { accounts: Account[]; 
     const { data, error, loading, refresh, updatedAt } = useQuery<UsFundsData>(
         useCallback(() => runUsBatch(async batch => ({
             balance: await batch.each('balance', accounts, a => fetchUsBalance(a)),
-            settlements: await batch.each('settlements', accounts, fetchUsSettlements),
+            settlements: await batch.each('settlements', accounts, fetchUsSettlements, usSettlementsErrorText),
         })), [key]),
         `us-funds:${key}`, accounts.length > 0,
     );

@@ -79,3 +79,24 @@ describe('unavailable service', () => {
         expect(api.usAccountErrorText(new Error('502 UPSTREAM_ERROR timeout'))).toContain('暫時無法查詢');
     });
 });
+
+describe('settlements paused while the broker converts files (#754)', () => {
+    // 伺服器原文：API 錯誤是「狀態碼＋訊息」
+    const paused = new Error('502 系統轉檔，暫停查詢服務');
+
+    it('names the pause for settlements only; other queries keep the original text', () => {
+        expect(api.usSettlementsErrorText(paused)).toBe('券商系統轉檔中，交割款暫停查詢，請稍後再試');
+        expect(api.usAccountErrorText(paused)).toBe('券商美股帳務暫時無法查詢，請稍後再試');
+    });
+
+    it('leaves every other settlements failure as it was', () => {
+        for (const message of ['502 UPSTREAM_ERROR timeout', '503 暫停查詢', '404 Not Found', '400 暫停查詢', '500 Internal Server Error', '400 INVALID_CURRENCY']) {
+            expect(api.usSettlementsErrorText(new Error(message))).toBe(api.usAccountErrorText(new Error(message)));
+        }
+    });
+
+    it('stays a temporary failure, also after the status code is gone', () => {
+        expect(api.usAccountErrorKind(paused)).toBe('temporary');
+        expect(api.usAccountErrorKind(api.usSettlementsErrorText(paused))).toBe('temporary');
+    });
+});

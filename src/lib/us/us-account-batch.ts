@@ -36,7 +36,8 @@ function scopeKey(kind: string, account: Account, scope: string) {
 /** 一批查詢的上下文：同一個伺服器與模式 */
 export interface UsBatch {
     scope: string;
-    each<T>(kind: string, accounts: Account[], fetch: (a: Account) => Promise<T>): Promise<PerAccount<T>[]>;
+    /** errorText：失敗原因 → 顯示文字（交割款有自己的說明） */
+    each<T>(kind: string, accounts: Account[], fetch: (a: Account) => Promise<T>, errorText?: (error: unknown) => string): Promise<PerAccount<T>[]>;
 }
 
 class ModeChanged extends Error {}
@@ -44,7 +45,7 @@ class ModeChanged extends Error {}
 function makeBatch(scope: string, pending: Map<string, unknown>): UsBatch {
     return {
         scope,
-        async each<T>(kind: string, accounts: Account[], fetch: (a: Account) => Promise<T>) {
+        async each<T>(kind: string, accounts: Account[], fetch: (a: Account) => Promise<T>, errorText = usAccountErrorText) {
             const settled = await Promise.allSettled(accounts.map(fetch));
             return settled.map((r, i): PerAccount<T> => {
                 const account = accounts[i]!;
@@ -56,7 +57,7 @@ function makeBatch(scope: string, pending: Map<string, unknown>): UsBatch {
                 const message = r.reason instanceof Error ? r.reason.message : String(r.reason ?? '');
                 if (message.includes(MODE_CHANGED)) throw new ModeChanged();
                 if (isUsAccountUnavailable(r.reason)) return { account, state: 'unavailable' };
-                const error = usAccountErrorText(r.reason);
+                const error = errorText(r.reason);
                 return lastGood.has(key)
                     ? { account, state: 'stale', data: lastGood.get(key) as T, error }
                     : { account, state: 'error', error };

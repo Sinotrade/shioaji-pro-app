@@ -195,6 +195,8 @@ export async function fetchUsPositionDetail(account: Account, detailId: number):
 export const US_ACCOUNT_UNAVAILABLE = '美股帳務服務尚未開放';
 /** gtrade 上游暫時失敗（502）的顯示文字 */
 export const US_UPSTREAM_TEMPORARY = '券商美股帳務暫時無法查詢，請稍後再試';
+/** 券商系統轉檔時段，交割款暫停查詢（502，訊息含「暫停查詢」）的顯示文字 */
+export const US_SETTLEMENTS_PAUSED = '券商系統轉檔中，交割款暫停查詢，請稍後再試';
 
 /** 503（gtrade 未部署）或 404（舊 SDK 沒有這支）：顯示「尚未開放」，不跳錯誤 */
 export function isUsAccountUnavailable(error: unknown): boolean {
@@ -213,6 +215,12 @@ export function usAccountErrorText(error: unknown): string {
     return message.replace(/^\d{3}\s+/, '').trim() || message;
 }
 
+/** 交割款查詢的錯誤文字：轉檔時段說明原因，其他同 usAccountErrorText */
+export function usSettlementsErrorText(error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    return /^502\b/.test(message) && message.includes('暫停查詢') ? US_SETTLEMENTS_PAUSED : usAccountErrorText(error);
+}
+
 /**
  * 美股帳務查詢錯誤分類（呈現在 components/account-query-failure.tsx，和台股同一套）：
  * - 'unavailable'：503／404 服務尚未開放
@@ -223,7 +231,7 @@ export function usAccountErrorKind(error: unknown): 'unavailable' | 'temporary' 
     if (isUsAccountUnavailable(error)) return 'unavailable';
     const message = (error instanceof Error ? error.message : String(error ?? '')).trim();
     if (!message) return null;
-    if (/^502\b|UPSTREAM_ERROR/.test(message) || message === US_UPSTREAM_TEMPORARY) return 'temporary';
+    if (/^502\b|UPSTREAM_ERROR/.test(message) || message === US_UPSTREAM_TEMPORARY || message === US_SETTLEMENTS_PAUSED) return 'temporary';
     // 批次查詢顯示文字已去掉狀態碼：「Internal Server Error」就是原本的裸 500
     if (/^Internal\s+Server\s+Error$/i.test(message)) return 'temporary';
     return classifyAccountQueryError(message) === 'temporary' ? 'temporary' : null;
