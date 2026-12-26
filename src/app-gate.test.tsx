@@ -4,11 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     load: vi.fn(),
+    invoke: vi.fn(),
     focus: vi.fn(async () => undefined),
     search: '',
     label: null as string | null,
 }));
 
+vi.mock('./lib/runtime', () => ({ isTauri: true }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 vi.mock('./App', () => ({ default: () => 'APP' }));
 vi.mock('./components/onboarding-setup', () => ({ OnboardingSetup: () => 'ONBOARDING' }));
 vi.mock('./lib/tauri', () => ({ isTauri: true, loadDesktopSettings: mocks.load }));
@@ -21,6 +24,8 @@ vi.mock('./lib/window-role', async (importOriginal) => {
     };
 });
 
+import { loadDesktopSettings } from './lib/desktop-credentials';
+import { beginTiming, endTiming, getActiveTiming, getTimingHistory } from './lib/startup-timing';
 import { AppGate } from './app-gate';
 import { cacheDesktopConfigured } from './lib/desktop-setup-state';
 
@@ -139,6 +144,37 @@ describe('main window still loads settings', () => {
         await mount();
         expect(mocks.load).toHaveBeenCalledTimes(2);
         expect(text()).toContain('APP');
+    });
+
+    it.each(['ipc', 'exception'])('records only the settings failure category (%s)', async kind => {
+        const sensitive = '{"apiKey":"FAKE-KEY","secretKey":"FAKE-SECRET","caPassword":"fake-password","account":"1234567","id":"11111111-2222-3333-4444-555555555555","path":"/Users/fixture/A123456789"}';
+        mocks.load.mockImplementationOnce(loadDesktopSettings);
+        if (kind === 'ipc') mocks.invoke.mockRejectedValueOnce(new Error(sensitive));
+        else mocks.invoke.mockResolvedValueOnce({ get agentHarnessEnabled() { throw new Error(sensitive); } });
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+        try {
+            await mount();
+            expect(text()).toContain('無法讀取本機設定');
+            const detail = 'app-gate settings ' + kind;
+            expect(getTimingHistory()[0]?.detail).toBe(detail);
+            expect(info).toHaveBeenCalledWith(expect.stringContaining(detail));
+            expect(JSON.stringify(info.mock.calls)).not.toMatch(/FAKE|fake-password|1234567|11111111|Users|fixture|A123456789/);
+            expect(localStorage.getItem('sj-pro-startup-timing')).not.toMatch(/FAKE|fake-password|1234567|11111111|Users|fixture|A123456789/);
+        } finally {
+            info.mockRestore();
+        }
+    });
+
+    it('marks a shared failure without ending a run owned by bootstrap', async () => {
+        beginTiming('restart');
+        try {
+            mocks.load.mockImplementationOnce(loadDesktopSettings);
+            mocks.invoke.mockRejectedValueOnce('A123456789');
+            await mount();
+            expect(getActiveTiming()?.marks.at(-1)?.detail).toBe('app-gate settings ipc');
+        } finally {
+            endTiming('failed');
+        }
     });
 
     it('opens the dashboard when keys exist', async () => {
