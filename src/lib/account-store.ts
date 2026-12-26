@@ -86,9 +86,9 @@ function selection(mode?: boolean) {
     return choices.get(scope(mode))!;
 }
 
-function persistSelection(mode: boolean | undefined, change: Selection) {
+function persistSelection(mode: boolean | undefined, change: Selection, saved = readChoices()) {
     Object.assign(selection(mode).pick, change);
-    const { legacy, byLogin } = readChoices();
+    const { legacy, byLogin } = saved;
     const key = scope(mode);
     const pick = { ...byLogin[key], ...change };
     byLogin[key] = pick;
@@ -120,11 +120,20 @@ function apply(all: Account[], fresh = true) {
     const live = selection(false).pick;
     const nextMissing = new Set<Market>();
     const inherited: Selection = {};
+    let saved: Saved | undefined;
     const resolve = (market: Market, type: string) => {
         const rows = all.filter(a => a.account_type === type);
         // Until /info, a choice shared by both modes or a new edit is safe.
         if (mode === undefined && !pick[market] && paper[market] !== live[market]) return null;
-        const explicit = pick[market] ?? (mode ? live : paper)[market];
+        const fallback = (mode ? live : paper)[market];
+        let current = pick[market];
+        if (!current && fallback && simulation !== undefined) {
+            // Another window may have saved this market since we cached both modes.
+            saved ??= readChoices();
+            current = saved.byLogin[scope(mode)]?.[market];
+            if (current && !provisional) pick[market] = current;
+        }
+        const explicit = current ?? fallback;
         const wanted = explicit ?? defaults[market];
         if (!wanted) {
             if (provisional) return null;
@@ -133,7 +142,7 @@ function apply(all: Account[], fresh = true) {
             return first ?? null;
         }
         const match = rows.find(a => keyOf(a) === wanted && canTrade(a));
-        if (match && explicit && !pick[market]) inherited[market] = explicit;
+        if (match && explicit && !current) inherited[market] = explicit;
         if (!match) nextMissing.add(market);
         return match ?? null;
     };
@@ -146,7 +155,7 @@ function apply(all: Account[], fresh = true) {
         loadError: fresh ? false : state.loadError,
     };
     if (simulation === undefined || provisional) return;
-    if (Object.keys(inherited).length) persistSelection(mode, inherited);
+    if (Object.keys(inherited).length) persistSelection(mode, inherited, saved);
     if (!isChildWindow() && [...nextMissing].some(market => !missing.has(market))) {
         void import('./trade').then(({ notify }) => notify({
             kind: 'warn', title: '原本使用的帳戶目前無法使用，請重新選擇', body: '',
@@ -156,6 +165,9 @@ function apply(all: Account[], fresh = true) {
 }
 
 let fetching: Promise<Account[]> | null = null;
+// An empty response can retain old rows with loadError for explicit bootstrap
+// retries. Repeated /info events must still respect that successful read.
+let lastReadEmpty = false;
 
 // Share one read with the trade-report subscription. An old request must
 // neither apply its rows nor finish a newer server's refresh.
@@ -172,11 +184,13 @@ export function loadAccountsShared(): Promise<Account[]> {
             person = owner;
             missing.clear();
         }
+        lastReadEmpty = !all.length;
         apply(all);
         emit();
         return all;
     }).catch(error => {
         if (fetching === request) {
+            lastReadEmpty = false;
             state = { ...state, loaded: true, loadError: true };
             emit();
         }
@@ -206,6 +220,8 @@ const stopServerInfo = subscribeServerInfo(() => {
     if (moved || restarted) {
         fetching = null;
         void refreshAccounts();
+    } else if (info && !lastReadEmpty) {
+        ensureAccounts();
     }
     if (!moved && simulation === info?.simulation) return;
     simulation = info?.simulation;
