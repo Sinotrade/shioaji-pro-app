@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { queueVisibleLoad, useOnScreen } from '../hooks/use-visible-load';
+import { marketTime } from '../lib/display-book';
 import { OPEN_GRACE_S, scheduleRetry } from '../lib/history-retry';
 import { CLOSE_GRACE, futuresHoursOf, pickIntradayWindow, sessionKindOf, sessionNow, sessionWindowFor } from '../lib/intraday-session';
 import { windowQuoteReference } from '../lib/limit-state';
@@ -15,7 +16,9 @@ import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { checkQuoteQuota, onQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import { fetchKbars } from '../lib/shioaji';
+import { getQuote } from '../lib/stream';
 import { useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
+import { realTrade } from '../lib/trial-frame';
 import type { ContractBase } from '../lib/types/contract';
 import { fetchUsKbars, isUsHistoryUnavailable } from '../lib/us/us-history';
 import { usMarketPhase } from '../lib/us/us-session-view';
@@ -35,7 +38,15 @@ const US_LOOK_BACK_DAYS = 3;
 /** 美股查詢失敗後隔多久再查一次；各列錯開，不進台股與 K 線共用的重查節流 */
 const US_RETRY_MS = 60_000;
 
-type Session = { closes: number[]; end: number; failed?: boolean; /** 這個伺服器沒有美股歷史 */ unsupported?: boolean };
+type Session = {
+    closes: number[];
+    end: number;
+    /** 同一商品共用補查，不等前一晚就能先畫凌晨段 */
+    head?: Promise<number[] | 'used'>;
+    failed?: boolean;
+    /** 這個伺服器沒有美股歷史 */
+    unsupported?: boolean;
+};
 type CacheEntry = {
     at: number;
     /** 美股查的交易日；台股空字串 */
@@ -51,6 +62,13 @@ const cache = new Map<string, CacheEntry>();
 const isUs = (contract: ContractBase) => contract.region === 'US';
 /** 商品所在市場現在的牆鐘秒（台股台北、美股紐約），與 K 棒時間同一種編碼 */
 const wallNow = (contract: ContractBase) => sessionNow(sessionKindOf(contract));
+/** 台股報價轉成與 K 棒相同的台北牆鐘秒數 */
+const quoteTime = (date?: string, time?: string) => marketTime(date, time) / 1000 + 8 * 3600;
+/** 串流會把成交另存成連續月別名，換月時別名可能還是舊月份。只讀實際合約。 */
+function futuresTrade(contract: ContractBase) {
+    if (contract.security_type === 'FUT' && /R[12]$/.test(contract.code) && !contract.target_code) return undefined;
+    return realTrade(getQuote(contract.target_code || contract.code));
+}
 
 /** 台股 time 那個時段的起點，界線取在休市中間。期貨、選擇權的日盤與夜盤各一段，跨午夜的夜盤算前一天 */
 function sessionFrom(contract: ContractBase, time: number): number {
@@ -84,12 +102,31 @@ async function fetchLatestSession(contract: ContractBase, lookBack: boolean): Pr
     // 從前一個平日到明天：涵蓋週末、週一開盤前與期貨夜盤
     const weekday = new Date(nowWallClockUtc() * 1000).getUTCDay();
     const days = lookBack ? LOOK_BACK_DAYS : weekday === 0 ? 2 : weekday === 1 ? 3 : 1;
-    const k = await fetchKbars(contract, dateStrOffset(days), dateStrOffset(-1));
+    const since = dateStrOffset(days);
+    const base = getApiBase();
+    const k = await fetchKbars(contract, since, dateStrOffset(-1));
     const last = k.datetime[k.datetime.length - 1] ?? '';
     const end = last ? wallClockToUtc(last) : 0;
     const start = sessionFrom(contract, end);
     const closes = k.Close.filter((c, i) => c && wallClockToUtc(k.datetime[i]!) > start);
-    return { closes, end };
+    // 平日休市時可能只查到前一晚的凌晨段。只補被起日截斷的最新夜盤，不重抓已查過的日期。
+    const win = sessionWindowFor(sessionKindOf(contract), end - CLOSE_GRACE);
+    if (!closes.length || !win.night || win.start >= wallClockToUtc(since)) return { closes, end };
+    const first = wallClockToUtc(k.datetime[0]!);
+    if (first < wallClockToUtc(since) || getApiBase() !== base) return { closes, end };
+    const day = new Date(win.start * 1000).toISOString().slice(0, 10);
+    // fetchKbars 內建退避重試，這裡只縮短單次逾時，不再排一般重查。
+    const head = fetchKbars(contract, day, day, { timeoutMs: 2_000 }).catch(() => null).then(async (prev) => {
+        if (!prev?.datetime.length) {
+            if (getApiBase() === base && await checkQuoteQuota() === 'used') return 'used' as const;
+            return [];
+        }
+        return prev.Close.filter((c, i) => {
+            const t = wallClockToUtc(prev.datetime[i]!);
+            return c && t > win.start && t < first;
+        });
+    });
+    return { closes, end, head };
 }
 
 /** 同代碼的股票與指數、不同伺服器、換月後的連續月各是各的 */
@@ -113,7 +150,12 @@ function loadSession(contract: ContractBase, lookBack: boolean): Promise<Session
         .catch((e: unknown): Session => ({ closes: [], end: 0, failed: true, unsupported: isUsHistoryUnavailable(e) }));
     const entry: CacheEntry = { at: Date.now(), day, session };
     cache.set(key, entry);
-    if (!day) return session;
+    if (!day) {
+        void session.then(({ head }) => head?.then(result => {
+            if (result === 'used' && cache.get(key) === entry) cache.delete(key);
+        }));
+        return session;
+    }
     // 已收盤的一般盤不會再變：留到下一個交易日，切換清單不重查
     const win = usWindow(day);
     const closed = wallNow(contract) > win.end + CLOSE_GRACE;
@@ -171,14 +213,15 @@ export function Sparkline({
     const lastRef = useRef(last);
     lastRef.current = last;
     const visible = useOnScreen(canvasRef);
-    const asked = useRef<ContractBase | null>(null);
+    const apiBase = getApiBase();
+    const asked = useRef<{ contract: ContractBase } | null>(null);
     /** 曲線最後一點的時間（商品所在市場的牆鐘秒） */
     const end = useRef(0);
     const source = useRef<string>(undefined);
     /** 換月或換伺服器後還留在行情 store 的前一個價格，不畫在新的走勢上 */
     const held = useRef<number>(undefined);
-    /** 畫面上那個時段的參考價，換時段後還要用 */
-    const own = useRef({ from: 0, reference: 0 });
+    /** 畫面上那個時段的參考價與最後報價，換時段後還要用 */
+    const own = useRef<{ from: number; reference: number; last?: number }>({ from: 0, reference: 0 });
 
     useEffect(() => {
         setPts([]);
@@ -193,7 +236,8 @@ export function Sparkline({
             const v = lastRef.current;
             if (v === undefined || v === seen) return;
             // 第一個價格可能只是晚到的快照，不能當成開盤
-            const traded = seen !== undefined;
+            const previous = seen;
+            const traded = previous !== undefined;
             seen = v;
             const now = wallNow(contract);
             // 美股只接一般盤：盤前盤後價格變動（換日、快照更新）不是這一段的成交
@@ -205,6 +249,18 @@ export function Sparkline({
             // 開著 App 換了時段（過一夜、週末、期貨日夜盤）：重新畫，不接在上一段後面
             const gap = newSession(contract, end.current, now);
             if (gap && !traded) return;
+            const kind = sessionKindOf(contract);
+            if (gap && futuresHoursOf(kind)) {
+                // 分段界線在休市中間。新盤尚未開，或只是補到開盤前的成交，都不能清掉上一段。
+                const win = sessionWindowFor(kind, now);
+                // 被擋的價格下分鐘要再判斷，夜盤第一筆可能同價。
+                if (now < win.start) { seen = previous; return; }
+                const tick = futuresTrade(contract);
+                const snapshot = getMarketSnapshot(contract);
+                const at = tick && Number(tick.close) === v ? quoteTime(tick.date, tick.time)
+                    : snapshot?.close === v ? quoteTime(snapshot.datetime) : NaN;
+                if (at < win.start) { seen = previous; return; }
+            }
             if (traded) end.current = now;
             setPts((p) => (gap ? [v] : [...p, v]));
         }, 60_000);
@@ -212,30 +268,33 @@ export function Sparkline({
             asked.current = null;
             clearInterval(t);
         };
-    }, [contract]);
+    }, [contract, apiBase]);
 
     // 第一次看得到才查；之後捲走、捲回都不重查。流量用完沒查到的，恢復後再查一次（#650）
     const [retrySeq, setRetrySeq] = useState(0);
     // 往回多查幾天：連假後第一次查的範圍裡沒有交易日
     const lookBack = useRef(false);
     const stopReset = useRef(() => {});
-    useEffect(() => () => { stopReset.current(); lookBack.current = false; }, [contract]);
+    useEffect(() => () => { stopReset.current(); lookBack.current = false; }, [contract, apiBase]);
     useEffect(() => {
-        if (!visible || asked.current === contract) return;
+        if (!visible || asked.current?.contract === contract) return;
         return queueVisibleLoad(async () => {
-            asked.current = contract;
-            const { closes, end: loaded, failed, unsupported } = await loadSession(contract, lookBack.current);
+            // 切走又切回同一商品會共用補查，只有最後一次載入可以接上前段。
+            const request = { contract };
+            asked.current = request;
+            const current = () => asked.current === request && getApiBase() === apiBase;
+            const { closes, end: loaded, head, failed, unsupported } = await loadSession(contract, lookBack.current);
             // 沒有資料時留著已經接上的成交
-            if (asked.current !== contract) return;
+            if (!current()) return;
+            const again = () => {
+                asked.current = null;
+                setRetrySeq((n) => n + 1);
+            };
+            const afterReset = () => { stopReset.current = onQuotaReset(again); };
             if (!closes.length) {
                 if (unsupported) return;
                 const quota = await checkQuoteQuota();
-                if (asked.current !== contract) return;
-                const again = () => {
-                    asked.current = null;
-                    setRetrySeq((n) => n + 1);
-                };
-                const afterReset = () => { stopReset.current = onQuotaReset(again); };
+                if (!current()) return;
                 stopReset.current();
                 if (quota === 'used') afterReset();
                 else if (lookBack.current) return;
@@ -254,8 +313,14 @@ export function Sparkline({
             }
             end.current = loaded;
             setPts(closes);
+            // 先釋放可見列的查詢名額。補查回來時不能覆蓋換盤後的新線。
+            void head?.then(result => {
+                if (!current() || end.current !== loaded) return;
+                if (result === 'used') afterReset();
+                else if (result.length) setPts(p => result.concat(p));
+            });
         }, contract.region);
-    }, [contract, visible, retrySeq]);
+    }, [contract, apiBase, visible, retrySeq]);
 
     // stretch mode follows the container width
     useEffect(() => {
@@ -276,19 +341,33 @@ export function Sparkline({
             const stale = newSession(contract, end.current, wallNow(contract));
             // 線還是上一個時段的，傳進來的參考價卻可能已經換新（試撮時）：用那個時段自己的，不知道就不畫參考線
             let base = reference;
+            let tail = !stale && Number.isFinite(last) && last !== held.current ? last : undefined;
             if (!isUs(contract) && end.current > 0) {
                 const from = sessionFrom(contract, end.current);
-                if (!stale) own.current = { from, reference: reference ?? 0 };
+                if (!stale) own.current = { from, reference: reference ?? 0, last: tail };
                 else {
-                    const win = sessionWindowFor(sessionKindOf(contract), end.current - CLOSE_GRACE);
-                    base = windowQuoteReference(contract, win, { snapshot: getMarketSnapshot(contract) })
-                        ?? (own.current.from === from && own.current.reference || undefined);
+                    const kind = sessionKindOf(contract);
+                    const win = sessionWindowFor(kind, end.current - CLOSE_GRACE);
+                    const snapshot = getMarketSnapshot(contract);
+                    const saved = own.current.from === from ? own.current : undefined;
+                    const tick = futuresHoursOf(kind) ? futuresTrade(contract) : undefined;
+                    base = windowQuoteReference(contract, win, { snapshot, tick }) ?? (saved?.reference || undefined);
+                    // 收盤那根還沒發布：保留線尾，或用同一盤比 K 棒更新的最後成交補上。
+                    if (futuresHoursOf(kind) && end.current < win.end) {
+                        tail = saved?.last;
+                        let newest = end.current;
+                        const at = quoteTime(snapshot?.datetime);
+                        if (snapshot?.close && at > newest && at <= win.end + CLOSE_GRACE) {
+                            tail = snapshot.close;
+                            newest = at;
+                        }
+                        const traded = quoteTime(tick?.date, tick?.time);
+                        if (tick && traded >= newest && traded > end.current && traded <= win.end + CLOSE_GRACE) tail = Number(tick.close);
+                        if (!Number.isFinite(tail) || tail === pts.at(-1) || tail === held.current) tail = undefined;
+                    }
                 }
             }
-            const all =
-                last !== undefined && Number.isFinite(last) && !stale && last !== held.current
-                    ? [...pts, last]
-                    : pts;
+            const all = tail !== undefined ? [...pts, tail] : pts;
             // downsample at draw time so loaded and appended points stay evenly spaced
             const step = Math.max(1, all.length / MAX_POINTS);
             const data = all.filter((_, i) => i === all.length - 1 || i % step < 1);
