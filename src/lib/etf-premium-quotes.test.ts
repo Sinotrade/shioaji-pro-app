@@ -1,6 +1,5 @@
-// @vitest-environment happy-dom
 // ETF 折溢價排行的快照：所有面板共用一份、盤中每分鐘一次、收盤後讀最後一次就停、休市與流量用完時不讀、
-// 部分讀不到時留著讀到的、記下沒調整過的收盤價給昨日溢價用
+// 部分讀不到時留著讀到的
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase } from './types/contract';
 import type { Snapshot } from './types/market';
@@ -20,13 +19,12 @@ vi.mock('./quote-quota', async (importOriginal) => {
     };
 });
 
-import { buildViews, type EtfPremRow } from './etf-premium';
 import { ETF_QUOTE_REFRESH_MS, loadEtfQuotes, quotesDue, resetEtfQuotesCache } from './etf-premium-quotes';
 
 const tw = (at: string) => Date.parse(`${at}+08:00`);
 const contract = (code: string): ContractBase => ({ code, exchange: 'TSE', security_type: 'STK', target_code: null });
 const snap = (code: string, over: Partial<Snapshot> = {}) =>
-    ({ code, exchange: 'TSE', datetime: '2026-12-24 10:00:00', close: 20, change_price: 0, change_rate: 0, total_amount: 1e8, ...over }) as Snapshot;
+    ({ code, exchange: 'TSE', datetime: '2026-12-24 10:00:00', close: 20, change_rate: 0, total_amount: 1e8, ...over }) as Snapshot;
 const every = (over: Partial<Snapshot> = {}) => async (contracts: ContractBase[]) => contracts.map((c) => snap(c.code, over));
 const listOf = (n: number) => Array.from({ length: n }, (_, i) => contract(`E${String(i).padStart(4, '0')}`));
 
@@ -37,7 +35,6 @@ beforeEach(() => {
 });
 afterEach(() => {
     resetEtfQuotesCache();
-    localStorage.clear();
     vi.useRealTimers();
 });
 
@@ -81,53 +78,6 @@ describe('ETF 折溢價排行的快照', () => {
         clearInterval(timer);
         // 13:33:30、13:34:30 盤中各一次，13:35:30 收盤後最後一次，之後不讀：共 4 次、每次兩批
         expect(m.snapshots).toHaveBeenCalledTimes(8);
-    });
-
-    it('記下沒調整過的收盤價：隔天參考價對得上才算昨日溢價，除息日不算；重新開 App 也記得（localStorage）', async () => {
-        const list = [contract('A'), contract('B')];
-        // 12/23 收盤後讀：記下 A、B 的收盤價 20
-        vi.setSystemTime(tw('2026-12-23T14:00:00'));
-        m.snapshots.mockImplementation(every({ datetime: '2026-12-23 13:30:00', close: 20 }));
-        await loadEtfQuotes(list);
-        resetEtfQuotesCache(); // 像重新開 App：記憶體裡的清掉，localStorage 還在
-
-        // 12/24 盤中：A 一般（參考價 20）；B 除息 0.5（參考價 19.5）
-        vi.setSystemTime(tw('2026-12-24T10:00:00'));
-        m.snapshots.mockImplementation(async () => [
-            snap('A', { datetime: '2026-12-24 10:00:00', close: 20.1, change_price: 0.1 }),
-            snap('B', { datetime: '2026-12-24 10:00:00', close: 19.6, change_price: 0.1 }),
-        ]);
-        const { quotes } = await loadEtfQuotes(list);
-        expect(quotes.get('A')).toMatchObject({ day: '2026-12-24', prevClose: 20 });
-        const rows: EtfPremRow[] = ['A', 'B'].map((code) => ({
-            code, name: code, price: 20.1, nav: 20, prem: 0.5, prevNav: code === 'A' ? 19.8 : 20, date: '2026-12-24', time: '10:00:00',
-        }));
-        const views = buildViews(rows, new Map(), quotes, tw('2026-12-24T10:00:00'));
-        expect(views[0]!.yPrem).toBeCloseTo((20 / 19.8 - 1) * 100, 6);
-        expect(views[1]!.yPrem).toBeNull();
-
-        // 12/24 收盤後：記下當天的收盤價，前一天的留著給當天的列用
-        vi.setSystemTime(tw('2026-12-24T14:00:00'));
-        m.snapshots.mockImplementation(async () => [
-            snap('A', { datetime: '2026-12-24 13:30:00', close: 20.3, change_price: 0.3 }),
-            snap('B', { datetime: '2026-12-24 13:30:00', close: 19.7, change_price: 0.2 }),
-        ]);
-        const after = await loadEtfQuotes(list);
-        expect(after.quotes.get('A')).toMatchObject({ day: '2026-12-24', prevClose: 20 });
-        expect(JSON.parse(localStorage.getItem('sj-pro-etfprem-closes-v1')!)).toEqual({
-            A: [['2026-12-24', 20.3], ['2026-12-23', 20]],
-            B: [['2026-12-24', 19.7], ['2026-12-23', 20]],
-        });
-    });
-
-    it('盤中讀到的收盤價不記（還會變）；今天還沒成交、快照是前一天的才記', async () => {
-        vi.setSystemTime(tw('2026-12-24T10:00:00'));
-        m.snapshots.mockImplementation(async () => [
-            snap('A', { datetime: '2026-12-24 10:00:00', close: 20.1 }),
-            snap('B', { datetime: '2026-12-23 13:30:00', close: 30 }),
-        ]);
-        await loadEtfQuotes([contract('A'), contract('B')]);
-        expect(JSON.parse(localStorage.getItem('sj-pro-etfprem-closes-v1')!)).toEqual({ B: [['2026-12-23', 30]] });
     });
 
     it('流量用完（快照回空的）：寫出何時恢復，恢復前不讀，force（流量恢復、重試）才讀', async () => {

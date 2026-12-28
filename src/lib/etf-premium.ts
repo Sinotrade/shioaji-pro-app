@@ -16,8 +16,6 @@ export interface EtfPremRow {
     nav: number | null;
     /** 預估折溢價 %（正＝溢價），MIS 算好的值 */
     prem: number | null;
-    /** 前一營業日淨值 */
-    prevNav: number | null;
     /** 這一列的資料日期（YYYY-MM-DD，MIS 的 i 欄）；沒有或格式不對時是空字串 */
     date: string;
     /** 這家投信最後更新預估淨值的時間（hh:mm:ss） */
@@ -66,7 +64,6 @@ export function parseMis(data: unknown): EtfPremRow[] {
                 price: num(r.e),
                 nav: num(r.f),
                 prem: num(r.g),
-                prevNav: num(r.h),
                 date: misDate(r.i),
                 time: String(r.j ?? ''),
             });
@@ -166,14 +163,8 @@ const STOCK = { kinds: ['stock'] as const, tag: '' };
 export const etfKinds = (code: string): readonly EtfKind[] => (SUFFIX[code.slice(-1)] ?? STOCK).kinds;
 export const etfTag = (code: string): string => (SUFFIX[code.slice(-1)] ?? STOCK).tag;
 
-/** 折溢價的程度（看絕對值）：高於 3% 是證交所 MIS 標紅底的門檻（剛好 3.00% 不算），1% 也是「高於」 */
-export const ALERT_PCT = 3;
-export const WATCH_PCT = 1;
-export function premLevel(p: number | null): 'alert' | 'watch' | null {
-    if (p === null || !Number.isFinite(p)) return null;
-    const a = Math.abs(p);
-    return a > ALERT_PCT ? 'alert' : a > WATCH_PCT ? 'watch' : null;
-}
+/** 折溢價高於 3%（看絕對值）：證交所 MIS 標紅底的門檻，剛好 3.00% 不算 */
+export const isAlert = (p: number | null) => p !== null && Math.abs(p) > 3;
 
 // ---- 資料時間：資料是哪一天、哪幾家投信停更 ----
 
@@ -236,17 +227,14 @@ export function dataAsOf(rows: readonly EtfPremRow[], fetchedAt: number): EtfAsO
     return { day, fetchDay, newest: newest === null ? '' : hm(newest), allLate };
 }
 
-// ---- 加上快照：成交值、漲跌、前一個交易日的收盤價 → 昨日溢價 ----
+// ---- 加上快照的成交值、漲跌 ----
 
 export interface EtfQuote {
     /** 快照那筆成交的日期（YYYY-MM-DD）；讀不到時是空字串 */
     day: string;
     close: number;
-    changePrice: number;
     changeRate: number;
     amount: number;
-    /** 自己記下來的前一個交易日收盤價（沒有調整過除權息）；沒記到是 null */
-    prevClose: number | null;
 }
 
 export interface EtfView extends EtfPremRow {
@@ -255,24 +243,11 @@ export interface EtfView extends EtfPremRow {
     displayName: string;
     changeRate: number | null;
     amount: number | null;
-    /** 前一個交易日收盤價對前一營業日淨值的溢價 % */
-    yPrem: number | null;
-    /** 這家投信的預估淨值停更：比基準時間早 3 分鐘以上，或是前幾天的 */
-    late: boolean;
-    /** 停更時寫在淨值前面的時間（hh:mm）；是前幾天的寫日期（12/22）。沒停更是空字串 */
+    /**
+     * 這家投信的預估淨值停更（比基準時間早 3 分鐘以上，或是前幾天的）時，寫在淨值前面的時間（hh:mm）；
+     * 是前幾天的寫日期（12/22）。沒停更是空字串
+     */
     since: string;
-    /** 完整檢視「時間」欄：hh:mm:ss；是前幾天的寫日期 */
-    when: string;
-}
-
-/**
- * 昨日溢價＝前一個交易日收盤價 ÷ 前一營業日淨值 − 1。收盤價用自己記下來的（沒調整過）；
- * 今天的參考價（收盤價 − 漲跌）跟它不同時不算：除權息、分割日參考價已調整，記的又可能不是前一個交易日的
- */
-function yPremOf(q: EtfQuote | undefined, prevNav: number | null): number | null {
-    if (!q || q.prevClose === null || !(q.prevClose > 0) || prevNav === null || !(prevNav > 0)) return null;
-    if (Math.abs(q.close - q.changePrice - q.prevClose) > 1e-4) return null;
-    return (q.prevClose / prevNav - 1) * 100;
 }
 
 export function buildViews(
@@ -288,21 +263,16 @@ export function buildViews(
         const q = quotes.get(r.code);
         // 快照是這一列那天的成交才算：今天還沒成交的，快照是前一天的漲跌與成交值
         const sameDay = q && (q.day === '' || q.day === rowDay) ? q : undefined;
-        const traded = sameDay && sameDay.close > 0 ? sameDay : undefined;
         const s = secOf(r.time);
         const older = rowDay < day;
-        const late = older || (base !== null && s !== null && base - s > LATE_SEC);
         return {
             ...r,
             kinds: etfKinds(r.code),
             tag: etfTag(r.code),
             displayName: names.get(r.code) || r.name || r.code,
-            changeRate: traded ? traded.changeRate : null,
+            changeRate: sameDay && sameDay.close > 0 ? sameDay.changeRate : null,
             amount: sameDay ? sameDay.amount : null,
-            yPrem: traded && traded.day === rowDay ? yPremOf(traded, r.prevNav) : null,
-            late,
-            since: !late ? '' : older ? fmtMonthDay(rowDay) : s !== null ? hm(s) : '',
-            when: older ? fmtMonthDay(rowDay) : r.time,
+            since: older ? fmtMonthDay(rowDay) : base !== null && s !== null && base - s > LATE_SEC ? hm(s) : '',
         };
     });
 }

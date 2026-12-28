@@ -1,4 +1,4 @@
-// ETF 折溢價排行：MIS 解析（含日期）、共用快取與讀取間隔、讀不到時的處理、分類、程度、昨日溢價、停更標示、資料日期、篩選排序
+// ETF 折溢價排行：MIS 解析（含日期）、共用快取與讀取間隔、讀不到時的處理、分類、3% 門檻、停更標示、資料日期、篩選排序
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ fetchPublicJson: vi.fn(), missing: new Set<string>() }));
@@ -14,9 +14,9 @@ import {
     etfKinds,
     etfTag,
     filterSort,
+    isAlert,
     loadEtfPremium,
     parseMis,
-    premLevel,
     resetEtfPremiumCache,
     type EtfPremRow,
     type EtfQuote,
@@ -26,10 +26,10 @@ import { ETF_PREMIUM_ROUTE } from './public-metadata-routes';
 /** 台北時間 → epoch ms */
 const tw = (at: string) => Date.parse(`${at}+08:00`);
 const row = (code: string, prem: number | null, over: Partial<EtfPremRow> = {}): EtfPremRow => ({
-    code, name: `${code}基金`, price: 10, nav: 10, prem, prevNav: 10, date: '2026-12-24', time: '10:00:00', ...over,
+    code, name: `${code}基金`, price: 10, nav: 10, prem, date: '2026-12-24', time: '10:00:00', ...over,
 });
 const quote = (over: Partial<EtfQuote> = {}): EtfQuote => ({
-    day: '2026-12-24', close: 10, changePrice: 0, changeRate: 0, amount: 0, prevClose: null, ...over,
+    day: '2026-12-24', close: 10, changeRate: 0, amount: 0, ...over,
 });
 
 const MIS = {
@@ -55,9 +55,9 @@ afterEach(() => {
 describe('ETF 折溢價排行', () => {
     it('MIS 解析：字串與數字都收、空值給 null、亂碼名稱給 null、日期欄 i 轉成 YYYY-MM-DD、同代號只留第一筆、沒有 msgArray 的區塊略過', () => {
         expect(parseMis(MIS)).toEqual([
-            { code: '0050', name: '元大台灣50', price: 72.5, nav: 72.4, prem: 0.14, prevNav: 72.1, date: '2026-12-23', time: '10:12:15' },
-            { code: '00631L', name: null, price: null, nav: 20, prem: null, prevNav: 19.9, date: '', time: '10:12:00' },
-            { code: '00679B', name: '元大美債20年', price: 28.1, nav: 28.3, prem: -0.71, prevNav: 28.2, date: '2026-12-23', time: '13:30:45' },
+            { code: '0050', name: '元大台灣50', price: 72.5, nav: 72.4, prem: 0.14, date: '2026-12-23', time: '10:12:15' },
+            { code: '00631L', name: null, price: null, nav: 20, prem: null, date: '', time: '10:12:00' },
+            { code: '00679B', name: '元大美債20年', price: 28.1, nav: 28.3, prem: -0.71, date: '2026-12-23', time: '13:30:45' },
         ]);
         expect(parseMis(null)).toEqual([]);
         expect(parseMis({ a1: 'x' })).toEqual([]);
@@ -126,10 +126,8 @@ describe('ETF 折溢價排行', () => {
         ]);
     });
 
-    it('程度看絕對值，門檻是「高於」：剛好 3.00% 不算高於 3%，剛好 1.00% 不算高於 1%', () => {
-        expect([3.43, 3.01, 3, -3, 2.99, 1.01, -1.01, 1, -1, 0.99, null].map(premLevel)).toEqual([
-            'alert', 'alert', 'watch', 'watch', 'watch', 'watch', 'watch', null, null, null, null,
-        ]);
+    it('折溢價高於 3% 才標（看絕對值），剛好 3.00% 不算', () => {
+        expect([3.43, 3.01, -3.01, 3, -3, 1.5, null].map(isAlert)).toEqual([true, true, true, false, false, false, false]);
     });
 
     it('名稱先用股票目錄；漲跌、成交值只用同一天的快照', () => {
@@ -137,32 +135,15 @@ describe('ETF 折溢價排行', () => {
             [row('0050', 0.5, { name: null }), row('00909', 3.2), row('00713', 0.1)],
             new Map([['0050', '元大台灣50']]),
             new Map([
-                ['0050', quote({ close: 102, changePrice: 1, changeRate: 0.99, amount: 5e8 })],
+                ['0050', quote({ close: 102, changeRate: 0.99, amount: 5e8 })],
                 // 今天還沒成交：快照是前一天的，不拿來當今天的漲跌、成交值
-                ['00713', quote({ day: '2026-12-23', close: 50, changePrice: 0.5, changeRate: 1, amount: 3e8 })],
+                ['00713', quote({ day: '2026-12-23', close: 50, changeRate: 1, amount: 3e8 })],
             ]),
             tw('2026-12-24T10:00:30'),
         );
         expect(v[0]).toMatchObject({ displayName: '元大台灣50', amount: 5e8, changeRate: 0.99 });
-        expect(v[1]).toMatchObject({ displayName: '00909基金', yPrem: null, amount: null, changeRate: null });
-        expect(v[2]).toMatchObject({ amount: null, changeRate: null, yPrem: null });
-    });
-
-    it('昨日溢價＝記下的前一個交易日收盤價（沒調整過）÷ 前一營業日淨值 − 1；除息、分割日（參考價對不上）與沒記到時不顯示', () => {
-        const at = tw('2026-12-24T10:12:30');
-        const rows = ['A', 'B', 'C', 'D'].map((code) => row(code, 0.5, { prevNav: code === 'A' ? 19.8 : 20 }));
-        const v = buildViews(rows, new Map(), new Map([
-            // 一般：昨收 20、今天漲 0.1，參考價 20.1 − 0.1 = 20 對得上
-            ['A', quote({ close: 20.1, changePrice: 0.1, prevClose: 20 })],
-            // 除息 0.5：參考價 19.5（快照的漲跌是對調整後的參考價），昨收 20、淨值 20 不能算成 -2.50%
-            ['B', quote({ close: 19.6, changePrice: 0.1, prevClose: 20 })],
-            // 1 拆 4：參考價 5，不能算成 -75%
-            ['C', quote({ close: 5.1, changePrice: 0.1, prevClose: 20 })],
-            // 沒記到前一個交易日的收盤價
-            ['D', quote({ close: 20.1, changePrice: 0.1, prevClose: null })],
-        ]), at);
-        expect(v[0]!.yPrem).toBeCloseTo((20 / 19.8 - 1) * 100, 6);
-        expect(v.slice(1).map((x) => x.yPrem)).toEqual([null, null, null]);
+        expect(v[1]).toMatchObject({ displayName: '00909基金', amount: null, changeRate: null });
+        expect(v[2]).toMatchObject({ amount: null, changeRate: null });
     });
 
     it('停更：盤中比讀取時間早 3 分鐘以上；收盤後以 13:30 為準，不會整片變灰；前幾天的寫日期', () => {
@@ -175,24 +156,19 @@ describe('ETF 折溢價排行', () => {
             ],
             new Map(), new Map(), tw('2026-12-24T10:12:30'),
         );
-        expect(inSession.map((v) => [v.late, v.since, v.when])).toEqual([
-            [false, '', '10:12:15'],
-            [true, '10:09', '10:09:00'],
-            [false, '', '10:09:30'],
-            [true, '12/23', '12/23'],
-        ]);
+        expect(inSession.map((v) => v.since)).toEqual(['', '10:09', '', '12/23']);
         // 收盤後讀到（17:10）：13:27 後還有更新的都不算停更，13:27 前就停的才算
         const afterClose = buildViews(
             ['17:09:54', '14:02:10', '13:30:45', '13:28:00', '13:20:00'].map((time, i) => row(`E${i}`, 1, { time })),
             new Map(), new Map(), tw('2026-12-24T17:10:00'),
         );
-        expect(afterClose.map((v) => v.late)).toEqual([false, false, false, false, true]);
+        expect(afterClose.map((v) => v.since)).toEqual(['', '', '', '', '13:20']);
         // 開盤前讀到前一天的資料：一樣以那天的 13:30 為準
         const beforeOpen = buildViews(
             [row('A', 1, { date: '2026-12-23', time: '13:31:00' }), row('B', 1, { date: '2026-12-23', time: '11:00:00' })],
             new Map(), new Map(), tw('2026-12-24T08:30:00'),
         );
-        expect(beforeOpen.map((v) => [v.late, v.since])).toEqual([[false, ''], [true, '11:00']]);
+        expect(beforeOpen.map((v) => v.since)).toEqual(['', '11:00']);
     });
 
     it('資料日期與所有投信同時停更（dataAsOf）：前一天的資料標日期；盤中最新一筆也早 3 分鐘以上才提示，收盤後不提示', () => {

@@ -14,9 +14,9 @@ import {
     ETF_SORTS,
     filterSort,
     fmtMonthDay,
+    isAlert,
     loadEtfPremium,
     MIN_AMOUNTS,
-    premLevel,
     type EtfKind,
     type EtfPremData,
     type EtfQuote,
@@ -26,7 +26,7 @@ import { ETF_QUOTE_REFRESH_MS, loadEtfQuotes, type EtfQuoteData } from '../lib/e
 import { isQuotaUsedText, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { isTauri } from '../lib/runtime';
 import type { ContractBase, TwExchange } from '../lib/types/contract';
-import { dirOf, fmtCompactInt, fmtPct, fmtPrice } from '../lib/utils/format';
+import { dirOf, fmtNum, fmtPct, fmtPrice } from '../lib/utils/format';
 import { Menu, Segmented, Tooltip } from '../ui';
 import { AsyncStatus } from './async-status';
 import * as c from './controls.css';
@@ -42,19 +42,16 @@ interface Prefs {
     kind: EtfKind | 'all';
     sort: EtfSort;
     minAmount: number;
-    /** simple：每檔兩行，只列市價、預估淨值、折溢價；full：一行一檔，列出全部欄位 */
-    view: 'simple' | 'full';
 }
 
 function loadPrefs(): Prefs {
-    const def: Prefs = { kind: 'all', sort: 'prem', minAmount: 0, view: 'simple' };
+    const def: Prefs = { kind: 'all', sort: 'prem', minAmount: 0 };
     try {
         const p = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Partial<Prefs>;
         return {
             kind: ETF_KINDS.some((k) => k.value === p.kind) ? (p.kind as Prefs['kind']) : def.kind,
             sort: ETF_SORTS.some((k) => k.value === p.sort) ? (p.sort as EtfSort) : def.sort,
             minAmount: MIN_AMOUNTS.some((m) => m.value === p.minAmount) ? (p.minAmount as number) : def.minAmount,
-            view: p.view === 'full' ? 'full' : def.view,
         };
     } catch {
         return def;
@@ -188,7 +185,6 @@ function EtfPremiumBoard({ onPick }: { onPick: (code: string) => void }) {
         prefs.kind !== 'all' && ETF_KINDS.find((k) => k.value === prefs.kind)?.label,
         prefs.minAmount > 0 && MIN_AMOUNTS.find((m) => m.value === prefs.minAmount)?.label,
     ].filter((x): x is string => Boolean(x));
-    const full = prefs.view === 'full';
     const byAmount = prefs.minAmount > 0;
 
     // 成交值、漲跌還沒到或讀不到：寫出在等什麼、為什麼（async-loading-states.md），不拿空清單代替
@@ -221,9 +217,7 @@ function EtfPremiumBoard({ onPick }: { onPick: (code: string) => void }) {
         />
     );
 
-    const alertN = views.filter((v) => premLevel(v.prem) === 'alert').length;
-    const overN = alertN + views.filter((v) => premLevel(v.prem) === 'watch').length;
-    const note = `溢價是市價比淨值貴，折價是比淨值便宜；證交所資料共 ${views.length} 檔，折溢價高於 3% 有 ${alertN} 檔、高於 1% 有 ${overN} 檔${full ? '；時間變灰是那家投信的預估淨值停更超過 3 分鐘（收盤後以 13:30 計）；昨日溢價在除權息、分割日，或沒記到前一個交易日收盤價時不顯示' : ''}`;
+    const note = `溢價是市價比淨值貴，折價是比淨值便宜；共 ${views.length} 檔，折溢價高於 3% 的有 ${views.filter((v) => isAlert(v.prem)).length} 檔`;
 
     return (
         <div className={s.wrap}>
@@ -251,15 +245,6 @@ function EtfPremiumBoard({ onPick }: { onPick: (code: string) => void }) {
                     }
                     groups={[
                         {
-                            label: '顯示',
-                            value: prefs.view,
-                            onChange: (view) => update({ view: view as Prefs['view'] }),
-                            radios: [
-                                { value: 'simple', label: '精簡', description: '市價、預估淨值、折溢價' },
-                                { value: 'full', label: '完整', description: '再加昨日溢價、漲跌、成交值、時間；面板窄時會收掉幾欄' },
-                            ],
-                        },
-                        {
                             label: '類型',
                             value: prefs.kind,
                             onChange: (kind) => update({ kind: kind as Prefs['kind'] }),
@@ -276,7 +261,7 @@ function EtfPremiumBoard({ onPick }: { onPick: (code: string) => void }) {
             </div>
             {data?.stale && <div className={s.stale}>{`${data.error ?? ''}，顯示 ${fetchTime(data.fetchedAt)} 的資料`}</div>}
             {asOf?.allLate && <div className={s.stale}>{`各投信的預估淨值 ${asOf.newest} 後都沒有更新`}</div>}
-            {quoteStatus && !quotesBlockList && (full || byAmount) && <div className={s.aux}>{statusView(quoteStatus)}</div>}
+            {quoteStatus && !quotesBlockList && <div className={s.aux}>{statusView(quoteStatus)}</div>}
             <div className={s.body}>
                 {!data ? (
                     <div className={s.status}>
@@ -289,82 +274,50 @@ function EtfPremiumBoard({ onPick }: { onPick: (code: string) => void }) {
                         <AsyncStatus phase='empty' text='沒有符合條件的 ETF' />
                     </div>
                 ) : (
-                    <table className={`${c.table} ${full ? s.full : s.simple}`}>
+                    <table className={`${c.table} ${s.list}`}>
                         <thead>
                             <tr>
                                 <th className={`${c.th} ${s.headCell}`}>ETF</th>
-                                {full ? (
-                                    <>
-                                        <th className={`${c.th} ${c.numCell} ${s.headCell}`}>折溢價</th>
-                                        <th className={`${c.th} ${c.numCell} ${s.headCell}`}>市價</th>
-                                        <th className={`${c.th} ${c.numCell} ${s.headCell} ${s.wide}`}>預估淨值</th>
-                                        <th className={`${c.th} ${c.numCell} ${s.headCell} ${s.wide}`}>昨日溢價</th>
-                                        <th className={`${c.th} ${c.numCell} ${s.headCell}`}>漲跌</th>
-                                        <th className={`${c.th} ${c.numCell} ${s.headCell}`}>成交值</th>
-                                        <th className={`${c.th} ${c.numCell} ${s.headCell} ${s.wide}`}>時間</th>
-                                    </>
-                                ) : (
-                                    <>
-                                        <th className={`${c.th} ${c.numCell} ${s.headCell}`}>市價</th>
-                                        <th className={`${c.th} ${c.numCell} ${s.headCell}`}>折溢價</th>
-                                    </>
-                                )}
+                                <th className={`${c.th} ${c.numCell} ${s.headCell} ${s.amount}`}>成交值(億)</th>
+                                <th className={`${c.th} ${c.numCell} ${s.headCell}`}>市價</th>
+                                <th className={`${c.th} ${c.numCell} ${s.headCell}`}>折溢價</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {shown.map((v) => {
-                                const lvl = premLevel(v.prem);
-                                return (
-                                    <tr
-                                        key={v.code}
-                                        data-code={v.code}
-                                        className={`${c.tr} ${s.row}`}
-                                        tabIndex={0}
-                                        onClick={() => onPick(v.code)}
-                                        onKeyDown={(e) => {
-                                            if (e.key === 'Enter') onPick(v.code);
-                                        }}
-                                    >
-                                        <td className={`${c.td} ${s.symCell}`}>
-                                            <span className={s.sym}>
-                                                <span className={s.name} title={v.displayName}>
-                                                    {v.displayName}
-                                                </span>
-                                                <span className={s.code}>{v.code}</span>
-                                                {full && v.tag && <span className={c.tag()}>{v.tag}</span>}
-                                            </span>
-                                        </td>
-                                        {full ? (
-                                            <>
-                                                <td className={`${c.td} ${c.numCell}`}>
-                                                    {lvl === 'alert' ? (
-                                                        <span className={`${c.tag({ tone: 'warning' })} ${s.alert}`}>{fmtPct(v.prem ?? undefined)}</span>
-                                                    ) : (
-                                                        <span className={lvl === 'watch' ? s.watch : undefined}>{fmtPct(v.prem ?? undefined)}</span>
-                                                    )}
-                                                </td>
-                                                <td className={`${c.td} ${c.numCell}`}>{fmtPrice(v.price ?? undefined)}</td>
-                                                <td className={`${c.td} ${c.numCell} ${s.wide}`}>{fmtPrice(v.nav ?? undefined)}</td>
-                                                <td className={`${c.td} ${c.numCell} ${s.wide}`}>{fmtPct(v.yPrem ?? undefined)}</td>
-                                                <td className={`${c.td} ${c.numCell} ${panel.dirText[DIR[dirOf(v.changeRate ?? 0)]]}`}>
-                                                    {fmtPct(v.changeRate ?? undefined)}
-                                                </td>
-                                                <td className={`${c.td} ${c.numCell}`}>{fmtCompactInt(v.amount ?? undefined)}</td>
-                                                <td className={`${c.td} ${c.numCell} ${s.wide} ${v.late ? s.late : ''}`}>{v.when || '—'}</td>
-                                            </>
-                                        ) : (
-                                            <>
-                                                <td className={`${c.td} ${c.numCell}`}>
-                                                    {fmtPrice(v.price ?? undefined)}
-                                                    {/* 沒有時間欄：淨值停更時，前面寫出是幾點（前幾天的寫日期）的 */}
-                                                    <span className={s.nav}>{`${v.since ? `${v.since} ` : ''}淨值\u00a0${fmtPrice(v.nav ?? undefined)}`}</span>
-                                                </td>
-                                                <td className={`${c.td} ${c.numCell} ${lvl === 'alert' ? s.premAlert : s.prem}`}>{fmtPct(v.prem ?? undefined)}</td>
-                                            </>
-                                        )}
-                                    </tr>
-                                );
-                            })}
+                            {shown.map((v) => (
+                                <tr
+                                    key={v.code}
+                                    data-code={v.code}
+                                    className={`${c.tr} ${s.row}`}
+                                    tabIndex={0}
+                                    onClick={() => onPick(v.code)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') onPick(v.code);
+                                    }}
+                                >
+                                    <td className={`${c.td} ${s.symCell}`}>
+                                        <span className={s.name} title={v.displayName}>
+                                            {v.displayName}
+                                        </span>
+                                        <span className={s.note}>{`${v.code} ${v.tag}`.trim()}</span>
+                                    </td>
+                                    <td className={`${c.td} ${c.numCell} ${s.amount}`}>
+                                        {/* 不到 100 萬的不寫 0.00，會看成沒有成交 */}
+                                        {v.amount && v.amount < 1e6 ? '<0.01' : fmtNum(v.amount === null ? null : v.amount / 1e8, { min: 2, max: 2 })}
+                                    </td>
+                                    <td className={`${c.td} ${c.numCell}`}>
+                                        {fmtPrice(v.price ?? undefined)}
+                                        <span className={`${s.sub} ${panel.dirText[DIR[dirOf(v.changeRate ?? 0)]]}`}>
+                                            {fmtPct(v.changeRate ?? undefined)}
+                                        </span>
+                                    </td>
+                                    <td className={`${c.td} ${c.numCell}`}>
+                                        <span className={isAlert(v.prem) ? s.premAlert : s.prem}>{fmtPct(v.prem ?? undefined)}</span>
+                                        {/* 淨值停更時，前面寫出是幾點（前幾天的寫日期）的 */}
+                                        <span className={s.note}>{`${v.since ? `${v.since} ` : ''}淨值\u00a0${fmtPrice(v.nav ?? undefined)}`}</span>
+                                    </td>
+                                </tr>
+                            ))}
                         </tbody>
                     </table>
                 )}

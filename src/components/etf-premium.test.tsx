@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-// ETF 折溢價排行面板：讀取中、表格、點一列換商品、類型篩選、讀不到時的訊息；讀取間隔（15 秒）、資料日期、
+// ETF 折溢價排行面板：讀取中、四欄表格、點一列換商品、類型篩選、讀不到時的訊息；讀取間隔（15 秒）、資料日期、
 // 成交值還沒到或讀不到時的狀態、股票目錄失敗後恢復、快照所有面板共用與收盤後停止、所有投信停更的提示、桌面版
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EtfPremData } from '../lib/etf-premium';
 import type { ContractBase } from '../lib/types/contract';
@@ -44,15 +44,16 @@ vi.mock('../lib/quote-quota', async (importOriginal) => {
 import { resetEtfPremiumCache } from '../lib/etf-premium';
 import { resetEtfQuotesCache } from '../lib/etf-premium-quotes';
 import { EtfPremiumPanel } from './etf-premium';
+import * as s from './etf-premium.css';
 
 /** 台北時間 → epoch ms */
 const tw = (at: string) => Date.parse(`${at}+08:00`);
 const DATA: EtfPremData = {
     fetchedAt: tw('2026-12-24T10:12:30'),
     rows: [
-        { code: '00909', name: null, price: 21.4, nav: 20.7, prem: 3.43, prevNav: 20.6, date: '2026-12-24', time: '10:12:15' },
-        { code: '0050', name: '元大台灣50', price: 72.5, nav: 72.4, prem: 0.14, prevNav: 72.1, date: '2026-12-24', time: '10:12:15' },
-        { code: '00679B', name: '元大美債20年', price: 28.1, nav: 28.3, prem: -1.2, prevNav: 28.2, date: '2026-12-24', time: '10:12:00' },
+        { code: '00909', name: null, price: 21.4, nav: 20.7, prem: 3.43, date: '2026-12-24', time: '10:12:15' },
+        { code: '0050', name: '元大台灣50', price: 72.5, nav: 72.4, prem: 0.14, date: '2026-12-24', time: '10:12:15' },
+        { code: '00679B', name: '元大美債20年', price: 28.1, nav: 28.3, prem: -1.2, date: '2026-12-24', time: '10:12:00' },
     ],
 };
 const CATALOG = [
@@ -60,7 +61,7 @@ const CATALOG = [
     { code: '0050', name: '元大台灣50', category: '', exchange: 'TSE', kind: 'ETF' },
     { code: '00679B', name: '元大美債20年', category: '', exchange: 'OTC', kind: 'ETF' },
 ];
-const SNAP = { code: '0050', datetime: '2026-12-24 10:12:00', close: 72.5, change_price: 0.5, change_rate: 0.69, total_amount: 3e9 };
+const SNAP = { code: '0050', datetime: '2026-12-24 10:12:00', close: 72.5, change_rate: 0.69, total_amount: 3e9 };
 /** MIS 的原始 JSON（給真的 loadEtfPremium 解析） */
 const MIS = { a1: [{ msgArray: [{ a: '0050', b: '元大台灣50', e: 72.5, f: 72.4, g: 0.14, h: 72.1, i: '20261224', j: '10:12:15' }] }] };
 
@@ -109,7 +110,7 @@ describe('ETF 折溢價排行面板', () => {
         expect(rows().map((r) => r.props['data-code'])).toEqual(['00909', '0050', '00679B']);
         expect(text()).toContain('國泰數位支付服務');
         expect(text()).toContain('+3.43%');
-        expect(text()).toContain('折溢價高於 3% 有 1 檔、高於 1% 有 2 檔');
+        expect(text()).toContain('共 3 檔，折溢價高於 3% 的有 1 檔');
         // 今天的資料只寫時間
         expect(text()).toContain('更新 10:12');
         act(() => rows()[1]!.props.onClick());
@@ -127,19 +128,23 @@ describe('ETF 折溢價排行面板', () => {
         expect(renderer().root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '篩選：債券')).toHaveLength(1);
     });
 
-    it('預設精簡只列三欄；選「完整」列出全部欄位並存起來', async () => {
+    it('四欄：代號帶類型、市價帶漲跌、折溢價帶淨值；淨值停更的寫出時間；高於 3% 才標', async () => {
         mocks.load.mockResolvedValue({
             ...DATA,
             rows: DATA.rows.map((r) => (r.code === '0050' ? { ...r, time: '10:05:30' } : r)),
         });
+        mocks.snapshots.mockResolvedValue([SNAP, { ...SNAP, code: '00679B', close: 28.1, change_rate: -0.1, total_amount: 195_000 }]);
         await mount();
-        const heads = () => renderer().root.findAll((n) => n.type === 'th').map((n) => n.children[0]);
-        expect(heads()).toEqual(['ETF', '市價', '折溢價']);
-        expect(text()).toContain('10:05 淨值\u00a0');
-        pickMenu('完整');
-        expect(heads()).toEqual(['ETF', '折溢價', '市價', '預估淨值', '昨日溢價', '漲跌', '成交值', '時間']);
-        expect(JSON.parse(localStorage.getItem('sj-pro-etfprem-v1')!)).toMatchObject({ view: 'full' });
-        expect(text()).toContain('30.0億');
+        expect(renderer().root.findAll((n) => n.type === 'th').map((n) => n.children[0])).toEqual(['ETF', '成交值(億)', '市價', '折溢價']);
+        const words = (n: ReactTestInstance | string): string[] => (typeof n === 'string' ? [n] : n.children.flatMap(words));
+        const row = (code: string) => rows().find((r) => r.props['data-code'] === code)!;
+        const cells = (code: string) => row(code).findAll((n) => n.type === 'td').map((td) => words(td).join('|').replaceAll('\u00a0', ' '));
+        // 成交值單位是億：30 億、19.5 萬、沒有快照
+        expect(cells('0050')).toEqual(['元大台灣50|0050', '30.00', '72.50|+0.69%', '+0.14%|10:05 淨值 72.40']);
+        expect(cells('00679B')).toEqual(['元大美債20年|00679B 債', '<0.01', '28.10|-0.10%', '-1.20%|淨值 28.30']);
+        expect(cells('00909')).toEqual(['國泰數位支付服務|00909', '—', '21.40|—', '+3.43%|淨值 20.70']);
+        const alerted = (code: string) => row(code).findAll((n) => n.type === 'span' && n.props.className === s.premAlert).length;
+        expect(['00909', '0050', '00679B'].map(alerted)).toEqual([1, 0, 0]);
     });
 
     it('讀不到時顯示原因，不顯示空表格', async () => {
@@ -192,10 +197,18 @@ describe('ETF 折溢價排行面板', () => {
         expect(text()).not.toContain('沒有符合條件');
     });
 
+    it('沒有設成交值下限時，成交值讀不到也寫出原因，清單照列', async () => {
+        mocks.load.mockResolvedValue(DATA);
+        mocks.snapshots.mockRejectedValue(new Error('503 Service Unavailable'));
+        await mount();
+        expect(text()).toContain('成交值暫時讀不到');
+        expect(rows()).toHaveLength(3);
+    });
+
     it('股票目錄先讀失敗（伺服器切換中）再成功：自己重試後名稱、成交值都恢復', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(tw('2026-12-24T10:12:30'));
-        savePrefs({ view: 'full', minAmount: 1e8 });
+        savePrefs({ minAmount: 1e8 });
         mocks.load.mockResolvedValue(DATA);
         mocks.catalog.mockReset();
         mocks.catalog.mockRejectedValueOnce(new Error('股票目錄載入期間伺服器已切換')).mockResolvedValue(CATALOG);
@@ -210,7 +223,7 @@ describe('ETF 折溢價排行面板', () => {
         expect(mocks.catalog).toHaveBeenCalledTimes(2);
         expect(mocks.snapshots).toHaveBeenCalled();
         expect(rows().map((r) => r.props['data-code'])).toEqual(['0050']);
-        expect(text()).toContain('30.0億');
+        expect(text()).toContain('30.00');
         expect(text()).not.toContain('股票目錄讀不到');
     });
 
@@ -258,7 +271,7 @@ describe('ETF 折溢價排行面板', () => {
             rows: DATA.rows.map((r, i) => ({ ...r, prem: [3, 3.01, 1][i]! })),
         });
         await mount();
-        expect(text()).toContain('折溢價高於 3% 有 1 檔、高於 1% 有 2 檔');
+        expect(text()).toContain('共 3 檔，折溢價高於 3% 的有 1 檔');
     });
 
     it('桌面版：寫明暫不提供，不讀資料，也不當成錯誤', async () => {

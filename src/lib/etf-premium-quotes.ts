@@ -1,6 +1,5 @@
 // src/lib/etf-premium-quotes.ts — ETF 折溢價排行的快照（成交值、漲跌）：所有面板共用一份，盤中每分鐘讀一次，
-// 收盤後讀最後一次就停，到下一個交易日開盤再讀。另外記下每檔沒調整過的收盤價（最近兩個交易日），
-// 昨日溢價用它算（快照的參考價在除權息、分割日已調整，不能當昨收）。
+// 收盤後讀最後一次就停，到下一個交易日開盤再讀。
 
 import { taipeiInstant, taipeiParts } from './conditional/session';
 import type { EtfQuote } from './etf-premium';
@@ -19,9 +18,6 @@ const OPEN_MIN = 9 * 60;
 const END_MIN = 13 * 60 + 35;
 /** 平日 09:10 後讀到的快照沒有一檔是當天成交的，當成休市，當天不再讀 */
 const HOLIDAY_CHECK_MIN = 9 * 60 + 10;
-const CLOSES_KEY = 'sj-pro-etfprem-closes-v1';
-/** 每檔記最近兩個交易日的收盤價：收盤後記下當天的，還要留著前一天的給當天的列用 */
-const CLOSES_PER_CODE = 2;
 
 export interface EtfQuoteData {
     quotes: ReadonlyMap<string, EtfQuote>;
@@ -85,72 +81,17 @@ export function quotesDue(last: Pick<QuoteState, 'startedAt' | 'tradedToday' | '
     return last.startedAt < lastSessionEnd(now);
 }
 
-// ---- 沒調整過的收盤價：自己記，存在 localStorage ----
-
-type Closes = Record<string, [day: string, close: number][]>;
-let closes: Closes | null = null;
-
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const snapDay = (s: Pick<Snapshot, 'datetime'>) => {
     const m = /^(\d{4})[-/](\d{2})[-/](\d{2})/.exec(String(s.datetime ?? ''));
     return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
 };
 
-function book(): Closes {
-    if (closes) return closes;
-    const read: Closes = {};
-    try {
-        const raw: unknown = JSON.parse(localStorage.getItem(CLOSES_KEY) ?? '{}');
-        for (const [code, list] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
-            if (!Array.isArray(list)) continue;
-            const ok = list.filter((e): e is [string, number] =>
-                Array.isArray(e) && typeof e[0] === 'string' && DAY_RE.test(e[0]) && typeof e[1] === 'number' && e[1] > 0);
-            if (ok.length > 0) read[code] = ok.slice(0, CLOSES_PER_CODE);
-        }
-    } catch {
-        /* 讀不到：從頭記 */
-    }
-    closes = read;
-    return read;
-}
-
-/** 那一天已經收完的收盤價記下來（讀的時候已過 13:35，或快照是前幾天的成交）；只留目前清單裡的代號 */
-function remember(rows: readonly Snapshot[], fetchedAt: number, codes: ReadonlySet<string>): void {
-    const all = book();
-    const today = dayOf(fetchedAt);
-    const todayDone = minuteOf(fetchedAt) >= END_MIN;
-    let changed = false;
-    for (const s of rows) {
-        const day = snapDay(s);
-        if (!day || !(s.close > 0) || day > today || (day === today && !todayDone)) continue;
-        const list = all[s.code] ?? [];
-        if (list.some(([d, close]) => d === day && close === s.close)) continue;
-        all[s.code] = [[day, s.close] as [string, number], ...list.filter(([d]) => d !== day)]
-            .sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0))
-            .slice(0, CLOSES_PER_CODE);
-        changed = true;
-    }
-    if (!changed) return;
-    for (const code of Object.keys(all)) if (!codes.has(code)) delete all[code];
-    try {
-        localStorage.setItem(CLOSES_KEY, JSON.stringify(all));
-    } catch {
-        /* 存不進去：這次開著有效 */
-    }
-}
-
-/** 記下來的、比 day 早的最近一個收盤價 */
-const closeBefore = (code: string, day: string): number | null => book()[code]?.find(([d]) => d < day)?.[1] ?? null;
-
 function toQuote(s: Snapshot): EtfQuote {
-    const day = snapDay(s);
     return {
-        day,
+        day: snapDay(s),
         close: s.close,
-        changePrice: s.change_price,
         changeRate: s.change_rate,
         amount: s.total_amount,
-        prevClose: day ? closeBefore(s.code, day) : null,
     };
 }
 
@@ -186,7 +127,6 @@ export function loadEtfQuotes(contracts: readonly ContractBase[], now: () => num
             }
         }
         const fetchedAt = now();
-        remember(rows, fetchedAt, new Set(contracts.map((c) => c.code)));
         const quotes = new Map(previous);
         for (const s of rows) quotes.set(s.code, toQuote(s));
         const today = dayOf(fetchedAt);
@@ -209,9 +149,8 @@ export function loadEtfQuotes(contracts: readonly ContractBase[], now: () => num
     return promise;
 }
 
-/** 測試用：清掉共用的快取與記下的收盤價（localStorage 由測試自己清） */
+/** 測試用：清掉共用的快取 */
 export function resetEtfQuotesCache() {
     state = null;
     inflight = null;
-    closes = null;
 }
