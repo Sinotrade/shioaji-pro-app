@@ -136,7 +136,7 @@ export function ScannerPanel({
 
     return (
         <>
-            <div className={styles.switcher}>
+            <div className={`${styles.switcher} ${styles.modeSwitcher}`}>
                 {MODES.map((m) => (
                     <button
                         key={m.key}
@@ -218,7 +218,7 @@ export function ScannerPanel({
                 )}
                 {error && (
                     <div className={styles.errorBox}>
-                        <AsyncStatus phase='error' text={quotaMessage(error) ?? '排行資料無法取得'} className={styles.scName} />
+                        <AsyncStatus phase='error' text={quotaMessage(error) ?? '排行資料無法取得'} className={styles.errorText} />
                         <button
                             className={styles.retryBtn}
                             disabled={query.loading} onClick={() => void query.refresh()}
@@ -255,6 +255,7 @@ export function ScannerPanel({
                             className={`${styles.row} ${
                                 picked === it.code ? styles.rowPicked : ''
                             }`}
+                            data-mode={mode.key}
                             title={tip}
                             onClick={() => {
                                 setPicked(it.code);
