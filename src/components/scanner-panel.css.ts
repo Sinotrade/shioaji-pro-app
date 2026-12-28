@@ -178,7 +178,7 @@ export const retryBtn = style({
 export const errorText = style({
     color: vars.color.mutedForeground,
     fontFamily: vars.font.body,
-    fontSize: '0.66rem',
+    fontSize: vars.fontSize[2],
     textAlign: 'center',
 });
 
