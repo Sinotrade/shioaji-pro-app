@@ -1,4 +1,4 @@
-import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
+import { globalStyle, keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { ROOT_PX, vars } from '../theme.css';
 import { REDUCED_MOTION, TOUCH } from '../lib/breakpoints';
 import { checkbox } from './controls.css';
@@ -165,6 +165,14 @@ export const flashOverlay = styleVariants({
     up: [overlay, { animation: 'flash-up 0.5s ease-out', '@media': { [REDUCED_MOTION]: { animation: 'none' } } }],
     down: [overlay, { animation: 'flash-down 0.5s ease-out', '@media': { [REDUCED_MOTION]: { animation: 'none' } } }],
 });
+// 剛加入的列：資訊色淡底停 1.3 秒再淡出，合計同 watchlist.tsx 的 ADDED_MS。疊在列上，不佔位置也不位移；
+// 減少動態效果時不淡出，時間到直接消失
+const addedOut = keyframes({ to: { opacity: 0 } });
+export const addedOverlay = style([overlay, {
+    borderRadius: 'inherit', background: color.info, opacity: 0.16,
+    animation: `${addedOut} ${vars.duration.slow} ease-in 1.3s forwards`,
+    '@media': { [REDUCED_MOTION]: { animation: 'none' } },
+}]);
 export const loadingHint = style({ position: 'sticky', left: 0, boxSizing: 'border-box', width: 'calc(100% - var(--overflow, 0px))', padding: space[4], textAlign: 'center', fontSize: fontSize[2], color: color.mutedForeground });
 export const addRow = style({ ...flex, gap: space[2], padding: space[3], borderBottom: border });
 export const confirmBar = style([addRow, { flexWrap: 'wrap', justifyContent: 'flex-end', fontSize: fontSize[2] }]);

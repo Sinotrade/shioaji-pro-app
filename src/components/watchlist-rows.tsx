@@ -205,6 +205,8 @@ export type RowAction = 'remove' | 'chart' | 'alert' | 'top' | 'bottom' | 'up' |
 type RowProps = {
     item: WatchItem; opened: SseBidAsk | undefined; layout: WatchLayout; prefs: WatchPrefs; selected: boolean; checked: boolean; edit: boolean;
     readOnly: boolean; locked: boolean; canRemove: boolean; canTransfer: boolean; drop: 'before' | 'after' | null;
+    /** 剛加入的時間：有值時標示這一列；同一列再加一次時換值，標示重新開始 */
+    added?: number;
     onAction: (item: WatchItem, action: RowAction) => void;
     drag: (type: 'start' | 'over' | 'drop' | 'end', item: WatchItem, event: DragEvent) => void;
 };
@@ -275,7 +277,7 @@ function chain<E>(own: (event: E) => void, other: unknown) {
 }
 
 function RowBody({
-    item, opened, layout, prefs, selected, edit, checked, locked, readOnly, canRemove, drop, onAction, drag, canTransfer: _canTransfer, ...trigger
+    item, opened, layout, prefs, selected, edit, checked, locked, readOnly, canRemove, drop, added, onAction, drag, canTransfer: _canTransfer, ...trigger
 }: RowProps & TriggerProps) {
     useNumberGrouping();
     const c = item.contract;
@@ -298,6 +300,8 @@ function RowBody({
     const flash = useFlash(quote?.flashSeq, quote?.lastDir ?? 0, values.price, us,
         prefs.flash === 'none' || solid ? null : `${prefs.flash}:${lit ?? ''}`);
     const overlay = flash && <span key={flash.at} className={css.flashOverlay[flash.dir]} />;
+    // 剛加入的標示，畫在和整列閃動一樣的位置。用 div：表格漲跌停色塊那幾格會把直屬的 span 改成 relative
+    const mark = added !== undefined && <div key={`added${added}`} className={css.addedOverlay} />;
     const canDrag = !readOnly && !locked && sort === 'custom';
     const act = (action: RowAction) => onAction(item, action);
     // 編輯中的表格列還要放勾選框與把手：讓出位置給商品名稱
@@ -362,7 +366,7 @@ function RowBody({
             <td className={`${controls.td} ${css.pinned}`}>
                 <div className={css.identity}>{check}{identity}{edit && canDrag && grip}</div>
                 {lit && <span className={css.srOnly}>{limitLabel}</span>}
-                {prefs.flash === 'row' && overlay}
+                {prefs.flash === 'row' && overlay}{mark}
             </td>
             {unavailable ? <td className={controls.td} colSpan={layout.cols.length}>{unavailable}</td> : layout.cols.map((col, i) => {
                 const lockedCell = block && mainQuote(col);
@@ -375,7 +379,7 @@ function RowBody({
                 const value = <span>{cells[col]}</span>;
                 return <td key={col} data-col={col} data-edge={edge} className={`${controls.td} ${controls.numCell} ${tone}`}>
                     {col === 'price' && lit ? <Tooltip label={`${limitLabel} ${cells.price}`}>{value}</Tooltip> : value}
-                    {(prefs.flash === 'row' || col === 'price') && overlay}
+                    {(prefs.flash === 'row' || col === 'price') && overlay}{mark}
                 </td>;
             })}
         </tr>;
@@ -386,7 +390,7 @@ function RowBody({
         const trade = c.security_type === 'IND' ? quote?.index : quote?.tick;
         return <div {...events} ref={trigger.ref as Ref<HTMLDivElement>} data-checked={checked || undefined}
             className={`${css.card} ${limitClass}`}>
-            {prefs.flash === 'row' && overlay}
+            {prefs.flash === 'row' && overlay}{mark}
             <div className={css.cardQuote}>
                 {edit && <div className={css.editCard}>{check}{canDrag && grip}</div>}
                 {expired ? <span className={`${panel.mono} ${css.primary} ${css.name}`} title={c.code}>{c.code}</span> : identity}
@@ -426,7 +430,7 @@ function RowBody({
     </span>;
     return <div {...events} ref={trigger.ref as Ref<HTMLDivElement>}
         className={`${css.row[selected || checked ? 'selected' : 'normal']} ${limitClass}`}>
-        {prefs.flash === 'row' && overlay}
+        {prefs.flash === 'row' && overlay}{mark}
         <div className={css.grid} style={{ gridTemplateColumns }}>
             {edit ? check : !!layout.lead && <span className={css.logo}>
                 <SymbolLogo code={c.code} name={expired ? c.code : c.name} region={c.region} exchange={c.exchange}

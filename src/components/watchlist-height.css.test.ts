@@ -42,6 +42,23 @@ it('標誌選「大」時台股、美股列都是 48px，蓋過美股列的 46px
     expect(Number(/min-height:\s*([\d.]+)rem/.exec(tall[0]!.body)![1]) * ROOT_PX).toBeCloseTo(48, 3);
 });
 
+it('剛加入的標示疊在列上、只淡出：不佔高度也不位移，減少動態效果時不播動畫', () => {
+    const mark = rules().filter(r => /^\.watchlist_addedOverlay__\w+$/.test(r.selector));
+    const props = (body: string) => [...body.matchAll(/([\w-]+)\s*:/g)].map(m => m[1]);
+    // 本體一條，減少動態效果的 @media 裡一條：都沒有改位置或大小的宣告
+    expect(mark.map(r => props(r.body))).toEqual([['border-radius', 'background', 'opacity', 'animation'], ['animation']]);
+    expect(mark[0]!.body).toMatch(/animation:\s*watchlist_addedOut__\w+ \S+ ease-in 1\.3s forwards/);
+    // 同一個 @media 裡還有價格閃動的兩條
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{(?:[^{}]*\{[^{}]*\})*?\s*\.watchlist_addedOverlay__\w+\s*\{\s*animation:\s*none/);
+    // 疊在列上的那一層（和價格閃動共用）：絕對定位，不擋點擊
+    const layer = rules().filter(r => /^\.watchlist_overlay__\w+$/.test(r.selector));
+    expect(layer).toHaveLength(1);
+    expect(layer[0]!.body).toMatch(/position:\s*absolute/);
+    expect(layer[0]!.body).toMatch(/pointer-events:\s*none/);
+    const frames = /@keyframes watchlist_addedOut__\w+\s*\{([^{}]*\{[^{}]*\})\s*\}/.exec(css);
+    expect(frames![1]!.replace(/\s+/g, '')).toMatch(/^to\{opacity:0;?\}$/);
+});
+
 it('只有多一行盤前盤後價時數字才對齊第一行的基線，其他列照格線置中', () => {
     const baseline = rules().filter(r => /align-self:\s*baseline/.test(r.body));
     expect(baseline).toHaveLength(1);

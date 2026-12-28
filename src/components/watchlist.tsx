@@ -2,7 +2,7 @@ import {
     ArrowUpToLine, Check, ChevronDown, Copy, Ellipsis, FolderInput, Layers, ListChecks, ListPlus,
     Palette, PencilLine, Plus, RefreshCw, SlidersHorizontal, Star, Trash2, X,
 } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
 import { watchlistKey } from '../hooks/use-hotkeys';
 import type { WatchItem } from '../hooks/use-watchlist';
 import type { ServerWatchlist } from '../lib/shioaji';
@@ -32,8 +32,13 @@ import * as styles from './watchlist.css';
 // 按 Esc 或單按修飾鍵不算操作，不改變「最後操作在哪個面板」
 const NOT_INPUT = new Set(['Escape', 'Shift', 'Control', 'Alt', 'Meta']);
 
+// 剛加入的列標示多久（毫秒）：watchlist.css.ts 的 addedOverlay 停 1.3 秒再淡出 0.3 秒，合計同這個值
+const ADDED_MS = 1600;
+
 const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
 const suggestionKey = (s: ProductSuggestion) => s.region === 'US' ? suggestionLinkKey(s) : s.code;
+// onAdd 回傳的合約；上層沒有回傳時是 null
+const contractOf = (value: unknown) => value && typeof value === 'object' && 'code' in value && 'security_type' in value ? value as ContractInfo : null;
 
 export function Watchlist({
     defaults,
@@ -74,6 +79,7 @@ export function Watchlist({
     /** 選取商品的型別：清單裡有同代碼的股票與指數時，只標選的那一檔 */
     selectedType?: SecurityType | null;
     onSelect: (c: ContractInfo) => void;
+    /** 回傳加入的合約（已在清單時也回傳）：清單會捲到那一列並標示 */
     onAdd: (
         code: string,
         type?: SecurityType,
@@ -112,6 +118,8 @@ export function Watchlist({
     // Rows of the previous query stay drawn while the next one runs: same height, nothing to pick.
     const stale = staleSuggestions.length > 0;
     const [addError, setAddError] = useState<string | false>(false);
+    // 剛加入的那一列（memberOf）與它所在的清單：捲到看得到的位置並標示，ADDED_MS 後消失
+    const [added, setAdded] = useState<{ list: string; key: string; at: number } | null>(null);
     const [addRow, setAddRow] = useState<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const listId = useId();
@@ -240,11 +248,15 @@ export function Watchlist({
         submitBusy.current = true;
         setBusy(true);
         try {
+            let result: unknown;
             // 美股建議以連動 key（`US:CODE`／指數 `US:IND:CODE`）加入（不帶型別，避免以 region=TW 查詢）
-            if (item?.region === 'US') await onAdd(suggestionLinkKey(item), undefined, item.contract);
-            else if (item) await onAdd(item.code, item.security_type, item.contract);
-            else await onAdd(code);
+            if (item?.region === 'US') result = await onAdd(suggestionLinkKey(item), undefined, item.contract);
+            else if (item) result = await onAdd(item.code, item.security_type, item.contract);
+            else result = await onAdd(code);
             if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) setInput('');
+            // 只標示，不選取那一檔、不移動焦點：K 線圖與下單面板不變，搜尋框可以接著加下一檔
+            const contract = contractOf(result);
+            if (contract && activeListRef.current === activeListId) setAdded({ list: activeListId, key: memberOf({ contract }), at: Date.now() });
         } catch (error) {
             if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) {
                 setAddError(watchlistDoubt(error) === 'unconfirmed' ? '加入自選結果未確認，正在重新讀取清單，請核對後再加' : '加入自選失敗，可重新搜尋');
@@ -301,6 +313,28 @@ export function Watchlist({
     const { list, markActive, layout, rows, opened } = useWatchRows(items, activeListId, prefs, edit);
     const rowsRef = useRef(rows);
     rowsRef.current = rows;
+    // 剛加入的列在第幾列：排序或分區讓它換位置（例：快照晚到）時，標示與捲動位置跟著同一檔
+    const marked = added?.list === activeListId ? added : null;
+    const markedAt = marked ? rows.findIndex(i => memberOf(i) === marked.key) : -1;
+    useLayoutEffect(() => {
+        const box = list.current;
+        const row = markedAt < 0 ? undefined : box?.querySelectorAll<HTMLElement>('[data-key]')[markedAt];
+        if (!box || !row) return;
+        // 只動清單自己的捲動位置、直接到位。不用 scrollIntoView：它會連工作區一起捲，武裝中的閃電下單會在游標下移動（見 App.tsx 的 scrollToBlock）
+        const head = table ? box.querySelector('thead') : cards ? null : row.parentElement?.firstElementChild;
+        const view = box.getBoundingClientRect();
+        const at = row.getBoundingClientRect();
+        // 固定表頭蓋住的部分不算看得到
+        const top = view.top + (head?.getBoundingClientRect().height ?? 0);
+        const bottom = view.top + box.clientHeight;
+        if (at.top < top) box.scrollTop -= top - at.top;
+        else if (at.bottom > bottom) box.scrollTop += Math.min(at.bottom - bottom, at.top - top);
+    }, [marked, markedAt, table, cards]);
+    useEffect(() => {
+        if (!added) return;
+        const timer = setTimeout(() => setAdded(null), ADDED_MS);
+        return () => clearTimeout(timer);
+    }, [added]);
     const fetching = loading && (!structureBusy || reloading);
     // 移除只送那幾檔的 DELETE，部分商品讀取失敗時也安全；其他編輯要等整份清單讀齊
     const canRemove = !(readOnly || loading || busy || !activeListId);
@@ -531,7 +565,8 @@ export function Watchlist({
             </th></tr> : <div className={styles.section}>{heading}</div>)}
             <WatchRow readOnly={readOnly} item={item} opened={opened.get(key)} layout={layout} prefs={prefs} selected={!edit && highlighted.has(key)}
                 edit={edit && !readOnly} checked={!readOnly && selection.has(key)} locked={locked} canRemove={canRemove} canTransfer={targets.length > 0}
-                drop={drop === key && key !== dragging ? dragDown ? 'after' : 'before' : null} onAction={action} drag={drag} />
+                drop={drop === key && key !== dragging ? dragDown ? 'after' : 'before' : null} added={marked?.key === key ? marked.at : undefined}
+                onAction={action} drag={drag} />
         </Fragment>;
     });
     return <TooltipProvider>
