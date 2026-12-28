@@ -21,7 +21,7 @@ vi.mock('../lib/trade', () => ({ notify: mocks.notify, placeQuickOrder: vi.fn(),
 vi.mock('../lib/order-trace', () => ({ noteOrderTraceEntry: mocks.trace }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
-vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
+vi.mock('../lib/utils/ticksize', async (orig) => ({ ...(await orig<object>()), roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 import { FlashOrder } from './flash-order';
 import { flashStopProtections } from '../lib/flash-conditional';
 

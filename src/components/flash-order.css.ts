@@ -10,17 +10,29 @@ const COLS = '3rem 1fr 4.8rem 1fr 3rem';
 const COLS7 = 'minmax(1.4rem, 1.9rem) minmax(1.5rem, 2rem) minmax(3.5rem, 1fr) minmax(3.4rem, 3.9rem) minmax(3.5rem, 1fr) minmax(1.5rem, 2rem) minmax(1.4rem, 1.9rem)';
 // 收起觸價欄（triggersCollapsed）時五欄的欄寬：委託欄、價格欄收窄，量欄保留寬度
 const COLS5_NARROW = 'minmax(1.2rem, 1.7rem) minmax(2.5rem, 1fr) minmax(2.9rem, 3.4rem) minmax(2.5rem, 1fr) minmax(1.2rem, 1.7rem)';
+// 最長的價格超過六個字的商品（電子期 2,684.50）加 longPrice，中間三欄（量｜價格｜量）改用這組：價格欄至少放得下它
+// （0.72rem 等寬字，一個字 0.432rem，加左右框線），比原本下限多出的寬度從兩個量欄的下限各扣一半。
+// 最小欄寬合計不變，所以收起觸價欄的門檻（點法）也不變
+const longMiddle = (vol: string, price: string, priceMax: string) => {
+    const fit = `max(${price}, calc(var(--flash-price-chars) * 0.432rem + 2px))`;
+    const volCol = `minmax(calc(${vol} - (${fit} - ${price}) / 2), 1fr)`;
+    return `${volCol} minmax(${fit}, ${priceMax}) ${volCol}`;
+};
+const COLS7_LONG = `minmax(1.4rem, 1.9rem) minmax(1.5rem, 2rem) ${longMiddle('3.5rem', '3.4rem', '3.9rem')} minmax(1.5rem, 2rem) minmax(1.4rem, 1.9rem)`;
+const COLS5_NARROW_LONG = `minmax(1.2rem, 1.7rem) ${longMiddle('2.5rem', '2.9rem', '3.4rem')} minmax(1.2rem, 1.7rem)`;
 
 /** 七欄的最小欄寬（16.2rem，跟著字級變寬）放不下的面板寬：收起觸買／觸賣欄，梯子、表頭、合計改五欄
  * （觸價改 Alt＋點）。點法跟著變，所以由 flash-order.tsx 量面板寬度、依字級換算門檻
  * （flash-cells 的 triggerCollapseWidth）後在面板加上這個 class；五欄的窄欄寬也只看這個 class，
  * 版面與點法一定一致（#543：原本是固定 262px，字級大於 1 時七欄放不下仍不收起，右側被裁掉） */
 export const triggersCollapsed = style({});
+/** 最長的價格超過六個字：flash-order.tsx 在面板加這個 class 與 --flash-price-chars（字數） */
+export const longPrice = style({});
 
 const flashContainer = createContainer();
 
 // #376 版面只看面板寬度，不看內容長度：同寬的面板不論商品、價格、信用條件
-// 或有沒有持倉都長得一樣。寬度門檻（寬→窄的退讓順序）：
+// 或有沒有持倉都長得一樣（例外只有 longPrice：價格與量兩種欄的寬度分配）。寬度門檻（寬→窄的退讓順序）：
 //   > 460px  動作列一列排完
 //   ≤ 460px  帳戶縮窄讓出位置，數量與齒輪不換行；市價買／賣獨佔一列，
 //            平倉／全刪／停損停利固定在下一列
@@ -34,6 +46,7 @@ const NARROW = `${flashContainer} (max-width: 460px)`;
 const SHORT = `${flashContainer} (max-width: 339px)`;
 const TIGHT = `${flashContainer} (max-width: 300px)`;
 const COLLAPSE = `${triggersCollapsed} &`;
+const COLLAPSE_LONG = `${triggersCollapsed}${longPrice} &`;
 
 export const wrap = style({
     display: 'flex',
@@ -1186,7 +1199,7 @@ export const protectActions = style({
 });
 
 // #216 觸價欄：琥珀色虛線框、hover 顯示「觸≥／觸≤」預覽，跟限價的買量／賣量格分開
-export const cols7 = style({ gridTemplateColumns: COLS7 });
+export const cols7 = style({ gridTemplateColumns: COLS7, selectors: { [`${longPrice} &`]: { gridTemplateColumns: COLS7_LONG } } });
 // narrower cells in the 7-column ladder: volumes keep their digits
 globalStyle(`${cols7} [data-side='buy']`, { paddingRight: 4 });
 globalStyle(`${cols7} [data-side='sell']`, { paddingLeft: 4 });
@@ -1196,7 +1209,7 @@ globalStyle(`${cols7} > span, ${cols7} > button`, { whiteSpace: 'nowrap', overfl
 /** 五欄（Alt＋點，或面板太窄收起觸價欄＝triggersCollapsed）：梯子、市價列、表頭、合計共用 */
 export const cols5 = style({
     gridTemplateColumns: COLS,
-    selectors: { [COLLAPSE]: { gridTemplateColumns: COLS5_NARROW } },
+    selectors: { [COLLAPSE]: { gridTemplateColumns: COLS5_NARROW }, [COLLAPSE_LONG]: { gridTemplateColumns: COLS5_NARROW_LONG } },
 });
 // 窄欄時量欄內距同七欄的 4px，量多留一位數
 globalStyle(`${triggersCollapsed} ${cols5} [data-side='buy'], ${triggersCollapsed} ${cols5} [data-mkt='buy']`, { paddingRight: 4 });

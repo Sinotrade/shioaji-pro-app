@@ -14,7 +14,8 @@ export const tape = style({
 
 export const tapeRow = style({
     display: 'grid',
-    gridTemplateColumns: '7.6rem 1fr 3.4rem',
+    // 價格欄（1fr）不會窄於價格本身：寬度不夠時先縮時間，價格不切
+    gridTemplateColumns: 'minmax(0, 7.6rem) 1fr 3.4rem',
     columnGap: vars.space.sm,
     padding: `2px ${vars.space.sm}`,
     borderBottom: `1px solid ${vars.color.border}`,
@@ -31,6 +32,7 @@ export const tapeRowBig = style([
 export const time = style({
     color: vars.color.mutedForeground,
 });
+export const timeCell = style([time, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }]);
 
 export const vol = style({
     textAlign: 'right',

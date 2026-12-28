@@ -15,7 +15,7 @@ vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn() }
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), placeQuickOrder: m.place, placeStockExitByShares: vi.fn() }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
-vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
+vi.mock('../lib/utils/ticksize', async (orig) => ({ ...(await orig<object>()), roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 import { FlashOrder } from './flash-order';
 
 const TXO = { code: 'TXO28000A7', security_type: 'OPT', exchange: 'TAIFEX', reference: 500, limit_up: 503, limit_down: 1, update_date: '2026-12-22' } as unknown as ContractInfo;

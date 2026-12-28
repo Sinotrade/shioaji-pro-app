@@ -66,6 +66,7 @@ import type { Snapshot } from '../lib/types/market';
 import { todayStr } from '../lib/utils/date';
 import { fmtCompactInt, fmtInt, fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { nowWallClockUtc, wallClockToUtc } from '../lib/utils/kbars';
+import { priceDecimals } from '../lib/utils/price-decimals';
 import { tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
 import {
     compactQuoteBoardFields,
@@ -430,17 +431,8 @@ export function QuoteBoard({
           ? [breadthTitle(breadth), `收盤時存下的家數（${tradingDate(recalled.date)} ${recalled.time.slice(0, 8)}）`].filter(Boolean).join('\n')
           : '本次連線尚未收到 quote_idx';
     const boardRef = useRef<HTMLDivElement>(null);
-    // 價格固定小數位：尾數 0 被省略時寬度會差一到三個字，造成階梯來回切換。
-    // 指數固定兩位；其他商品 500 以上依跳動級距（電子期 0.05 → 2,345.10），500 以下沿用原本的兩位
-    const boardPrice = (v: number | string | undefined) => {
-        const n = Number(v);
-        if (isIndex) return fmtPrice(v, 2);
-        // 美股：1 美元以上固定 2 位、未滿 1 美元 4 位（sub-penny 成交也不加長）
-        if (isUs) return fmtPrice(v, usPriceDecimals(n));
-        const decimals = tickDecimals(tickSizeFor(contract, n));
-        return fmtPrice(v, Number.isFinite(n) && Math.abs(n) >= 500 ? decimals
-            : contract.security_type === 'FUT' || contract.security_type === 'OPT' ? Math.max(2, decimals) : undefined);
-    };
+    // 價格固定小數位：尾數 0 被省略時寬度會差一到三個字，造成階梯來回切換
+    const boardPrice = (v: number | string | undefined) => fmtPrice(v, priceDecimals(contract, Number(v)));
     const changeDigits = isUs ? usPriceDecimals(close ?? ref) : contract.security_type === 'FUT' || contract.security_type === 'OPT'
         ? Math.max(2, tickDecimals(tickSizeFor(contract, close ?? 1))) : 2;
     const priceText = boardPrice(close);
