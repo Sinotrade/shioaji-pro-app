@@ -62,6 +62,9 @@ describe('live enriched-index payloads', () => {
     ])('names industry category %s as %s', (code, name) => {
         expect(sectorLabel(code)).toBe(name);
     });
+    it.each(['00', '34', ''])('has no name for industry category "%s"', (code) => {
+        expect(sectorLabel(code)).toBeUndefined();
+    });
 
     it('keeps the trial-auction flag on a calculated index update', () => {
         const event = parseCalculatedIndexEvent(

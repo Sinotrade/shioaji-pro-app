@@ -54,7 +54,7 @@ import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { focusSector } from '../lib/sector-sync';
 import { confirmEmpty, noTimes, quotaMessage } from '../lib/quote-quota';
 import { fetchKbars, fetchSnapshots } from '../lib/shioaji';
-import { SECTOR_LABELS } from '../lib/stock-index';
+import { sectorLabel } from '../lib/stock-index';
 import {
     fmtVolumeRatio,
     RATIO_SNAPSHOT_RETRY_MS,
@@ -498,7 +498,7 @@ export function QuoteBoard({
     // 產業分類只有上市櫃個股有；「其他」與查不到的不顯示
     const sectorName =
         !isUs && contract.security_type === 'STK' && contract.category
-            ? SECTOR_LABELS[contract.category.padStart(2, '0')]
+            ? sectorLabel(contract.category)
             : undefined;
     const sector = sectorName === '其他' ? undefined : sectorName;
     const sim = tick?.simtrade === true;
