@@ -104,6 +104,10 @@ globalStyle(`${fieldRow}:has(> ${unit})`, { '@container': { [NARROW]: { position
 globalStyle(`${fieldLabel}:has(~ ${unit})`, { '@container': { [NARROW]: { width: '100%' } } });
 globalStyle(`${fieldLabel} ~ ${unit}`, { '@container': { [NARROW]: { position: 'absolute', top: 0, right: 0 } } });
 globalStyle(`${fieldLabel} + ${numInput}`, { '@container': { [NARROW]: { flexBasis: 'calc(8ch + 10px)' } } });
+// 還沒輸入時的提示字（市價 219.92）比數字長，縮小才放得下
+globalStyle(`${fieldLabel} + ${numInput}::placeholder`, { '@container': { [NARROW]: { fontSize: vars.fontSize[1] } } });
+// 帳戶：帳號留在標題右邊折行，不整段換到下一列
+globalStyle(`${fieldRow} > ${infoMeta}`, { flex: 1 });
 
 // ---- 委託／庫存區段（底部 dock） ----
 

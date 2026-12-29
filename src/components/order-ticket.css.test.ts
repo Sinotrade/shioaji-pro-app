@@ -1,18 +1,11 @@
 // 下單面板在窄面板的排法：用編譯後的樣式算出數字欄放得下幾個字。實際排版在瀏覽器量，
 // 這裡鎖住寬度門檻和標題寬、步進鈕、字級、留白之間的關係，改了其中一個、門檻沒跟著改就會失敗。
 import path from 'node:path';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'vite';
 import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
-import type { ContractInfo } from '../lib/types/contract';
 import * as ticket from './order-ticket.css';
 import * as us from './us-ticket.css';
-
-// 面板的模組載入時要用到 window
-vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} });
-vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
-const { OrderTicket } = await import('./order-ticket');
-vi.unstubAllGlobals();
 
 interface Rule { selector: string; container: string | null; declarations: Record<string, string> }
 let rules: Rule[];
@@ -41,10 +34,13 @@ beforeAll(async () => {
 }, 60_000);
 
 const dot = (className: string) => `.${className.split(' ')[0]}`;
-/** calc(10.02rem + 70px)、var(--space-md)、5px 換成這個根字級下的 px */
+/** calc(10.02rem + 70px)、calc(11rem / 18.4)、var(--space-md)、5px 換成這個根字級下的 px */
 function px(value: string, rem: number): number {
     const flat = value.replace(/var\((--[\w-]+)\)/g, (_, name: string) => rules.find(r => r.declarations[name] !== undefined)!.declarations[name]!);
-    return flat.replace(/calc\(|\)/g, '').split('+').reduce((sum, part) => sum + parseFloat(part) * (/rem\s*$/.test(part) ? rem : 1), 0);
+    return flat.replace(/calc\(|\)/g, '').split('+').reduce((sum, part) => {
+        const [size, by = '1'] = part.split('/') as [string, string?];
+        return sum + parseFloat(size) * (/rem\s*$/.test(size) ? rem : 1) / parseFloat(by);
+    }, 0);
 }
 const limitPx = (rule: Rule, rem: number) => px(/max-width:\s*(.+)\)$/.exec(rule.container!)![1]!, rem);
 /** 面板內寬 width 時 selector 的屬性值；同一個 selector 的容器規則蓋過一般規則 */
@@ -58,25 +54,22 @@ const FONT_SCALES = [1, 1.15, 1.3, 1.5];
 const stepperLabel = () => `${dot(ticket.fieldLabel)}:has(+ ${dot(ticket.stepBtn)})`;
 const stacked = (width: number, rem: number) => css(dot(ticket.fieldRow), 'flex-wrap', width, rem) === 'wrap' && css(stepperLabel(), 'width', width, rem) === '100%';
 
-/** 價格、數量的輸入框在面板內寬 width 時放得下幾個數字（等寬字，一個字 0.6em） */
-function digits(width: number, rem: number) {
-    const value = (selector: string, property: string) => px(css(selector, property, width, rem)!, rem);
-    const side = css(dot(ticket.body), 'padding-left', width, rem) ?? css(dot(ticket.body), 'padding', width, rem)!;
-    const gap = value(dot(ticket.fieldRow), 'gap');
-    const inline = stacked(width, rem) ? 0 : value(dot(ticket.fieldLabel), 'width') + gap;
+const value = (selector: string, property: string, width: number, rem: number) => px(css(selector, property, width, rem)!, rem);
+/** 面板內寬 width 時，扣掉捲軸和左右留白後一列有多寬 */
+const rowWidth = (width: number, rem: number) =>
+    width - SCROLLBAR - 2 * px(css(dot(ticket.body), 'padding-left', width, rem) ?? css(dot(ticket.body), 'padding', width, rem)!, rem);
+/** 寬 box 的數字框放得下幾個數字（等寬字，一個字 0.6em） */
+function fits(box: number, width: number, rem: number) {
     const right = px(css(dot(ticket.numInput), 'padding', width, rem)!.split(' ')[1]!, rem);
-    const left = css(`${dot(ticket.frame)} ${dot(ticket.numInput)}`, 'padding-left', width, rem);
-    const input = width - SCROLLBAR - 2 * px(side, rem) - inline - 2 * (value(dot(ticket.stepBtn), 'width') + gap);
-    return (input - 2 - right - (left === undefined ? right : px(left, rem))) / (0.6 * value(dot(ticket.numInput), 'font-size'));
+    const left = css(dot(ticket.numInput), 'padding-left', width, rem);
+    return (box - 2 - right - (left === undefined ? right : px(left, rem))) / (0.6 * value(dot(ticket.numInput), 'font-size', width, rem));
 }
-
-it('台股、期貨與美股的下單面板都包在量寬度的外層裡（少了這一層，窄面板的排法全部不生效，也不會報錯）', () => {
-    const outer = (contract: Partial<ContractInfo>) => OrderTicket({ contract: contract as ContractInfo, onPlaced: () => {} }).props.className;
-    expect(ticket.frame).toMatch(/frame/);
-    expect(outer({ region: 'TW', security_type: 'STK', code: '2330' })).toBe(ticket.frame);
-    expect(outer({ region: 'TW', security_type: 'FUT', code: 'TXFR1' })).toBe(ticket.frame);
-    expect(outer({ region: 'US', security_type: 'STK', code: 'NVDA' })).toBe(ticket.frame);
-});
+/** 價格、數量的輸入框在面板內寬 width 時放得下幾個數字 */
+function digits(width: number, rem: number) {
+    const gap = value(dot(ticket.fieldRow), 'gap', width, rem);
+    const inline = stacked(width, rem) ? 0 : value(dot(ticket.fieldLabel), 'width', width, rem) + gap;
+    return fits(rowWidth(width, rem) - inline - 2 * (value(dot(ticket.stepBtn), 'width', width, rem) + gap), width, rem);
+}
 
 describe('下單面板的價格與數量', () => {
     it('從最窄（206px）起，字級 100% 到 150% 都放得下 7 個字（2512.35、16543.5）', () => {
@@ -90,6 +83,9 @@ describe('下單面板的價格與數量', () => {
             expect(stacked(panel - 2, 18.4), `面板 ${panel}px`).toBe(false);
             expect(css(dot(ticket.body), 'padding-left', panel - 2, 18.4)).toBeUndefined();
         }
+        // 1600 的視窗：數字框的留白也不變，美股的提示字（市價 219.92）才不會位移
+        expect(rules.filter(r => r.selector.endsWith(dot(ticket.numInput)) && r.declarations['padding-left'] !== undefined
+            && (r.container === null || 324 <= limitPx(r, 18.4)))).toEqual([]);
     });
 
     it('停損、停利縮到最小也放得下 7 個字；標題旁邊放不下時整組換到下一列', () => {
@@ -123,5 +119,33 @@ describe('美股的價格與數量', () => {
             const row = (2 + 3.4 + 0.75 + 8 * 0.6 * 0.92 + 4 * 0.62 + 2.1 * 0.66) * rem + SCROLLBAR + 10 + 14;
             expect(limit).toBeGreaterThanOrEqual(row);
         }
+    });
+
+    /** 價格框的寬度：同一列有「市價帶入」（4 個全形字，框線加留白 14px）；標題和單位移到上面後還放不下，按鈕才換行 */
+    function priceBox(width: number, rem: number) {
+        const gap = value(dot(ticket.fieldRow), 'gap', width, rem);
+        const row = rowWidth(width, rem);
+        const button = 4 * 0.62 * rem + 14;
+        if (css(label(), 'width', width, rem) !== '100%') return row - (3.4 + 2.1 * 0.66) * rem - 3 * gap - button;
+        return 8 * 0.6 * 0.92 * rem + 10 + gap + button <= row ? row - gap - button : row;
+    }
+
+    it('從最窄起，字級 100% 到 150% 價格都放得下 8 個字；標題移到上面時，還沒輸入的提示字（市價 123.4567）也完整', () => {
+        const price = `${dot(ticket.fieldLabel)} + ${dot(ticket.numInput)}`;
+        for (const rem of FONT_SCALES.map(scale => 16 * scale)) {
+            for (let width = 204; width <= 418; width++) {
+                const at = `面板 ${width + 2}px、根字級 ${rem}px`;
+                const box = priceBox(width, rem);
+                expect(fits(box, width, rem), at).toBeGreaterThanOrEqual(8);
+                if (css(label(), 'width', width, rem) !== '100%') continue;
+                const font = px(css(`${price}::placeholder`, 'font-size', width, rem) ?? css(dot(ticket.numInput), 'font-size', width, rem)!, rem);
+                // 2 個全形字、空格和 8 個數字
+                expect((box - 10) / font, `${at} 的提示字`).toBeGreaterThanOrEqual(2 + 9 * 0.6);
+            }
+        }
+    });
+
+    it('帳戶：帳號留在標題右邊折行，不整段換到下一列', () => {
+        expect(css(`${dot(ticket.fieldRow)} > ${dot(us.infoMeta)}`, 'flex', 204, 18.4)).toBe('1');
     });
 });

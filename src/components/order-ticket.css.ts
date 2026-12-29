@@ -19,6 +19,9 @@ export const frame = style({
 const NARROW = `${ticketBox} (max-width: calc(10.02rem + 70px))`;
 // 標題移到上面還是放不下（最窄又放大字級）：左右留白減半
 const TIGHT = `${ticketBox} (max-width: calc(6.37rem + 70px))`;
+// 數字靠右，數字框左邊的 8px 留白看不出來：窄面板拿掉它，多放得下一個字，標題就能多留在同一列。
+// 寬度是美股一列放得下 8 個字的 14.45rem＋32px（us-ticket.css.ts）加這 8px；更寬時留白和原本一樣
+const SNUG = `${ticketBox} (max-width: calc(14.45rem + 40px))`;
 
 export const body = style({
     display: 'flex',
@@ -108,8 +111,7 @@ export const numInput = style({
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.sm,
     padding: '5px 8px',
-    // 下單面板的數字靠右：左邊不留白，看起來一樣，窄的時候多放得下一個字
-    selectors: { [`${frame} &`]: { paddingLeft: 0 } },
+    '@container': { [SNUG]: { paddingLeft: 0 } },
     outline: 'none',
     fontVariantNumeric: 'tabular-nums',
     ':focus': {
