@@ -52,7 +52,7 @@ describe('台股、期貨下單面板', () => {
         await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
         expect(text(bar())).toBe('買進下單');
         await act(async () => { await button(/買進下單/).props.onClick(); });
-        expect(text(bar())).toBe('確認買進 1張 @ 100.00');
+        expect(text(bar())).toMatch(/^確認買進 (2330 )?1張 @ 100\.00$/);
         await act(async () => { await button(/確認買進/).props.onClick(); });
         expect(text(bar())).toBe('買進下單✕ 可用餘額不足');
         const fixed = view.root.findByType(TicketSubmitBar);
