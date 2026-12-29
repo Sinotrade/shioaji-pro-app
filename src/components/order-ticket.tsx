@@ -404,13 +404,14 @@ function TwOrderTicket({
 
     const execute = async () => {
         if (!armed) {
+            isArmedCurrent.current = captureArmed();
             setArmed(true);
             setFeedback(null);
             return;
         }
         setArmed(false);
         setBusy(true);
-        const isContextCurrent = captureContext();
+        const isContextCurrent = isArmedCurrent.current() ? captureContext() : () => false;
         // 伺服器模式代次：確認期間模擬 sidecar 重啟成正式（同一位址）也不送
         const sameServerMode = captureServerMode();
         try {
@@ -673,6 +674,10 @@ function TwOrderTicket({
         setSplitArmed(false);
         // so does a mode change: the first click was for the other environment
     }, [activeAccountKey, simulation]);
+    // 換商品、帳戶或環境時，上面的 effect 要到下一次畫面更新才解除確認，之前還按得到第二下：
+    // 第一下記住當時的，第二下換過（換走又換回也算）就不送
+    const captureArmed = useOrderContext(contract, `${activeAccountKey}:${simulation}`);
+    const isArmedCurrent = useRef<() => boolean>(() => false);
     const acctTag = isFutures ? '[期]' : '[證]';
     // 同市場的可交易帳戶可分倉；模擬模式允許未簽署帳戶。
     const routable = accounts.filter(
@@ -741,13 +746,14 @@ function TwOrderTicket({
     const executeSplit = async () => {
         if (!activeAccount) return;
         if (!splitArmed) {
+            isArmedCurrent.current = captureArmed();
             setSplitArmed(true);
             setFeedback(null);
             return;
         }
         setSplitArmed(false);
         setSplitBusy(true);
-        const isContextCurrent = captureContext();
+        const isContextCurrent = isArmedCurrent.current() ? captureContext() : () => false;
         const sameServerMode = captureServerMode();
         const beforeDispatch = () => {
             if (!isContextCurrent()) throw Object.assign(new Error(ORDER_CONTEXT_CHANGED_MESSAGE), { tradingGateRejected: true });
