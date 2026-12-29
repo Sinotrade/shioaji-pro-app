@@ -67,6 +67,17 @@ export const envBadge = styleVariants({
     },
 });
 
+// Agent Station：後面還有幾筆
+export const queue = style({
+    flex: 1,
+    marginLeft: vars.space[4],
+    fontFamily: vars.font.body,
+    fontWeight: 400,
+    fontSize: vars.fontSize[3],
+    color: vars.color.mutedForeground,
+    fontVariantNumeric: 'tabular-nums',
+});
+
 export const card = style({
     display: 'flex',
     flexDirection: 'column',
@@ -123,11 +134,29 @@ export const value = style({
     color: vars.color.foreground,
 });
 
+// 對話標題可能很長：靠右換行，欄名不斷行
+export const rowLabel = style({ flexShrink: 0, whiteSpace: 'nowrap' });
+
+export const sessionTitle = style({
+    minWidth: 0,
+    marginLeft: vars.space[4],
+    textAlign: 'right',
+    overflowWrap: 'anywhere',
+    color: vars.color.mutedForeground,
+});
+
+export const conditions = style([value, { minWidth: 0, marginLeft: vars.space[4], textAlign: 'right' }]);
+
+// Agent Station：畫面說不清楚的單，不能核准的原因
+export const blocked = style({ fontSize: vars.fontSize[3], color: vars.color.danger });
+
 export const ttl = style({
     marginTop: '4px',
     fontSize: '0.7rem',
     color: vars.color.mutedForeground,
 });
+
+export const ttlExpiring = style([ttl, { color: vars.color.warning, fontWeight: 600 }]);
 
 export const detailToggle = style({
     alignSelf: 'flex-start',
