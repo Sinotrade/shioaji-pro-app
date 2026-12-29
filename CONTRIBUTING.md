@@ -4,6 +4,7 @@
 並同意維護者可將其納入雙授權（dual-licensed）發行版本（見 [README](README.md#license)）。
 
 開發環境、commit 慣例與品質基線請見 [docs/DEV.md](docs/DEV.md)。
+新增或改名欄位、值、事件、檔名等名稱前，請先讀命名規範 / Naming convention：[docs/NAMING.md](docs/NAMING.md)。
 
 ## 分支與同步 main / Branching and keeping up with main
 
