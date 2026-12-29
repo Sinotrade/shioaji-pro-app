@@ -9,6 +9,10 @@ Before every development task in this repository, read these files in full:
    cancels, or modifies orders or handles Esc or hotkeys, read the 〈介面規範〉 section of
    [`docs/design/README.md`](docs/design/README.md) in full, then the sections it tells you to
    read for that change. All such changes must follow those rules.
+4. Before adding or renaming any field, enum value, error code, command, event, settings or
+   storage key, database name, file, or other identifier, read [`docs/NAMING.md`](docs/NAMING.md) in full.
+   All new names must follow it; when adding to an existing legacy contract listed there, keep
+   that contract's style.
 
 Read them again at the start of each task because the workflow may change. Treat
 them as authoritative before editing code, documentation, configuration, Git
