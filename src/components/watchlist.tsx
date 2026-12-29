@@ -118,8 +118,9 @@ export function Watchlist({
     // Rows of the previous query stay drawn while the next one runs: same height, nothing to pick.
     const stale = staleSuggestions.length > 0;
     const [addError, setAddError] = useState<string | false>(false);
-    // 剛加入的那一列（memberOf）與它所在的清單：捲到看得到的位置並標示，ADDED_MS 後消失
-    const [added, setAdded] = useState<{ list: string; key: string; at: number } | null>(null);
+    // 剛加入的那一列（memberOf）：捲到看得到的位置並標示，ADDED_MS 後消失。visit 是加入時在第幾次換到的清單，
+    // note 是只給螢幕閱讀器的那一句
+    const [added, setAdded] = useState<{ visit: number; key: string; at: number; note: string } | null>(null);
     const [addRow, setAddRow] = useState<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const listId = useId();
@@ -127,6 +128,9 @@ export function Watchlist({
     const suggestRowRefs = useRef(new Map<string, HTMLButtonElement>());
     const submitBusy = useRef(false);
     const activeListRef = useRef(activeListId);
+    // 換了幾次清單。加入的標示只在送出時的那一次有效：換走就作廢，切回同一份清單也不算
+    const listVisit = useRef(0);
+    if (activeListRef.current !== activeListId) listVisit.current += 1;
     activeListRef.current = activeListId;
     const suggestionIdentities = useMemo(() => suggestions.map(productIdentity), [suggestions]);
     const explicitIndex = suggestionIdentities.indexOf(activeIdentity ?? '');
@@ -244,6 +248,7 @@ export function Watchlist({
         search.clear();
         reopenOnFocus.current = false;
         const submitVersion = search.currentVersion();
+        const visit = listVisit.current;
         setAddError(false);
         submitBusy.current = true;
         setBusy(true);
@@ -254,9 +259,15 @@ export function Watchlist({
             else if (item) result = await onAdd(item.code, item.security_type, item.contract);
             else result = await onAdd(code);
             if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) setInput('');
-            // 只標示，不選取那一檔、不移動焦點：K 線圖與下單面板不變，搜尋框可以接著加下一檔
+            // 只標示，不選取那一檔、不移動焦點：K 線圖與下單面板不變，搜尋框可以接著加下一檔。
+            // 送出後換過清單的不標示，換走又切回來才等到結果的也一樣
             const contract = contractOf(result);
-            if (contract && activeListRef.current === activeListId) setAdded({ list: activeListId, key: memberOf({ contract }), at: Date.now() });
+            if (contract && listVisit.current === visit) {
+                const key = memberOf({ contract });
+                // 用語同其他面板加入自選的通知；本來就在清單裡的，同搜尋結果的「已在清單」
+                const said = items.some(i => memberOf(i) === key) ? '已在清單' : '已加入自選';
+                setAdded({ visit, key, at: Date.now(), note: `${said} ${contract.code} ${contract.name}` });
+            }
         } catch (error) {
             if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) {
                 setAddError(watchlistDoubt(error) === 'unconfirmed' ? '加入自選結果未確認，正在重新讀取清單，請核對後再加' : '加入自選失敗，可重新搜尋');
@@ -314,12 +325,25 @@ export function Watchlist({
     const rowsRef = useRef(rows);
     rowsRef.current = rows;
     // 剛加入的列在第幾列：排序或分區讓它換位置（例：快照晚到）時，標示與捲動位置跟著同一檔
-    const marked = added?.list === activeListId ? added : null;
+    const marked = added?.visit === listVisit.current ? added : null;
     const markedAt = marked ? rows.findIndex(i => memberOf(i) === marked.key) : -1;
+    // 這一次標示，程式把清單捲到哪裡。之後清單不在那個位置，就是使用者自己捲過（滾輪、觸控、拖捲軸、鍵盤都會改到位置）：
+    // 這一次標示不再自動捲動，只留標示。程式自己捲的那一次，位置和記下的相同，不會算成使用者捲的
+    const placed = useRef<{ mark: object; top: number; left: number; free: boolean } | null>(null);
+    const tookOver = (box: HTMLElement) => {
+        const at = placed.current;
+        if (!marked || at?.mark !== marked) return false;
+        if (Math.abs(box.scrollTop - at.top) >= 1 || Math.abs(box.scrollLeft - at.left) >= 1) at.free = true;
+        return at.free;
+    };
+    // scroll 事件晚一個畫格才送到：畫面更新前先看一次，剛捲完、事件還沒到的也算。
+    // 只能在這裡看，不能等到下面定位時：那時列已經換了位置，瀏覽器可能為了讓畫面不動自己調過捲動位置
+    if (marked && list.current) tookOver(list.current);
     useLayoutEffect(() => {
         const box = list.current;
         const row = markedAt < 0 ? undefined : box?.querySelectorAll<HTMLElement>('[data-key]')[markedAt];
-        if (!box || !row) return;
+        if (!box || !row || !marked) return;
+        if (placed.current?.mark === marked && placed.current.free) return;
         // 只動清單自己的捲動位置、直接到位。不用 scrollIntoView：它會連工作區一起捲，武裝中的閃電下單會在游標下移動（見 App.tsx 的 scrollToBlock）
         const head = table ? box.querySelector('thead') : cards ? null : row.parentElement?.firstElementChild;
         const view = box.getBoundingClientRect();
@@ -329,6 +353,7 @@ export function Watchlist({
         const bottom = view.top + box.clientHeight;
         if (at.top < top) box.scrollTop -= top - at.top;
         else if (at.bottom > bottom) box.scrollTop += Math.min(at.bottom - bottom, at.top - top);
+        placed.current = { mark: marked, top: box.scrollTop, left: box.scrollLeft, free: false };
     }, [marked, markedAt, table, cards]);
     useEffect(() => {
         if (!added) return;
@@ -822,10 +847,15 @@ export function Watchlist({
                 <Tool ref={addButtonRef} label="確認加入" glyph={Check} onClick={() => void submit()} aria-busy={busy} disabled={busy || loading || !activeListId} />
                 <Tool label="關閉搜尋" glyph={X} onClick={toggleSearch} />
             </div>}
+            {/* 只給螢幕閱讀器：剛加入的是哪一檔。一直掛著、平常是空的，內容變了才會唸；列裡不加字，不會唸兩次 */}
+            <span role="status" className={styles.srOnly}>{markedAt >= 0 ? marked?.note : ''}</span>
             <div className={panel.panelBody}>
                 <div ref={list} className={styles.list}
                     style={table ? { scrollPaddingLeft: `${(layout.symbol + layout.lead) / ROOT_PX}rem`, scrollPaddingTop: vars.controlHeight.sm } : undefined}
-                    onScroll={table ? e => e.currentTarget.toggleAttribute('data-scrolled', e.currentTarget.scrollLeft > 0) : undefined}
+                    onScroll={e => {
+                        tookOver(e.currentTarget);
+                        if (table) e.currentTarget.toggleAttribute('data-scrolled', e.currentTarget.scrollLeft > 0);
+                    }}
                     onPointerMove={markActive} onKeyDown={markActive} onFocus={markActive}>
                     {/* 整份和最寬的列一樣寬，左右捲動時狀態與重試才能固定在看得到的地方 */}
                     <div className={styles.track} style={overflow ? { ['--overflow' as string]: overflow, width: `calc(100% + ${overflow})` } : undefined}>

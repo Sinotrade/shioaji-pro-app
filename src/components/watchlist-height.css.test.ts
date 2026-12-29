@@ -42,12 +42,20 @@ it('標誌選「大」時台股、美股列都是 48px，蓋過美股列的 46px
     expect(Number(/min-height:\s*([\d.]+)rem/.exec(tall[0]!.body)![1]) * ROOT_PX).toBeCloseTo(48, 3);
 });
 
-it('剛加入的標示疊在列上、只淡出：不佔高度也不位移，減少動態效果時不播動畫', () => {
+it('剛加入的標示是疊在列上的細外框、只淡出：不鋪底色、不佔高度也不位移，減少動態效果時不播動畫', () => {
     const mark = rules().filter(r => /^\.watchlist_addedOverlay__\w+$/.test(r.selector));
     const props = (body: string) => [...body.matchAll(/([\w-]+)\s*:/g)].map(m => m[1]);
-    // 本體一條，減少動態效果的 @media 裡一條：都沒有改位置或大小的宣告
-    expect(mark.map(r => props(r.body))).toEqual([['border-radius', 'background', 'opacity', 'animation'], ['animation']]);
+    const flat = (body: string) => body.replace(/\s+/g, '').replace(/;$/, '');
+    // 本體一條，減少動態效果的 @media 裡一條：只有框線與動畫。沒有底色與透明度（列上的漲跌色對比不變），也沒有改位置或大小的宣告
+    expect(mark.map(r => props(r.body))).toEqual([['border', 'border-radius', 'animation'], ['animation']]);
+    expect(mark[0]!.body).toMatch(/border:\s*1px solid var\(--color-info__\w+\)/);
     expect(mark[0]!.body).toMatch(/animation:\s*watchlist_addedOut__\w+ \S+ ease-in 1\.3s forwards/);
+    // 表格一格一層：只有第一格畫左邊、最後一格畫右邊，整列連成一個框
+    const cell = rules().filter(r => /^\.watchlist_tableRow__\w+ td:not\(:(first|last)-child\) > \.watchlist_addedOverlay__\w+$/.test(r.selector));
+    expect(cell.map(r => [/:(first|last)-child/.exec(r.selector)![1], flat(r.body)])).toEqual([['first', 'border-left-width:0'], ['last', 'border-right-width:0']]);
+    // 漲跌停整列實心：資訊色在紅綠底上看不出來，框線改用列上的字色
+    const solid = rules().filter(r => /^\.watchlist_limitSolid_(up|down)__\w+ \.watchlist_addedOverlay__\w+$/.test(r.selector));
+    expect(solid.map(r => flat(r.body))).toEqual(['border-color:currentColor', 'border-color:currentColor']);
     // 同一個 @media 裡還有價格閃動的兩條
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{(?:[^{}]*\{[^{}]*\})*?\s*\.watchlist_addedOverlay__\w+\s*\{\s*animation:\s*none/);
     // 疊在列上的那一層（和價格閃動共用）：絕對定位，不擋點擊

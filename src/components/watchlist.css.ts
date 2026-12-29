@@ -165,11 +165,11 @@ export const flashOverlay = styleVariants({
     up: [overlay, { animation: 'flash-up 0.5s ease-out', '@media': { [REDUCED_MOTION]: { animation: 'none' } } }],
     down: [overlay, { animation: 'flash-down 0.5s ease-out', '@media': { [REDUCED_MOTION]: { animation: 'none' } } }],
 });
-// 剛加入的列：資訊色淡底停 1.3 秒再淡出，合計同 watchlist.tsx 的 ADDED_MS。疊在列上，不佔位置也不位移；
-// 減少動態效果時不淡出，時間到直接消失
+// 剛加入的列：資訊色細外框停 1.3 秒再淡出，合計同 watchlist.tsx 的 ADDED_MS。疊在列上，不佔位置也不位移；
+// 不鋪底色，列上的漲跌色對比和沒有標示時相同。減少動態效果時不淡出，時間到直接消失
 const addedOut = keyframes({ to: { opacity: 0 } });
 export const addedOverlay = style([overlay, {
-    borderRadius: 'inherit', background: color.info, opacity: 0.16,
+    border: `1px solid ${color.info}`, borderRadius: 'inherit',
     animation: `${addedOut} ${vars.duration.slow} ease-in 1.3s forwards`,
     '@media': { [REDUCED_MOTION]: { animation: 'none' } },
 }]);
@@ -212,6 +212,9 @@ globalStyle(`${tableRow} td`, {
     '@media': { [TOUCH]: { height: '44px' } },
 });
 globalStyle(`${tableRow} td[data-col]`, { position: 'relative' });
+// 剛加入的標示在表格是一格一層：只有第一格畫左邊、最後一格畫右邊，整列連成一個框
+globalStyle(`${tableRow} td:not(:first-child) > ${addedOverlay}`, { borderLeftWidth: 0 });
+globalStyle(`${tableRow} td:not(:last-child) > ${addedOverlay}`, { borderRightWidth: 0 });
 globalStyle(`${tableRow} td[data-col="price"]`, { fontWeight: 700 });
 globalStyle(`${tableRow}:hover ${pinned}`, { background: color.muted });
 globalStyle(`${tableRow}[aria-selected=true] ${pinned}`, { background: color.panel, boxShadow: `inset 0 0 0 100vmax ${color.accentDim}` });
@@ -291,6 +294,8 @@ for (const dir of ['up', 'down'] as const) {
     globalStyle(`${card}${solid}, ${tableRow}${solid}, ${tableRow}${solid} ${pinned}`, { background: bg });
     globalStyle(`${card}${solid}:hover, ${tableRow}${solid}:hover, ${tableRow}${solid}:hover ${pinned}`, { background: hover });
     globalStyle(`${solid} ${chart}, ${solid} ${cardVolume}, ${tableRow}${solid} td[data-col]`, { color: 'inherit' });
+    // 資訊色在紅綠實心底上看不出來：剛加入的外框改用列上的字色
+    globalStyle(`${solid} ${addedOverlay}`, { borderColor: 'currentColor' });
     globalStyle(`${card}${limitTint[dir]}`, { background: tint });
     globalStyle(`${card}${limitTint[dir]}:not([data-drop])`, { boxShadow: 'none' });
     globalStyle(`${tableRow}${limitTint[dir]}`, { background: tint });
