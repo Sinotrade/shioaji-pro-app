@@ -1,6 +1,6 @@
 // src/components/approval-time-setting.tsx — Agent Station 每筆委託的核可秒數
 //
-// 值存在桌面端（agent_approval_get_ttl／agent_approval_set_ttl），寫入後以
+// 值存在桌面端（agent_approval_get_ttl_seconds／agent_approval_set_ttl_seconds），寫入後以
 // 回傳的實際值為準。Agent Station 還沒開放時不顯示。
 
 import { invoke } from '@tauri-apps/api/core';
@@ -27,7 +27,7 @@ export function ApprovalTimeControl() {
 
     useEffect(() => {
         let current = true;
-        invoke<number>('agent_approval_get_ttl')
+        invoke<number>('agent_approval_get_ttl_seconds')
             .then((value) => current && setSeconds(value))
             .catch((cause) => current && setError(String(cause)));
         return () => {
@@ -39,7 +39,7 @@ export function ApprovalTimeControl() {
         setBusy(true);
         setError('');
         try {
-            setSeconds(await invoke<number>('agent_approval_set_ttl', { seconds: next }));
+            setSeconds(await invoke<number>('agent_approval_set_ttl_seconds', { seconds: next }));
         } catch (cause) {
             setError(String(cause));
         } finally {

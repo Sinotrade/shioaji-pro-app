@@ -23,6 +23,7 @@ const fixture = vi.hoisted(() => {
 vi.mock('../lib/account-store', () => ({
     useAccounts: () => ({ accounts: fixture.accounts, selectedStock: fixture.accounts[0], selectedFutures: null, loaded: true }),
     ensureAccounts: () => undefined,
+    subscribeAccounts: () => () => undefined,
     refreshAccounts: async () => undefined,
     selectAccount: vi.fn(),
 }));
