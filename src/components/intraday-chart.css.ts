@@ -1,6 +1,6 @@
 // src/components/intraday-chart.css.ts
 
-import { style, styleVariants } from '@vanilla-extract/css';
+import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 import { tint } from '../ui/tint';
 
@@ -12,7 +12,7 @@ export const wrap = style({
 });
 
 // 固定單行 — legend 高度絕不能隨 hover chip 出現/數值變寬而換行，
-// 否則下方圖表高度會一直跳（stats 內層負責裁切溢出）
+// 否則下方圖表高度會一直跳（stats 內層把放不下的讀值整項收起）
 export const legend = style({
     display: 'flex',
     alignItems: 'center',
@@ -27,14 +27,34 @@ export const legend = style({
     // NOTE: 不能 overflow hidden — 齒輪的設定 popover 從這層冒出來
 });
 
+// 讀值列一行的高度：大字價（price）的字級 × legend 的行高，跟著字級設定縮放
+const STATS_LINE = 'calc(0.85rem * 1.5)';
+const STATS_GAP = '10px';
+
+// 放不下的讀值整項換到下一行，高度固定一行所以看不到 — 數字不會被切到一半。
+// 收起的先後是由右到左：量、高低、均、漲跌幅、漲跌。沒有寬度門檻，放不放得下
+// 看實際的文字寬度，字級放大就提早收起；收起的項目滑過時在 title 看得到
+// （src/lib/collapsed-readout.ts）
 export const stats = style({
     display: 'flex',
+    flexWrap: 'wrap',
     alignItems: 'baseline',
-    columnGap: '10px',
+    alignContent: 'flex-start',
+    columnGap: STATS_GAP,
+    // 第一行比容器矮時（只剩試撮讀值），下一行也不會露出一截
+    rowGap: STATS_LINE,
     flex: 1,
     minWidth: 0,
+    height: STATS_LINE,
     overflow: 'hidden',
     whiteSpace: 'nowrap',
+});
+
+// 連第一項（成交價或試撮讀值）都放不下時不能再收：用省略號收尾，不留看似完整的數字
+globalStyle(`${stats} > :first-child`, {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
 });
 
 export const sessionChip = style({
@@ -144,6 +164,13 @@ export const kvVal = style({
 
 export const avgVal = style({
     color: vars.color.warning,
+});
+
+// 漲跌幅自成一項：放不下時先收它、留住漲跌。和漲跌之間只隔文字開頭的那個空白
+// （和原本同一段文字時一樣寬），所以抵銷 stats 的 columnGap
+export const chgPct = style({
+    marginLeft: `-${STATS_GAP}`,
+    whiteSpace: 'pre',
 });
 
 export const toggles = style({

@@ -28,6 +28,7 @@ import { Settings2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useQuote } from '../hooks/use-stream';
 import { useUsSnapshot } from '../hooks/use-us-snapshot';
+import { syncCollapsedTitle } from '../lib/collapsed-readout';
 import { contractLinkKey } from '../lib/contract-key';
 import { usPriceDecimals } from '../lib/us/decimal';
 import {
@@ -224,7 +225,8 @@ function loadVolMode(): VolMode {
     }
 }
 
-// legend 顯示項目 — 窄面板時可關掉次要資訊，價格與漲跌恆顯示
+// legend 顯示項目 — 窄面板時可關掉次要資訊；價格與漲跌沒有開關。
+// 放不下的讀值會自動由右到左整項收起（styles.stats），最後才輪到漲跌
 interface LegendItems {
     avg: boolean;
     hilo: boolean;
@@ -1884,6 +1886,10 @@ export function IntradayChart({
     const locked = pastRef.current || !limitsRef.current
         ? null
         : limitStateOf(contract, shownPrice);
+    // 回顧時段的漲跌是近似值 — 說明掛在漲跌與漲跌幅兩項上
+    const pastChgTitle = pastRef.current
+        ? '回顧已結束的時段：參考價以前一個日盤最後收盤近似（非官方結算價），漲跌僅供參考'
+        : undefined;
 
     return (
         <div className={styles.wrap}>
@@ -1966,7 +1972,11 @@ export function IntradayChart({
                         </span>
                     )
                 )}
-                <span className={styles.stats}>
+                <span
+                    className={styles.stats}
+                    // 放不下而收起的讀值（styles.stats），滑過時在 title 看得到
+                    onMouseMove={(e) => syncCollapsedTitle(e.currentTarget)}
+                >
                 {sim && (
                     <span className={styles.simChip}>
                         試搓 {fmtPrice(sim.price, pxDigits)}
@@ -1984,18 +1994,17 @@ export function IntradayChart({
                 >
                     {shownPrice !== undefined ? fmtPrice(shownPrice, pxDigits) : '—'}
                 </span>
-                <span
-                    className={panel.dirText[dir]}
-                    title={
-                        pastRef.current
-                            ? '回顧已結束的時段：參考價以前一個日盤最後收盤近似（非官方結算價），漲跌僅供參考'
-                            : undefined
-                    }
-                >
+                <span className={panel.dirText[dir]} title={pastChgTitle}>
                     {pastRef.current && chg !== undefined ? '≈' : ''}
                     {chg !== undefined
                         ? `${chg > 0 ? '+' : ''}${fmtPrice(chg, pxDigits)}`
                         : ''}
+                </span>
+                {/* 漲跌幅自成一項：放不下時先收它，留住漲跌 */}
+                <span
+                    className={`${styles.chgPct} ${panel.dirText[dir]}`}
+                    title={pastChgTitle}
+                >
                     {chgPct !== undefined
                         ? ` (${chgPct > 0 ? '+' : ''}${chgPct.toFixed(2)}%)`
                         : ''}
