@@ -840,6 +840,15 @@ export function IntradayChart({
         avgSeriesRef.current?.setData([]);
         volSeriesRef.current?.setData([]);
     };
+    // 時段軸一律先清空再設。lightweight-charts 5.2.0：圖上只剩這條序列有資料、新舊時間點又完全
+    // 相同時，套件的時間軸會留在壞掉的狀態，之後歷史載入成功反而整張圖空白（套件的 issue #2154，
+    // 5.3.0 修正）。空框架（載入失敗、還沒有成交）連開兩次，或有圖時更新失敗，時段都相同，正好踩到
+    const setFiller = (data: Parameters<ISeriesApi<'Line'>['setData']>[0]) => {
+        const filler = fillerSeriesRef.current;
+        if (!filler) return;
+        filler.setData([]);
+        if (data.length) filler.setData(data);
+    };
 
     // 美股：win 所在交易日（紐約）的參考價；不知道回 0（呼叫端退回歷史推算）。
     // 交易日看框架的結束日（全時段、夜盤從前一天 21:00 開始）
@@ -879,7 +888,7 @@ export function IntradayChart({
         if (pendingWin && fillerSeriesRef.current) {
             fillerPendingRef.current = null;
             const minutes = sessionMinutes(pendingWin);
-            fillerSeriesRef.current.setData(
+            setFiller(
                 minutes.map((m, i) =>
                     i === 0 || i === minutes.length - 1
                         ? { time: m as UTCTimestamp, value: ref }
@@ -1097,7 +1106,7 @@ export function IntradayChart({
             if (!isUs && !hasRef && !past) requestWindowSnapshot(contract, win.start);
             pastRef.current = past;
             const minutes = sessionMinutes(win);
-            fillerSeriesRef.current.setData(
+            setFiller(
                 hasRef
                     ? minutes.map((m, i) =>
                           i === 0 || i === minutes.length - 1
@@ -1379,7 +1388,7 @@ export function IntradayChart({
                 // 為空）— 首尾各放一個透明實值點，中間夾 whitespace，
                 // 軸才會撐滿整個時段
                 const minutes = sessionMinutes(win);
-                fillerSeriesRef.current?.setData(
+                setFiller(
                     minutes.map((m, i) =>
                         i === 0 || i === minutes.length - 1
                             ? { time: m as UTCTimestamp, value: ref }
