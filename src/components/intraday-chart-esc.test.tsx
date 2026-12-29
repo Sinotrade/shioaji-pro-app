@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// 開了「雙擊 Esc 全部刪單」時，當日走勢的顯示設定（樣式／Y 軸／量能／線寬）：按 Esc 先關閉浮層，
+// 開了「雙擊 Esc 全部刪單」時，當日走勢的顯示設定（樣式／Y 軸／量能／線寬）與時段選單：按 Esc 先關閉浮層，
 // 這一下不算進連按兩下（UX-KEY-1）。用真的 DOM 與真的 use-hotkeys；沒有東西可關時，連按兩下照常全部刪單。
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -21,11 +21,13 @@ import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { IntradayChart } from './intraday-chart';
 
 const stock = { exchange: 'TSE', code: '2330', security_type: 'STK', target_code: '', name: '台積電', limit_up: 1100, limit_down: 900, reference: 1000, day_trade: 'Yes' };
+// 有夜盤的商品才有時段選單
+const future = { exchange: 'TAIFEX', code: 'TXFR1', security_type: 'FUT', target_code: 'TXFJ6', name: '臺指期', limit_up: 25000, limit_down: 18000, reference: 20000, day_trade: 'Yes' };
 
 const noop = () => {};
-function Screen() {
+function Screen({ contract = stock }: { contract?: object }) {
     useHotkeys({ onOpenPalette: noop, onAfterCancelAll: noop });
-    return <IntradayChart contract={stock as never} />;
+    return <IntradayChart contract={contract as never} />;
 }
 
 let root: Root;
@@ -55,6 +57,8 @@ afterEach(async () => {
 
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label);
 const settings = () => document.querySelector<HTMLButtonElement>('button[title^="顯示設定"]')!;
+const sessionChip = () => document.querySelector<HTMLButtonElement>('button[title^="時段："]')!;
+const sessionMenu = () => document.querySelector('[role="menu"]');
 const click = (node: HTMLElement) => act(async () => {
     node.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     node.focus();
@@ -98,4 +102,15 @@ it('焦點在浮層裡的按鈕：Esc 一樣只關閉浮層', async () => {
     expect(button('美國線')).toBeUndefined();
     expect(hints()).toBe(0);
     expect(m.cancelAll).not.toHaveBeenCalled();
+});
+
+it('時段選單開著：Esc 關閉選單，不跳提示；接著連按兩下才全部刪單', async () => {
+    await act(async () => root.render(<Screen contract={future} />));
+    await click(sessionChip());
+    expect(sessionMenu()).not.toBeNull();
+    await esc();
+    expect(sessionMenu()).toBeNull();
+    expect(hints()).toBe(0);
+    expect(m.cancelAll).not.toHaveBeenCalled();
+    await expectPlainDoubleEsc();
 });

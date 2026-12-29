@@ -405,6 +405,8 @@ export function IntradayChart({
     // 一份歷史（商品|美股盤別|日期範圍）→ 目前用的 revision、送出時的成交筆數、查詢失敗
     const historyMemoRef = useRef(new Map<string, { rev: number; seen: TradeCount; failed?: boolean }>());
     const [sessionPopOpen, setSessionPopOpen] = useState(false);
+    // Esc 關時段選單，這一下不算進雙擊 Esc 全部刪單（UX-KEY-1）
+    useEscClose(() => setSessionPopOpen(false), sessionPopOpen);
     const pickSessionMode = (m: IntradaySessionMode) => {
         setLocalSessionMode(m);
         onSessionModeChange?.(m);
