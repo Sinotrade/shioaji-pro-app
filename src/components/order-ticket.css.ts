@@ -199,6 +199,15 @@ export const iconToggle = styleVariants({
     ],
 });
 
+// 確認的內容放不下一行時，只在代碼、數量、價格之間換行，不從「5張」中間拆開。
+// 字距加寬：代碼與數量都是數字，靠太近會看成同一個數（3661 5張 → 36615張）
+export const confirmText = style({
+    display: 'block',
+    wordBreak: 'keep-all',
+    wordSpacing: '0.3em',
+    textWrap: 'balance',
+});
+
 const execBase = style({
     fontFamily: vars.font.display,
     fontSize: '0.82rem',
