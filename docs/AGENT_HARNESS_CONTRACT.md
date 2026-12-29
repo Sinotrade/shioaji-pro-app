@@ -130,13 +130,20 @@ account is used. Auto covers only orders and cancels of the selected accounts:
 cancelling an order that belongs to another account asks for confirmation, with
 `agentAuto` false. The order's own account is compared again before dispatch.
 
-**Pause.** While the stream is down or the mode is unknown, nothing is sent on
-Auto: orders and cancels are refused as not sent, never turned into a
+**Pause.** Auto pauses while the stream is down, the mode is unknown, the
+server reports that its broker connection is lost or its login is no longer
+valid, or it fails to answer two health checks in a row. Nothing is sent on Auto
+then: orders and cancels are refused as not sent, never turned into a
 confirmation, and native grants are revoked. It resumes only on an `/info`
 requested after the stream came back that reports the same mode and accounts,
 also when the server process is another one. Production Auto that is not ready
 blocks the same way. Every Agent cancel needs the same live connection as an
 order. An order being checked across a pause is not sent.
+
+**Interrupted turns.** If the connection was lost or Auto paused at any time
+since the user sent the message, or since the task was due, the remaining orders
+and cancels of that turn need the user's confirmation, also after the connection
+is back, and the card says why. The next message or task run is on Auto again.
 
 **Authority of one Agent.** Every runtime stop or exit revokes that runtime's
 own authority; the App sends no more orders for it, also not one the user
