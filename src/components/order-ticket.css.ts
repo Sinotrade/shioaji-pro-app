@@ -270,6 +270,37 @@ export const execBtn = styleVariants({
     ],
 });
 
+/** 送出鈕和結果訊息（ticket-submit-bar.tsx）：欄位放不下時固定在底部，放得下時接在最後一欄下面 */
+export const submitBar = style({
+    position: 'sticky',
+    // 捲動區（body）的下留白也算進固定的位置，扣掉才會貼齊面板底部
+    bottom: `calc(-1 * ${vars.space.md})`,
+    // 不設 zIndex：設了會蓋住面板右下角拉大小的把手
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space.xs,
+    background: vars.color.panel,
+    // 蓋到四周的留白上，捲到後面的欄位不會從旁邊露出來
+    margin: `calc(-1 * ${vars.space.sm}) calc(-1 * ${vars.space.sm}) 0`,
+    padding: `${vars.space.sm} ${vars.space.sm} ${vars.space.xs}`,
+    selectors: { '&:last-child': { marginBottom: `calc(-1 * ${vars.space.md})` } },
+});
+
+/** 鍵盤移到被固定列擋住的欄位時，捲到它上面（高度由 ticket-submit-bar.tsx 量）。
+ *  只在焦點在欄位上時設：送出鈕得到焦點或被捲進畫面時，欄位不會跟著捲 */
+globalStyle(`${body}:has(> :not(${submitBar}):focus-within)`, { scrollPaddingBottom: 'var(--submit-bar-height)' });
+
+/** 固定留一行：結果出現時按鈕不會移動。長訊息最多六行，超過的自己捲動 */
+export const submitResult = style({
+    display: 'grid',
+    alignContent: 'start',
+    gap: vars.space.xs,
+    lineHeight: '0.92rem',
+    minHeight: '0.92rem',
+    maxHeight: '5.52rem',
+    overflowY: 'auto',
+});
+
 // ---- account chip (multi-account routing) ----
 
 export const chipRow = style({

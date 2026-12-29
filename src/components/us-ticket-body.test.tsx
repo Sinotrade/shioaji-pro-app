@@ -56,6 +56,7 @@ vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'sim' }));
 vi.mock('../lib/price-sync', () => ({ usePickedPrice: () => null }));
 vi.mock('../lib/allocation', () => ({ allocateByRatio: (t: number, w: number[]) => w.map(() => t), loadAllocPresets: () => [], saveAllocPreset: () => [], deleteAllocPreset: () => [] }));
 import { OrderTicket } from './order-ticket';
+import { submitBar } from './order-ticket.css';
 import { sanitizeUsPriceInput } from './us-ticket-body';
 
 const aapl = {
@@ -188,6 +189,19 @@ it('arms then places a US-only order with {code, exchange}', async () => {
     expect(m.stock).not.toHaveBeenCalled();
     expect(m.future).not.toHaveBeenCalled();
     expect(m.twRisk).not.toHaveBeenCalled();
+});
+
+it('送出鈕、不能送的原因與送出結果都在面板最下面固定的一列', async () => {
+    const bar = () => text(view.root.find(n => n.type === 'div' && n.props.className === submitBar));
+    await mount();
+    expect(bar()).toBe('買進下單');
+    await act(async () => { input('價格（USD）').props.onChange({ target: { value: '0' } }); });
+    expect(bar()).toMatch(/^買進下單.+/);
+    await act(async () => { input('價格（USD）').props.onChange({ target: { value: '229.5' } }); });
+    await act(async () => { await btn(/買進下單/)!.props.onClick(); });
+    expect(bar()).toBe('確認買進 AAPL 1 股 @ 229.5');
+    await act(async () => { await btn(/確認買進/)!.props.onClick(); });
+    expect(bar()).toBe('買進下單委託已送出：買進 AAPL 1 股 @ 229.5（DAY）');
 });
 
 it('asks for confirmation when manual-order confirmation is on', async () => {

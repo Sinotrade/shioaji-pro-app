@@ -103,6 +103,36 @@ describe('下單面板的價格與數量', () => {
     });
 });
 
+describe('送出鈕和結果訊息', () => {
+    const at = (selector: string, property: string) => css(selector, property, 324, 18.4);
+
+    it('欄位捲動時貼齊面板底部，底色不透明，欄位不會露出來', () => {
+        expect(at(dot(ticket.body), 'overflow-y')).toBe('auto');
+        expect(at(dot(ticket.submitBar), 'position')).toBe('sticky');
+        // 捲動區的下留白也算進固定的位置，扣掉同樣的量才貼齊面板底部
+        expect(at(dot(ticket.submitBar), 'bottom')).toBe(`calc(-1 * ${at(dot(ticket.body), 'padding')})`);
+        expect(at(dot(ticket.submitBar), 'background')).toMatch(/^var\(--color-panel/);
+    });
+
+    it('不蓋住面板右下角拉大小的把手（把手沒有自己的層級，這一列有的話會在它上面）', () => {
+        expect(at(dot(ticket.submitBar), 'z-index')).toBeUndefined();
+    });
+
+    it('鍵盤移到被擋住的欄位時捲到固定列上面；焦點在送出鈕上時欄位不跟著捲', () => {
+        expect(at(`${dot(ticket.body)}:has(> :not(${dot(ticket.submitBar)}):focus-within)`, 'scroll-padding-bottom')).toBe('var(--submit-bar-height)');
+        expect(at(dot(ticket.body), 'scroll-padding-bottom')).toBeUndefined();
+    });
+
+    it('固定留一行放結果，按鈕不會因為結果出現而移動；長訊息有上限，超過的自己捲動', () => {
+        const line = px(at(dot(ticket.submitResult), 'min-height')!, 18.4);
+        expect(line).toBeGreaterThanOrEqual(0.68 * 18.4 * 1.2);
+        const max = px(at(dot(ticket.submitResult), 'max-height')!, 18.4);
+        // 「結果不確定」的說明在最窄的面板約 5 行
+        expect(max / line).toBeGreaterThanOrEqual(5);
+        expect(at(dot(ticket.submitResult), 'overflow-y')).toBe('auto');
+    });
+});
+
 describe('美股的價格與數量', () => {
     const unitRow = () => `${dot(ticket.fieldRow)}:has(> ${dot(us.unit)})`;
     const label = () => `${dot(ticket.fieldLabel)}:has(~ ${dot(us.unit)})`;

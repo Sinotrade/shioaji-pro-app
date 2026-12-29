@@ -45,6 +45,7 @@ import {
 import { observeUsTrade } from '../lib/us/us-trading-state';
 import { lookUpUsSend } from '../lib/us/us-unknown-send';
 import * as panel from './panel.css';
+import { TicketSubmitBar } from './ticket-submit-bar';
 import * as ticket from './order-ticket.css';
 import * as styles from './us-ticket.css';
 
@@ -123,6 +124,7 @@ export function UsTicketBody({
 
     const draft = { action, quantity: qty, priceType, timeInForce: tif, price };
     const problem = usOrderProblem(draft);
+    const hint = price.trim() !== '' || priceType === 'MKT' ? problem : null;
     const estimate = priceType === 'LMT' && !problem ? decMul(price.trim(), qty.trim()) : null;
 
     // 等 /info 期間改了帳戶、商品或內容：不送
@@ -332,6 +334,10 @@ export function UsTicketBody({
                 {US_ORDER_NOTICE}
             </div>
 
+            <TicketSubmitBar message={(hint || feedback) && <>
+                {hint && <span className={`${ticket.feedback} ${panel.statusText.err}`}>{hint}</span>}
+                {feedback && <span className={`${ticket.feedback} ${panel.statusText[feedback.kind]}`}>{feedback.text}</span>}
+            </>}>
             <button
                 className={ticket.execBtn[armed ? 'armed' : action === 'Buy' ? 'buy' : 'sell']}
                 onClick={execute}
@@ -349,8 +355,7 @@ export function UsTicketBody({
                           ? `確認${action === 'Buy' ? '買進' : '賣出'} ${code} ${qty} 股 ${priceType === 'MKT' ? '市價' : `@ ${price}`}`
                           : `${action === 'Buy' ? '買進' : '賣出'}下單`}
             </button>
-            {problem && (price.trim() !== '' || priceType === 'MKT') && <span className={`${ticket.feedback} ${panel.statusText.err}`}>{problem}</span>}
-            {feedback && <span className={`${ticket.feedback} ${panel.statusText[feedback.kind]}`}>{feedback.text}</span>}
+            </TicketSubmitBar>
         </div>
     );
 }
