@@ -26,8 +26,16 @@
   runtime, sidecar generation and account. Conversation text is not that grant.
 
 Unknown environments and legacy bootstrap cannot authorize production trading.
-Switching environment, changing account, stopping the runtime, reloading or
-restarting the App revokes controlled auto. Never recover an expired grant
+The user's Auto is remembered per environment and account while the App runs;
+only the user changes it. A running Agent never carries it to another
+environment or account. Orders go only to the account selected in the App;
+cancelling an order of another account always asks the user. While the connection is lost, Auto orders and cancels
+are refused as 未送出: do not work around that, and check again once it is back.
+If it was lost at any time since the user's message (or since the task was due),
+orders and cancels need the user's confirmation for the rest of that turn, even
+with Auto on; read quotes again before proposing. The next message is on Auto.
+A stopped or failed Agent loses its own authority for good. Scheduled auto tasks
+do not start while Auto is off or paused. Never recover an expired grant
 from saved settings. Shell access does not authorize direct CLI/HTTP trading.
 
 ## Restart And Failure

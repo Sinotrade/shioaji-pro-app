@@ -504,7 +504,7 @@ export function ApprovalView({
             <div className={styles.card}>
                 {request.kind === 'auto_session' && (
                     <div className={styles.hint}>
-                        授權正式 Auto：送出本筆後，此 Agent 在本次 runtime、目前帳戶可依風控自動下單／刪單，不再逐筆詢問。停止 Agent、切換帳戶或重新啟動即失效。
+                        授權正式 Auto：送出本筆後，這個 Agent 在目前帳戶可依風控自動下單／刪單，不再逐筆詢問。Agent 停止、連線中斷、切換環境或帳戶、重新啟動後，要再授權一次。
                     </div>
                 )}
                 {summary?.kind === 'modify' ? (
