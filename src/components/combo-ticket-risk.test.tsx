@@ -23,7 +23,7 @@ const m = vi.hoisted(() => {
         working: [] as unknown[], place: vi.fn(), info: vi.fn(),
         notify: vi.fn(),
         quotes: {} as Record<string, unknown>,
-        account: { account_type: 'F', broker_id: 'BR', account_id: 'A', signed: true, person_id: '', username: '' },
+        missing: false, account: { account_type: 'F', broker_id: 'BR', account_id: 'A', signed: true, person_id: '', username: '' },
     };
 });
 
@@ -31,7 +31,7 @@ vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ data: m.working, loadi
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code ? m.quotes[code] : undefined), useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: undefined, book: undefined }) }));
 vi.mock('../hooks/use-hotkeys', () => ({ TICKET_ACTION_EVENT: 'sj-ticket-action' }));
-vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ selectedFutures: m.account }), getAccountState: () => ({ accounts: [m.account], selectedFutures: m.account }) }));
+vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ selectedFutures: m.missing ? null : m.account }), getAccountState: () => ({ accounts: [m.account], selectedFutures: m.account }) }));
 vi.mock('../lib/order-account', async (orig) => ({ ...(await orig<typeof import('../lib/order-account')>()), captureSelectedAccount: () => m.account, usableCapturedAccount: (a: unknown) => a }));
 vi.mock('../lib/combo-pick', () => ({ useComboPick: () => null }));
 vi.mock('../lib/option-pick', () => ({ useOptionLegPick: () => null }));
@@ -243,4 +243,16 @@ it('#563 在途組合單的共用 id 不可刪單', async () => {
         expect(btn('刪單')).toBeUndefined();
         expect(view.root.findAllByType('button').some(b => b.props['aria-disabled'] && b.props['aria-label']?.includes('原下單通路'))).toBe(true);
     } finally { m.working = []; }
+});
+
+it('disables new combo orders and monitoring without a selection (#762)', async () => {
+    await render();
+    m.missing = true;
+    try {
+        await rerender();
+        await act(async () => { input('目標淨價')[0]!.props.onChange({ target: { value: '50' } }); });
+        expect(btn('啟動監控').props.disabled).toBe(true);
+        expect(btn('請選擇帳戶').props.disabled).toBe(true);
+        expect(text(view.root).match(/請選擇帳戶/g)).toHaveLength(2);
+    } finally { m.missing = false; }
 });

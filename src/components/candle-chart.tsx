@@ -1016,7 +1016,7 @@ export function CandleChart({
             armedDrawingSequenceRef.current = null;
             setMode('observe'); // one-shot
             if (m !== 'alert' && (view.missing || !account)) {
-                notify({ kind: 'err', title: '圖表下單未送出', body: view.missing ? '圖表設定的固定帳號已不可用，請在下單設定重新選擇' : '沒有可用的下單帳號' });
+                notify({ kind: 'err', title: '圖表下單未送出', body: view.missing ? '圖表設定的固定帳號已不可用，請在下單設定重新選擇' : chartAccountLabel(view) });
                 return;
             }
             // a pinned account must still be this chart's account when the
