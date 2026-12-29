@@ -110,6 +110,16 @@ it('registers odd-lot subscriptions separately and replays both after a reconnec
     expect(replayed).toEqual([body(false, 'Tick'), body(true, 'Tick'), body(false, 'BidAsk')]);
 });
 
+it('live quotes measure how far the PC clock is off; US quotes, in their own time zone, do not', async () => {
+    vi.setSystemTime(Date.UTC(2026, 8, 30, 3, 0, 25)); // 11:00:25 Taipei: 2 minutes slow
+    const { source } = await owner();
+    const { exchangeNow } = await import('./exchange-clock');
+    source.emit('tick_stk', { ...tick(2495, 3, false), code: 'US:AAPL', time: '11:09:25.000000' });
+    expect(exchangeNow() - Date.now()).toBe(0);
+    source.emit('bidask_stk', bidask(2495, 591, false));
+    expect(exchangeNow() - Date.now()).toBe(120_000);
+});
+
 it('keeps the last real trade next to a trial frame, separately for whole and odd lots', async () => {
     const { stream, source } = await owner();
     const oddTape = vi.fn();

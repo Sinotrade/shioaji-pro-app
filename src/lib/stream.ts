@@ -6,6 +6,7 @@ import { getApiBase, getStreamBase } from './runtime';
 import { serverUrlBlocked } from './server-read-gate';
 import { apiPost } from './api';
 import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
+import { noteQuoteTime } from './exchange-clock';
 import { rememberIndexClose } from './index-close-quote';
 import { isUsIndexExchange, usIndexLinkKey } from './contract-key';
 import { isTrialFrame } from './trial-frame';
@@ -356,12 +357,14 @@ function nextTickState(prev: QuoteState | undefined, tick: SseTick): QuoteState 
 }
 
 function ingestOddTick(tick: SseTick) {
+    noteQuoteTime(tick);
     oddQuotes.set(tick.code, nextTickState(oddQuotes.get(tick.code), tick));
     emitQuote(tick.code, true);
     if (!isTrialFrame(tick) && tick.volume > 0) oddTickListeners.forEach((l) => l(tick));
 }
 
 function ingestTick(tick: SseTick) {
+    if (!tick.code.startsWith('US:')) noteQuoteTime(tick); // 美股是當地時間
     const state = nextTickState(quotes.get(tick.code), tick);
     quotes.set(tick.code, state);
     emitQuote(tick.code);
@@ -396,6 +399,7 @@ function handleBidAsk(raw: string) {
 }
 
 function ingestBidAsk(bidask: SseBidAsk) {
+    if (!bidask.code.startsWith('US:')) noteQuoteTime(bidask);
     quotes.set(bidask.code, nextBidAskState(quotes.get(bidask.code), bidask));
     emitQuote(bidask.code);
     bidAskListeners.forEach((l) => l(bidask));

@@ -16,6 +16,7 @@ import { useTickBandsVersion } from '../lib/tick-bands';
 import { bracketPlanProblem, TIME_EXIT_MAX_MIN, timeExitProblem } from '../lib/conditional/bracket-rules';
 import type { BracketTimeExit } from '../lib/bracket-core';
 import { derivedPriceProblem, placePanelBracket, type PanelEntry } from '../lib/conditional/panel-bracket';
+import { futuresGap } from '../lib/futures-gap';
 import { dateEnd, dayEnd, fmtNum, fmtUntil, flattenLastDay, sessionEnd, taipeiInstant, taipeiParts, type SessionMarket } from '../lib/conditional/session';
 import { optionTypoAgainst } from '../lib/limit-state';
 import { contractLabel } from '../lib/pending-trigger-view';
@@ -889,12 +890,14 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
     const q = Number(qty);
     const sendValue = odd ? { type: 'MKT' as const } : sendOf(send.type === 'MKP' && !target.futures ? { ...send, type: 'MKT' } : send);
     const code = target.contract?.target_code || target.contract?.code || '';
+    const gapAt = at === null || !target.contract ? null : futuresGap(target.contract, at, 0, send.type === 'MKP');
     const problem = commonProblem(target)
         // 時間條件一律市價（指定時間送單沒有觸發價可當限價、收盤前平倉是市價）
         ?? (marketBlockOf(target) ? '外國標的權證不能用時間條件（送出與收盤前平倉都是市價單），請改用觸價單或二擇一的觸價後限價' : null)
         ?? (mode === 'send' && at === null ? '請輸入時間（例：13:30）' : null)
         ?? (mode === 'flatten' && at === null ? '提前分鐘數須為 1～60' : null)
         ?? (at !== null && at <= Date.now() ? '時間已過；只能設定今天還沒到的時間' : null)
+        ?? (mode === 'send' && at !== null && gapAt ? `這個時間不收單，${gapAt}；請改別的時間` : null)
         ?? (mode === 'send' && (!Number.isSafeInteger(q) || q <= 0) ? '數量必須是正整數' : null)
         ?? (mode === 'send' ? lotProblem(target, [q]) : null)
         ?? (mode === 'send' && !odd && send.type === 'LMT' ? '指定時間送單沒有觸發價，請選市價或範圍市價' : null)

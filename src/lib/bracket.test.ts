@@ -730,6 +730,18 @@ describe('trigger execution (main window only)', () => {
         expect(unprotectedQuantity(planOf(plan.id))).toBe(2);
     });
 
+    it('refused because the day session had just closed → protected as before, and the next touch sends', async () => {
+        const plan = await armed();
+        const { FuturesGapError } = await import('./futures-gap');
+        m.place.mockRejectedValueOnce(new FuturesGapError('夜盤 14:50 起可下單'));
+        await tick(47000);
+        expect(planOf(plan.id).exit).toBeNull();
+        expect(triggersOf(plan.id).map(t => [t.kind, t.quantity]).sort()).toEqual([['stop', 2], ['take', 2]]);
+        await tick(47000);
+        expect(m.place).toHaveBeenCalledTimes(2);
+        expect(planOf(plan.id).exit?.status).toBe('working');
+    });
+
     it('tracks the exit order from reports that arrive before the HTTP response', async () => {
         const plan = await armed();
         let resolve!: (v: unknown) => void;

@@ -104,6 +104,28 @@ describe('a manual order pressed while the mode is unknown', () => {
         expect(m.confirm).not.toHaveBeenCalled();
         expect(m.stock).not.toHaveBeenCalled();
     });
+    // the first /info says simulation, the one of the confirmation production
+    it.each([
+        ['平 futures', () => buy({ ocType: 'Cover' })],
+        ['平 shares', () => placeStockExitByShares(contract, 'Sell', 1200, account)],
+        ['反', async () => {
+            const serverMode = captureServerMode();
+            await ensureServerMode(serverMode); // as the positions dock does, before the Auto order
+            await buy({ ocType: 'Auto', serverMode });
+        }],
+    ])('%s confirmed in simulation is not sent when the dialog finds production', async (_name, close) => {
+        m.confirms = true;
+        reconnecting(true);
+        m.info.mockResolvedValue({ simulation: true });
+        m.confirm.mockImplementation(async (_order, opts) => { // like the real dialog: approval adopts the mode it shows
+            known(false);
+            opts?.serverMode?.rebaseTo(captureServerMode().snapshot());
+            return true;
+        });
+        await expect(close()).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(m.confirm).toHaveBeenCalledOnce();
+        expect(m.stock).not.toHaveBeenCalled();
+    });
     it('a guard taken before the switch is refused also when the new mode is already known', async () => {
         reconnecting(true);
         known(true);
