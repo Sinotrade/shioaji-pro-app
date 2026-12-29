@@ -4,6 +4,7 @@ vi.mock('./runtime', async original => ({ ...await original<object>(), isTauri: 
 vi.mock('./window-role', () => ({ isChildWindow: () => mocks.child }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 import { EMPTY_DESKTOP_SETTINGS, loadDesktopSettings, reloadDesktopSettings, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, type DesktopSettings } from './desktop-credentials';
+import { isAgentHarnessEnabled } from './agent-harness-state';
 let settings: DesktopSettings;
 beforeEach(() => {
     mocks.child = false; mocks.invoke.mockReset();
@@ -25,6 +26,20 @@ describe('native credential settings boundary', () => {
         expect(a).toBe(b); expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('credentials_status', undefined);
         expect(localStorage.setItem).toHaveBeenCalledWith('sj-desktop-configured', 'true');
         expect(a).not.toHaveProperty('apiKey'); expect(a).not.toHaveProperty('secretKey'); expect(a).not.toHaveProperty('caPassword');
+    });
+    it('retries a rejected native read without publishing empty settings', async () => {
+        mocks.invoke.mockRejectedValueOnce('storage unavailable');
+        await expect(loadDesktopSettings()).rejects.toBe('storage unavailable');
+        expect(localStorage.setItem).not.toHaveBeenCalled();
+        await expect(loadDesktopSettings()).resolves.toBe(settings);
+        expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(['credentials_status', 'credentials_status']);
+    });
+    it('keeps successful native settings when the webview cache is full', async () => {
+        settings.agentHarnessEnabled = !isAgentHarnessEnabled();
+        vi.mocked(localStorage.setItem).mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+        await expect(loadDesktopSettings()).resolves.toBe(settings);
+        expect(isAgentHarnessEnabled()).toBe(settings.agentHarnessEnabled);
+        expect(localStorage.setItem).toHaveBeenCalledWith('sj-desktop-configured', 'true');
     });
     it('reads again after a native-side change instead of reusing a read that started before it', async () => {
         let finishOld!: (value: DesktopSettings) => void;
