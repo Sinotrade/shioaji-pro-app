@@ -1,5 +1,5 @@
 import { canTrade } from '../lib/account-tradable';
-// src/components/bottom-dock-account.tsx — 帳務/交割 tab。
+// src/components/bottom-dock-account.tsx — 帳務 tab。
 // 報表風卡片牆＋donut 改成交易工具：資金狀態緊湊數字列（含風險指標色條）、
 // 交割行事曆（T+0/T+1/T+2）、今日已實現損益（可展開明細）、交易額度、
 // 預收券款/圈存（查詢類 only — reserve 申請屬下單動作，刻意不做）。
@@ -174,14 +174,14 @@ function FundsSection({
     const hasAny = showStock || showFut;
     return (
         <section className={styles.acctSection}>
-            <div className={styles.acctTitle}>資金狀態 Funds</div>
+            <div className={styles.acctTitle}>資金狀態</div>
             {!hasAny && <span className={styles.acctHint}>無符合範圍的帳戶</span>}
             {showStock && (
                 <>
                     {simBalanceBlank ? (
                         <div className={styles.fundRow}>
                             <span className={styles.fundLabel}>
-                                證券交割帳戶 Balance
+                                證券交割帳戶
                             </span>
                             <span className={styles.acctHint}>
                                 模擬模式無法查詢
@@ -189,7 +189,7 @@ function FundsSection({
                         </div>
                     ) : (
                         <Row
-                            label='證券交割帳戶 Balance'
+                            label='證券交割帳戶'
                             value={balance ? money(cash) : '—'}
                         />
                     )}
@@ -213,28 +213,28 @@ function FundsSection({
                 !!margin &&
                 (simMarginBlank ? (
                     <div className={styles.fundRow}>
-                        <span className={styles.fundLabel}>期貨帳務 Margin</span>
+                        <span className={styles.fundLabel}>期貨帳務</span>
                         <span className={styles.acctHint}>模擬模式無法查詢</span>
                     </div>
                 ) : (
                     <>
-                        <Row label='權益數 Equity' value={money(margin.equity)} />
+                        <Row label='權益數' value={money(margin.equity)} />
                         <Row
-                            label='可用保證金 Available'
+                            label='可用保證金'
                             value={money(margin.available_margin)}
                         />
                         <Row
-                            label='原始保證金 Initial'
+                            label='原始保證金'
                             value={money(margin.initial_margin)}
                         />
                         <Row
-                            label='維持保證金 Maint.'
+                            label='維持保證金'
                             value={money(margin.maintenance_margin)}
                         />
                         {/* TAIFEX 風險指標色條：<100% 追繳風險紅、<200% 琥珀 */}
                         <div className={styles.riskRow}>
                             <span className={styles.fundLabel}>
-                                風險指標 Risk
+                                風險指標
                             </span>
                             <span className={styles.riskTrack}>
                                 {riskMeaningful && (
@@ -260,7 +260,7 @@ function FundsSection({
                             </span>
                         </div>
                         <Row
-                            label='期貨平倉損益 Settle P&L'
+                            label='期貨平倉損益'
                             value={signed(margin.future_settle_profitloss)}
                             dir={dirOfAmount(margin.future_settle_profitloss)}
                         />
@@ -274,7 +274,7 @@ function FundsSection({
             {showTotal && (
                 <>
                     <div className={styles.fundRule} />
-                    <Row label='資產市值 Total Assets' value={money(totalAssets)} />
+                    <Row label='資產市值' value={money(totalAssets)} />
                 </>
             )}
         </section>
@@ -309,7 +309,7 @@ function SettleSection({
     return (
         <section className={styles.acctSection}>
             <div className={styles.acctTitle}>
-                交割行事曆 Settlements
+                交割行事曆
                 <span className={styles.acctTitleNote}>正=應收 負=應付</span>
             </div>
             {failed ? (
@@ -419,7 +419,7 @@ function PnlSection({
 
     return (
         <section className={styles.acctSection}>
-            <div className={styles.acctTitle}>今日已實現損益 Realized P&L</div>
+            <div className={styles.acctTitle}>今日已實現損益</div>
             {failed ? (
                 <AccountQueryFailure what='損益' error={error!} kind={errorKind} onRetry={onRetry} />
             ) : pnl === undefined ? (
@@ -565,7 +565,7 @@ function LimitsSection({
     return (
         <section className={styles.acctSection}>
             <div className={styles.acctTitle}>
-                交易額度 Trading Limits
+                交易額度
                 <span className={styles.acctTitleNote}>
                     {windowLabel(TRADING_LIMITS_WINDOW)}
                 </span>
@@ -738,7 +738,7 @@ function ReserveSection({
     return (
         <section className={styles.acctSection}>
             <div className={styles.acctTitle}>
-                預收券款/圈存 Reserve
+                預收券款/圈存
                 <span className={styles.acctTitleNote}>查詢</span>
             </div>
             {body}

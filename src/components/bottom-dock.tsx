@@ -3,7 +3,7 @@ import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 // src/components/bottom-dock.tsx — positions / orders / account tabs.
 // 標題列常駐：帳戶範圍選單、合併｜分帳戶切換、市場篩選 chips、摘要列；
 // 持倉/委託表本體在 bottom-dock-positions.tsx / bottom-dock-orders.tsx、
-// 帳務/交割 tab 在 bottom-dock-account.tsx
+// 帳務 tab 在 bottom-dock-account.tsx
 
 import { useEffect, useState } from 'react';
 import { AsyncStatus } from './async-status';
@@ -190,12 +190,12 @@ export function BottomDock({
     const ordActive = activeOrders + (us.shown ? us.activeOrders : 0);
     const ordTotal = scopedTrades.length + (us.shown ? us.totalOrders : 0);
     const tabs: { value: TabKey; label: string }[] = [
-        { value: 'positions', label: `持倉 Positions [${missingScope ? '—' : posStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}]` },
+        { value: 'positions', label: `持倉 ${missingScope ? '—' : posStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}` },
         {
             value: 'orders',
-            label: `委託 Orders [${missingScope ? '—' : ordStatus === 'ready' ? `${ordActive}/${ordTotal}` : ordTotal > 0 ? `${ordActive}/${ordTotal}+` : '…'}]`,
+            label: `委託 ${missingScope ? '—' : ordStatus === 'ready' ? `${ordActive}/${ordTotal}` : ordTotal > 0 ? `${ordActive}/${ordTotal}+` : '…'}`,
         },
-        { value: 'account', label: '帳務/交割 Account' },
+        { value: 'account', label: '帳務' },
     ];
 
     const totalPnl = sumRows.reduce((s, p) => s + p.pnl, 0);
@@ -339,7 +339,7 @@ export function BottomDock({
             {missingScope && <AsyncStatus phase='idle' text='請選擇帳戶' />}
             {!missingScope && <div className={styles.summaryRow}>
                 {!usOnly && <span className={styles.sumItem}>
-                    <span className={styles.sumLabel}>{us.shown ? '總損益（台幣）' : '總損益'}</span>
+                    <span className={styles.sumLabel}>{us.shown ? '未實現損益（台幣）' : '未實現損益'}</span>
                     <span
                         className={`${styles.sumValue} ${panel.dirText[pnlDir]}`}
                     >
@@ -356,7 +356,7 @@ export function BottomDock({
                 {us.shown && us.pnlUsd !== null && (
                     <span className={styles.sumItem}>
                         <span className={styles.sumLabel} title={us.pnlPartial ? '部分美股庫存沒有市價，未計入損益' : undefined}>
-                            美股損益（USD）{us.pnlPartial ? '（部分無市價）' : ''}
+                            美股未實現（USD）{us.pnlPartial ? '（部分無市價）' : ''}
                         </span>
                         <span className={`${styles.sumValue} ${panel.dirText[us.pnlUsd.trim().startsWith('-') ? 'down' : decIsPositiveText(us.pnlUsd) ? 'up' : 'flat']}`}>
                             {maskMoney(`${decIsPositiveText(us.pnlUsd) ? '+' : ''}${fmtDec(us.pnlUsd, { minFraction: 2, maxFraction: 2 })}`, privMoney)}

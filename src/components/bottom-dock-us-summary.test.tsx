@@ -1,4 +1,4 @@
-// dock 摘要列：美股損益（USD）另列，絕不加進台幣總損益；美股列資料交給 pane
+// dock 摘要列：美股未實現（USD）另列，絕不加進台幣未實現損益；美股列資料交給 pane
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,7 +38,7 @@ vi.mock('./bottom-dock-account', async () => {
 });
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useDockPref: (k: string, _a: unknown, fallback: string) => [k === 'market' ? m.market : fallback, vi.fn()] }));
 import { BottomDock } from './bottom-dock';
-import { statusHint as statusHintClass } from './bottom-dock.css';
+import { statusHint as statusHintClass, sumItem as sumItemClass } from './bottom-dock.css';
 
 const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
 let view: ReactTestRenderer | undefined;
@@ -59,16 +59,37 @@ afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlob
 it('shows USD pnl separately and never adds it to the TWD total', async () => {
     await act(async () => { view = create(createElement(BottomDock, { positions: [twPos] as never, trades: [], onTradesChanged: vi.fn(), onSelectCode: vi.fn() })); });
     const all = text(view!.root);
-    expect(all).toContain('總損益（台幣）');
+    expect(all).toContain('未實現損益（台幣）');
     expect(all).toContain('+100,000');
     expect(all).not.toContain('100,054');
-    expect(all).toContain('美股損益（USD）');
+    expect(all).toContain('美股未實現（USD）');
     expect(all).toContain('+54.00');
-    expect(all).toContain('持倉 Positions [2]');
+    expect(tabText('持倉')).toBe('持倉 2');
     // 美股庫存交給持倉 pane 併表，不再另列區段
     expect(m.panes.positions!.us).toEqual({ positions: [usPos], status: 'ready', error: null });
     expect(m.panes.positions!.onSelectCode).toBeTypeOf('function');
     expect(m.refreshUsPositions).toHaveBeenCalled();
+});
+
+it('tabs read 持倉／委託／帳務 with bare counts, in that order, and open on 持倉; before an answer nothing reads 0', async () => {
+    const dock = (positions: unknown[]) => createElement(BottomDock, { positions: positions as never, trades: [], onTradesChanged: vi.fn(), onSelectCode: vi.fn() });
+    const tabs = () => view!.root.findAll(n => n.type === 'button' && n.props.role === 'tab');
+    const summary = () => view!.root.findAll(n => n.type === 'span' && n.props.className === sumItemClass).map(text);
+    m.accounts = [S];
+    await act(async () => { view = create(dock([twPos])); });
+    expect(tabs().map(text)).toEqual(['持倉 1', '委託 0/0', '帳務']);
+    expect(tabs().map(t => t.props['aria-selected'])).toEqual([true, false, false]);
+    expect(summary()[0]).toBe('未實現損益+100,000 (+10.00%)');
+    // 查到是空的才寫 0
+    await act(async () => view!.update(dock([])));
+    expect(tabs().map(text)).toEqual(['持倉 0', '委託 0/0', '帳務']);
+    // 載入中、查詢失敗：筆數是「…」、損益是「—」
+    for (const waiting of [{ ...q, updatedAt: null }, { ...q, updatedAt: null, error: '查詢失敗', reasons: ['query-failed'] }]) {
+        m.twQuery = waiting;
+        await act(async () => view!.update(dock([])));
+        expect(tabs().map(text)).toEqual(['持倉 …', '委託 …', '帳務']);
+        expect(summary()[0]).toBe('未實現損益—');
+    }
 });
 
 // ---- #502：Intl（H）帳戶可在帳戶範圍單獨選，計數／摘要／帳務只看範圍內 ----
@@ -109,14 +130,14 @@ describe('Intl account scope (#502)', () => {
 
     it('selecting an Intl account syncs the order panel and scopes counters, summary and panes to it', async () => {
         await mount();
-        expect(tabText('持倉')).toBe('持倉 Positions [3]');
-        expect(tabText('委託')).toBe('委託 Orders [2/3]');
+        expect(tabText('持倉')).toBe('持倉 3');
+        expect(tabText('委託')).toBe('委託 2/3');
         await pick('1');
         expect(m.selectAccount).toHaveBeenCalledWith(H);
-        expect(tabText('持倉')).toBe('持倉 Positions [1]');
-        expect(tabText('委託')).toBe('委託 Orders [1/2]');
+        expect(tabText('持倉')).toBe('持倉 1');
+        expect(tabText('委託')).toBe('委託 1/2');
         const all = text(view!.root);
-        expect(all).not.toContain('總損益');
+        expect(all).not.toContain('未實現損益');
         expect(all).toContain('+54.00');
         expect(m.panes.positions!.scopeKey).toBe('H:9A95-0000001');
         await clickTab('委託');
@@ -130,11 +151,11 @@ describe('Intl account scope (#502)', () => {
         await mount();
         await pick('0');
         expect(m.selectAccount).toHaveBeenCalledWith(S);
-        expect(tabText('持倉')).toBe('持倉 Positions [1]');
-        expect(tabText('委託')).toBe('委託 Orders [0/0]');
+        expect(tabText('持倉')).toBe('持倉 1');
+        expect(tabText('委託')).toBe('委託 0/0');
         const all = text(view!.root);
-        expect(all).not.toContain('美股損益');
-        expect(all).toContain('總損益');
+        expect(all).not.toContain('美股未實現（USD）');
+        expect(all).toContain('未實現損益');
         await clickTab('帳務');
         expect(text(view!.root)).toContain('台股帳務');
         expect(text(view!.root)).not.toContain('美股帳務');
@@ -144,8 +165,8 @@ describe('Intl account scope (#502)', () => {
         m.market = 'H';
         await mount();
         expect(view!.root.findAll(n => n.type === 'button' && text(n) === '美股')).toHaveLength(1);
-        expect(tabText('持倉')).toBe('持倉 Positions [2]');
-        expect(tabText('委託')).toBe('委託 Orders [2/3]');
+        expect(tabText('持倉')).toBe('持倉 2');
+        expect(tabText('委託')).toBe('委託 2/3');
         expect(text(view!.root)).toContain('+50.00');
         await clickTab('帳務');
         expect(text(view!.root)).toContain('美股帳務:0000001,0000002');
@@ -153,18 +174,19 @@ describe('Intl account scope (#502)', () => {
         await act(async () => view?.unmount());
         m.market = 'S';
         await mount();
-        expect(tabText('持倉')).toBe('持倉 Positions [1]');
-        expect(tabText('委託')).toBe('委託 Orders [0/0]');
-        expect(text(view!.root)).not.toContain('美股損益');
+        expect(tabText('持倉')).toBe('持倉 1');
+        expect(tabText('委託')).toBe('委託 0/0');
+        expect(text(view!.root)).not.toContain('美股未實現（USD）');
     });
 
     it('an Intl scope does not wait on the TW queries: counters have no "+" while TW is still loading', async () => {
         m.twQuery = { updatedAt: null, error: null, needsReconcile: false, reasons: [] };
         await mount();
-        expect(tabText('持倉')).toBe('持倉 Positions [3+]');
+        expect(tabText('持倉')).toBe('持倉 3+');
+        expect(tabText('委託')).toBe('委託 2/3+');
         await pick('1');
-        expect(tabText('持倉')).toBe('持倉 Positions [1]');
-        expect(tabText('委託')).toBe('委託 Orders [1/2]');
+        expect(tabText('持倉')).toBe('持倉 1');
+        expect(tabText('委託')).toBe('委託 1/2');
         expect(m.panes.positions!.initialStatus).toBe('ready');
     });
 
