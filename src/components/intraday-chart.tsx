@@ -26,6 +26,7 @@ import {
 } from 'lightweight-charts';
 import { Settings2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useEscClose } from '../hooks/use-esc-close';
 import { useQuote } from '../hooks/use-stream';
 import { useUsSnapshot } from '../hooks/use-us-snapshot';
 import { contractLinkKey } from '../lib/contract-key';
@@ -484,6 +485,8 @@ export function IntradayChart({
         }
     };
     const [settingsOpen, setSettingsOpen] = useState(false);
+    // Esc 關顯示設定，這一下不算進雙擊 Esc 全部刪單（UX-KEY-1）
+    useEscClose(() => setSettingsOpen(false), settingsOpen);
     const [legendItems, setLegendItems] =
         useState<LegendItems>(loadLegendItems);
     const toggleLegendItem = (k: keyof LegendItems) => {

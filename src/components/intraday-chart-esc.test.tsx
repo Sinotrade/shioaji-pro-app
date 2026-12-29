@@ -1,0 +1,101 @@
+// @vitest-environment happy-dom
+// 開了「雙擊 Esc 全部刪單」時，當日走勢的顯示設定（樣式／Y 軸／量能／線寬）：按 Esc 先關閉浮層，
+// 這一下不算進連按兩下（UX-KEY-1）。用真的 DOM 與真的 use-hotkeys；沒有東西可關時，連按兩下照常全部刪單。
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const m = vi.hoisted(() => ({ notify: vi.fn(), cancelAll: vi.fn(async () => {}) }));
+vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
+vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
+vi.mock('../lib/shioaji', () => ({
+    fetchKbars: async () => ({ datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] }),
+}));
+vi.mock('../hooks/use-us-snapshot', () => ({ useUsSnapshot: () => undefined }));
+vi.mock('../hooks/use-stream', () => ({ useQuote: () => undefined }));
+vi.mock('../lib/trade', () => ({ notify: m.notify, cancelAllOrders: m.cancelAll }));
+vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({ escCancelAll: true }) }));
+import { useHotkeys } from '../hooks/use-hotkeys';
+import { resetChartHistoryCacheForTest } from '../lib/chart-history';
+import { resetEscCancelArm } from '../lib/esc-cancel-arm';
+import { IntradayChart } from './intraday-chart';
+
+const stock = { exchange: 'TSE', code: '2330', security_type: 'STK', target_code: '', name: '台積電', limit_up: 1100, limit_down: 900, reference: 1000, day_trade: 'Yes' };
+
+const noop = () => {};
+function Screen() {
+    useHotkeys({ onOpenPalette: noop, onAfterCancelAll: noop });
+    return <IntradayChart contract={stock as never} />;
+}
+
+let root: Root;
+// 兩下 Esc 的間隔由測試決定，電腦忙碌時不會超過 0.6 秒的判斷
+let now: number;
+
+beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+    localStorage.clear();
+    resetChartHistoryCacheForTest();
+    resetEscCancelArm();
+    now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<Screen />));
+});
+afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label);
+const settings = () => document.querySelector<HTMLButtonElement>('button[title^="顯示設定"]')!;
+const click = (node: HTMLElement) => act(async () => {
+    node.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    node.focus();
+    node.click();
+});
+const esc = async () => {
+    now += 100;
+    await act(async () => {
+        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+};
+const hints = () => m.notify.mock.calls.filter(c => c[0]?.title === '再按一次 Esc 全部刪單').length;
+// 沒有東西可關之後：第一下跳提示，第二下全部刪單
+async function expectPlainDoubleEsc() {
+    const before = hints();
+    await esc();
+    expect(hints()).toBe(before + 1);
+    expect(m.cancelAll).not.toHaveBeenCalled();
+    await esc();
+    expect(m.cancelAll).toHaveBeenCalledOnce();
+}
+
+it('顯示設定沒開：連按兩下 Esc 照常全部刪單，第一下跳提示', async () => {
+    await expectPlainDoubleEsc();
+});
+
+it('顯示設定開著：Esc 關閉浮層，不跳提示；接著連按兩下才全部刪單', async () => {
+    await click(settings());
+    expect(button('美國線')).toBeDefined();
+    await esc();
+    expect(button('美國線')).toBeUndefined();
+    expect(hints()).toBe(0);
+    expect(m.cancelAll).not.toHaveBeenCalled();
+    await expectPlainDoubleEsc();
+});
+
+it('焦點在浮層裡的按鈕：Esc 一樣只關閉浮層', async () => {
+    await click(settings());
+    await click(button('美國線')!);
+    await esc();
+    expect(button('美國線')).toBeUndefined();
+    expect(hints()).toBe(0);
+    expect(m.cancelAll).not.toHaveBeenCalled();
+});

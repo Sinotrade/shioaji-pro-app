@@ -7,6 +7,7 @@ import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUID
 import { Check, ChevronDown, Lock } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
+import { useEscClose } from '../hooks/use-esc-close';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import {
@@ -293,6 +294,8 @@ function TwOrderTicket({
         document.addEventListener('mousedown', onDown);
         return () => document.removeEventListener('mousedown', onDown);
     }, [acctMenuOpen]);
+    // Esc 關帳戶選單，這一下不算進雙擊 Esc 全部刪單（UX-KEY-1）
+    useEscClose(() => setAcctMenuOpen(false), acctMenuOpen);
 
     // any order-parameter change de-arms the split confirm step.
     // `price` is deliberately NOT a dep: the live-quote autofill mutates it
