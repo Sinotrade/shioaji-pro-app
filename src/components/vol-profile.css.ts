@@ -37,6 +37,19 @@ export const ratioBuy = style({
     transition: 'width 0.3s',
 });
 
+// 統計少了一段時的一行說明（新樣式照 UI-KIT-1 用設計變數）
+export const note = style({
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: vars.space[3],
+    padding: `${vars.space[2]} ${vars.space[5]}`,
+    color: vars.color.warning,
+    fontSize: vars.fontSize[2],
+    borderBottom: `1px solid ${vars.color.border}`,
+    flexShrink: 0,
+});
+
 export const list = style({
     flex: 1,
     minHeight: 0,
