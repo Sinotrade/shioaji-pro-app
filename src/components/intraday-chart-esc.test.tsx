@@ -9,15 +9,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({ notify: vi.fn(), cancelAll: vi.fn(async () => {}) }));
 vi.mock('lightweight-charts', async () => (await import('./chart-session.test-harness')).lwMock());
 vi.mock('../lib/stream', async (orig) => (await import('./chart-session.test-harness')).streamMock(await orig<object>()));
-vi.mock('../lib/shioaji', () => ({
-    fetchKbars: async () => ({ datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] }),
+// 歷史資料直接回空的：真的 chart-history 拿到空結果會再查一次流量，測試不對外連線
+vi.mock('../lib/chart-history', () => ({
+    fetchChartHistory: async () => ({ datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] }),
+    nextChartHistoryRevision: () => 1,
 }));
+vi.mock('../lib/shioaji', () => ({}));
 vi.mock('../hooks/use-us-snapshot', () => ({ useUsSnapshot: () => undefined }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: () => undefined }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, cancelAllOrders: m.cancelAll }));
 vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({ escCancelAll: true }) }));
 import { useHotkeys } from '../hooks/use-hotkeys';
-import { resetChartHistoryCacheForTest } from '../lib/chart-history';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { layerOpen } from '../lib/shortcuts/guards';
 import { IntradayChart } from './intraday-chart';
@@ -46,7 +48,6 @@ beforeEach(async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
     localStorage.clear();
-    resetChartHistoryCacheForTest();
     resetEscCancelArm();
     now = 10_000;
     vi.spyOn(performance, 'now').mockImplementation(() => now);

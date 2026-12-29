@@ -36,6 +36,8 @@ vi.mock('../lib/shioaji', () => ({
 }));
 vi.mock('../lib/us/us-api', () => ({ placeUsOrder: m.place, usErrorText: String }));
 vi.mock('../lib/us/us-trading-state', () => ({ observeUsTrade: vi.fn() }));
+// 美股面板會訂閱並輪詢停牌：測試不對外連線
+vi.mock('../lib/us/us-halts', () => ({ useUsHalt: () => null, usHaltLabel: () => '' }));
 vi.mock('../hooks/use-us-snapshot', async importOriginal => ({ ...(await importOriginal<object>()), useUsSnapshot: () => null }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, cancelAllOrders: m.cancelAll }));
 vi.mock('../lib/bracket', () => ({ ensureBracketHost: vi.fn(), registerBracket: vi.fn(), registrationFailureText: String, validateBracketRequest: () => null }));
