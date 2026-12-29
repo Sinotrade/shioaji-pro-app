@@ -1,6 +1,6 @@
-// src/hooks/use-panel-esc.ts — 面板裡常駐狀態的 Esc（例：下單面板亮起的確認鈕）
+// src/hooks/use-panel-esc.ts — 面板裡常駐狀態的 Esc（下單面板亮起的確認鈕、當日走勢的顯示設定與時段選單）
 //
-// 這類狀態不是蓋在最上層的視窗，不登記 useEscClose：登記了整個 App 的 Esc 都先被它吃掉，
+// 這類狀態不是蓋在最上層的視窗（當日走勢的浮層點別的面板不會關），不登記 useEscClose：登記了整個 App 的 Esc 都先被它吃掉，
 // 雙擊 Esc 全部刪單要多按一下、閃電下單的 Esc 解除與 K 線圖的 Esc 畫圖操作失效（UX-KEY-1，自選清單 #558 同一個理由）。
 // 只在這下 Esc 是給這個面板時處理並 preventDefault，use-hotkeys 就不把它算進雙擊 Esc 全部刪單：
 // 焦點在面板裡；或焦點掉到 <body>（macOS 的 WKWebView 點按鈕不給焦點）而且最後一次操作還在面板裡。

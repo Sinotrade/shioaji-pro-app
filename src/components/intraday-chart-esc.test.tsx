@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // 開了「雙擊 Esc 全部刪單」時，當日走勢的顯示設定（樣式／Y 軸／量能／線寬）與時段選單：按 Esc 先關閉浮層，
 // 這一下不算進連按兩下（UX-KEY-1）。用真的 DOM 與真的 use-hotkeys；沒有東西可關時，連按兩下照常全部刪單。
+// 浮層點別的面板不會關：最後一次操作在別的面板時不收這下 Esc，連按兩下仍是兩下。
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -18,6 +19,7 @@ vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({ escCancelAll: true }) 
 import { useHotkeys } from '../hooks/use-hotkeys';
 import { resetChartHistoryCacheForTest } from '../lib/chart-history';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
+import { layerOpen } from '../lib/shortcuts/guards';
 import { IntradayChart } from './intraday-chart';
 
 const stock = { exchange: 'TSE', code: '2330', security_type: 'STK', target_code: '', name: '台積電', limit_up: 1100, limit_down: 900, reference: 1000, day_trade: 'Yes' };
@@ -27,7 +29,12 @@ const future = { exchange: 'TAIFEX', code: 'TXFR1', security_type: 'FUT', target
 const noop = () => {};
 function Screen({ contract = stock }: { contract?: object }) {
     useHotkeys({ onOpenPalette: noop, onAfterCancelAll: noop });
-    return <IntradayChart contract={contract as never} />;
+    return (
+        <>
+            <IntradayChart contract={contract as never} />
+            <button>別的面板</button>
+        </>
+    );
 }
 
 let root: Root;
@@ -59,9 +66,10 @@ const button = (label: string) => [...document.querySelectorAll<HTMLButtonElemen
 const settings = () => document.querySelector<HTMLButtonElement>('button[title^="顯示設定"]')!;
 const sessionChip = () => document.querySelector<HTMLButtonElement>('button[title^="時段："]')!;
 const sessionMenu = () => document.querySelector('[role="menu"]');
-const click = (node: HTMLElement) => act(async () => {
+// 真的點選會先送 pointerdown；可取得焦點的按鈕再拿到焦點
+const click = (node: HTMLElement, { focus = true } = {}) => act(async () => {
     node.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    node.focus();
+    if (focus) node.focus();
     node.click();
 });
 const esc = async () => {
@@ -113,4 +121,33 @@ it('時段選單開著：Esc 關閉選單，不跳提示；接著連按兩下才
     expect(hints()).toBe(0);
     expect(m.cancelAll).not.toHaveBeenCalled();
     await expectPlainDoubleEsc();
+});
+
+// 浮層點別的面板不會關（背景層只蓋住走勢圖那一格）。留著的浮層不能用掉別的面板的 Esc：
+// 第一下就跳提示，表示這一下沒有被 preventDefault，閃電下單的 Esc 解除（看 defaultPrevented）也照常
+it('顯示設定開著、最後一次點選在別的面板：浮層留著，連按兩下 Esc 照常全部刪單，快捷鍵不被擋', async () => {
+    await click(settings());
+    await click(button('別的面板')!);
+    expect.soft(layerOpen()).toBe(false);
+    await expectPlainDoubleEsc();
+    expect(button('美國線')).toBeDefined();
+});
+
+it('時段選單開著、最後一次點選在別的面板：選單留著，連按兩下 Esc 照常全部刪單，快捷鍵不被擋', async () => {
+    await act(async () => root.render(<Screen contract={future} />));
+    await click(sessionChip());
+    await click(button('別的面板')!);
+    expect.soft(layerOpen()).toBe(false);
+    await expectPlainDoubleEsc();
+    expect(sessionMenu()).not.toBeNull();
+});
+
+it('焦點在 <body>、最後一次點選在顯示設定鈕（macOS 的 WKWebView 點按鈕不給焦點）：Esc 一樣只關閉浮層', async () => {
+    await click(settings(), { focus: false });
+    expect(document.activeElement).toBe(document.body);
+    expect(button('美國線')).toBeDefined();
+    await esc();
+    expect(button('美國線')).toBeUndefined();
+    expect(hints()).toBe(0);
+    expect(m.cancelAll).not.toHaveBeenCalled();
 });
