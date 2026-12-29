@@ -9,6 +9,8 @@ import type { ContractInfo } from '../lib/types/contract';
 
 const m = vi.hoisted(() => ({
     notify: vi.fn(), cancelAll: vi.fn(async () => {}), future: vi.fn(), stock: vi.fn(), place: vi.fn(), confirm: vi.fn(),
+    // 原本選的期貨帳戶還在不在名單裡（#763：不在時不自動換，顯示「請選擇帳戶」）
+    futuresPicked: true,
     accounts: [
         { account_type: 'F', broker_id: 'BR', account_id: '0000001', signed: true, person_id: '', username: '測試一號' },
         { account_type: 'F', broker_id: 'BR', account_id: '0000002', signed: true, person_id: '', username: '測試二號' },
@@ -16,7 +18,7 @@ const m = vi.hoisted(() => ({
     ],
 }));
 vi.mock('../lib/account-store', () => {
-    const state = () => ({ accounts: m.accounts, selectedStock: null, selectedFutures: m.accounts[0], selectedIntl: m.accounts[2], loaded: true });
+    const state = () => ({ accounts: m.accounts, selectedStock: null, selectedFutures: m.futuresPicked ? m.accounts[0] : null, selectedIntl: m.accounts[2], loaded: true });
     return { useAccounts: state, getAccountState: state, selectAccount: vi.fn(), subscribeAccounts: () => () => {} };
 });
 vi.mock('../lib/account-tradable', () => ({ canTrade: (a: { signed: boolean }) => a.signed }));
@@ -48,6 +50,7 @@ vi.mock('../lib/price-sync', () => ({ usePickedPrice: () => null }));
 vi.mock('../lib/allocation', () => ({ allocateByRatio: (t: number, w: number[]) => w.map(() => t), loadAllocPresets: () => [], saveAllocPreset: () => [], deleteAllocPreset: () => [] }));
 import { useHotkeys } from '../hooks/use-hotkeys';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
+import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
 import { OrderTicket } from './order-ticket';
 
 const fut = { code: 'TMF', name: 'TMF', security_type: 'FUT', exchange: 'TAIFEX', reference: 100 } as unknown as ContractInfo;
@@ -74,6 +77,7 @@ let now: number;
 
 beforeEach(() => {
     vi.clearAllMocks();
+    m.futuresPicked = true;
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     localStorage.clear();
     resetEscCancelArm();
@@ -246,5 +250,24 @@ describe('美股下單面板', () => {
         await click(button(/^別的面板$/)!);
         await expectPlainDoubleEsc();
         expect(exec().textContent).toContain('確認買進 AAPL');
+    });
+});
+
+// 放最後：這個案例會記下伺服器模式，不影響前面的案例
+describe('原本的帳戶不在名單（#763，顯示「請選擇帳戶」）', () => {
+    it('打開帳戶選單按 Esc：只關選單，不跳提示；接著連按兩下才全部刪單', async () => {
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as never);
+        m.futuresPicked = false;
+        await render();
+        const prompt = document.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+        expect(prompt.textContent).toContain('請選擇帳戶');
+        expect(exec()).toBeUndefined();
+        await click(prompt);
+        expect(menuItems()).toHaveLength(2);
+        await esc();
+        expect(menuItems()).toHaveLength(0);
+        expect(hints()).toBe(0);
+        expect(m.cancelAll).not.toHaveBeenCalled();
+        await expectPlainDoubleEsc();
     });
 });
