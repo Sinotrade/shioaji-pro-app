@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
 import { useEscClose } from '../hooks/use-esc-close';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
+import { usePanelEsc } from '../hooks/use-panel-esc';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import {
     type AllocPreset,
@@ -296,6 +297,13 @@ function TwOrderTicket({
     }, [acctMenuOpen]);
     // Esc 關帳戶選單，這一下不算進雙擊 Esc 全部刪單（UX-KEY-1）
     useEscClose(() => setAcctMenuOpen(false), acctMenuOpen);
+    // 確認鈕亮著（含分倉）：Esc 取消確認，這一下不算進雙擊 Esc 全部刪單。
+    // 亮著的確認鈕是面板裡常駐的狀態，只在這下 Esc 是給下單面板時處理，不登記 useEscClose（見 use-panel-esc.ts）
+    const bodyRef = useRef<HTMLDivElement>(null);
+    usePanelEsc(bodyRef, armed || splitArmed, () => {
+        setArmed(false);
+        setSplitArmed(false);
+    });
 
     // any order-parameter change de-arms the split confirm step.
     // `price` is deliberately NOT a dep: the live-quote autofill mutates it
@@ -943,7 +951,7 @@ function TwOrderTicket({
     }
 
     return (
-        <div className={styles.body}>
+        <div className={styles.body} ref={bodyRef}>
                 {(activeAccount || canPick) && (
                     <div className={styles.chipRow} ref={chipRef}>
                         <button

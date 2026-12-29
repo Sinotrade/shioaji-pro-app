@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// 開了「雙擊 Esc 全部刪單」時，下單面板的帳戶選單：按 Esc 先關閉，
+// 開了「雙擊 Esc 全部刪單」時，下單面板的帳戶選單與亮起的確認鈕：按 Esc 先關閉或取消確認，
 // 這一下不算進連按兩下（UX-KEY-1）。用真的 DOM 與真的 use-hotkeys；沒有東西可關時，連按兩下照常全部刪單。
 import { act } from 'react';
 import '../test/server-mode-confirmed';
@@ -86,6 +86,8 @@ afterEach(async () => {
 });
 
 const render = (contract: ContractInfo = fut) => act(async () => root.render(<Screen contract={contract} />));
+const button = (re: RegExp) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => re.test(b.textContent ?? ''));
+const exec = () => button(/^(買進下單|確認買進)/)!;
 const chip = () => document.querySelector<HTMLButtonElement>('button[title^="下單帳號"]')!;
 const menuItems = () => [...document.querySelectorAll('button')].filter(b => /測試.號/.test(b.textContent ?? ''));
 // 真的點選：pointerdown、mousedown，可取得焦點的按鈕拿到焦點，再觸發 click
@@ -135,5 +137,72 @@ describe('台股下單面板', () => {
         expect(hints()).toBe(0);
         expect(m.cancelAll).not.toHaveBeenCalled();
         await expectPlainDoubleEsc();
+    });
+
+    it('確認鈕亮著：Esc 取消確認，不跳提示、不刪單、不送單；接著連按兩下才全部刪單', async () => {
+        await render();
+        await click(exec());
+        expect(exec().textContent).toContain('確認買進');
+        await esc();
+        expect(exec().textContent).toBe('買進下單');
+        expect(hints()).toBe(0);
+        expect(m.cancelAll).not.toHaveBeenCalled();
+        expect(m.future).not.toHaveBeenCalled();
+        await expectPlainDoubleEsc();
+    });
+
+    it('分倉的確認鈕亮著：Esc 取消確認，不跳提示', async () => {
+        await render();
+        await click(button(/多帳戶分倉/)!);
+        await click(button(/^分倉買進/)!);
+        expect(button(/^確認分倉買進/)).toBeDefined();
+        await esc();
+        expect(button(/^確認分倉買進/)).toBeUndefined();
+        expect(button(/^分倉買進/)).toBeDefined();
+        expect(hints()).toBe(0);
+        expect(m.future).not.toHaveBeenCalled();
+    });
+
+    it('確認鈕亮著時又打開帳戶選單：一下 Esc 只關選單，再一下才取消確認', async () => {
+        await render();
+        await click(exec());
+        await click(chip());
+        expect(menuItems()).toHaveLength(2);
+        await esc();
+        expect(menuItems()).toHaveLength(0);
+        expect(exec().textContent).toContain('確認買進');
+        await esc();
+        expect(exec().textContent).toBe('買進下單');
+        expect(hints()).toBe(0);
+        expect(m.cancelAll).not.toHaveBeenCalled();
+    });
+
+    it('焦點在面板的輸入框：Esc 一樣取消確認', async () => {
+        await render();
+        await click(exec());
+        await click(document.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!);
+        expect(exec().textContent).toContain('確認買進');
+        await esc();
+        expect(exec().textContent).toBe('買進下單');
+        expect(hints()).toBe(0);
+    });
+
+    it('焦點在 <body>、最後一次點選在確認鈕（macOS 的 WKWebView 點按鈕不給焦點）：Esc 取消確認', async () => {
+        await render();
+        await click(exec(), { focus: false });
+        expect(document.activeElement).toBe(document.body);
+        expect(exec().textContent).toContain('確認買進');
+        await esc();
+        expect(exec().textContent).toBe('買進下單');
+        expect(hints()).toBe(0);
+    });
+
+    it('確認鈕亮著、最後一次點選在別的面板：Esc 不取消確認，連按兩下照常全部刪單', async () => {
+        await render();
+        await click(exec());
+        await click(button(/^別的面板$/)!);
+        await expectPlainDoubleEsc();
+        expect(exec().textContent).toContain('確認買進');
+        expect(m.future).not.toHaveBeenCalled();
     });
 });
