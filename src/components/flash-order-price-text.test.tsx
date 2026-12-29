@@ -1,7 +1,7 @@
 import '../test/mock-order-reconciliation';
 import '../test/server-mode-confirmed';
-// 閃電下單價梯的價格：畫面照商品的跳動單位寫小數位；點價、掛觸價、拖曳改價、刪單傳出去的是數值，
-// 不從畫面文字換算。格子一律用 data-side／data-trigger 與第幾列找，不看文字。送單、改單、刪單全部是 mock
+// 閃電下單價梯的價格：畫面照商品的跳動單位寫小數位（跳動小於 0.01 的刻意維持兩位，見 ladderPriceDecimals）；
+// 點價、掛觸價、拖曳改價、刪單傳出去的是數值，不從畫面文字換算。格子一律用 data-side／data-trigger 與第幾列找，不看文字。送單、改單、刪單全部是 mock
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createElement } from 'react';
@@ -45,10 +45,10 @@ const TXO = [{ min: 0, max: 10, tick: 0.1 }, { min: 10, max: 50, tick: 0.5 }, { 
 const LADDERS: { name: string; contract: ContractInfo; prices: number[]; texts: string[] }[] = [
     { name: '跳動 0.0001、低於 500（匯率期貨）', contract: fut('XEFR1', 0.0001),
         prices: [1.0824, 1.0823, 1.0822, 1.0821, 1.082, 1.0819, 1.0818],
-        texts: ['1.0824', '1.0823', '1.0822', '1.0821', '1.0820', '1.0819', '1.0818'] },
+        texts: ['1.08', '1.08', '1.08', '1.08', '1.08', '1.08', '1.08'] },
     { name: '跳動 0.0001、高於 500', contract: fut('ZZAR1', 0.0001),
         prices: [612.3403, 612.3402, 612.3401, 612.34, 612.3399, 612.3398, 612.3397],
-        texts: ['612.3403', '612.3402', '612.3401', '612.3400', '612.3399', '612.3398', '612.3397'] },
+        texts: ['612.34', '612.34', '612.34', '612.34', '612.34', '612.34', '612.34'] },
     { name: '跳動 0.05、低於 500（個股期級距表）', contract: fut('CCFR1', 0.05, { tick_rule: 'stock_fut', underlying_kind: 'S' }),
         prices: [45.2, 45.15, 45.1, 45.05, 45, 44.95, 44.9],
         texts: ['45.20', '45.15', '45.10', '45.05', '45.00', '44.95', '44.90'] },
@@ -214,22 +214,23 @@ describe('價梯的文字照商品的跳動單位', () => {
         expect(cells(r, 'data-trigger', 'buy')[0]!.props.title).toContain(`成交價 ≥ ${texts[0]} 時`);
     });
 
-    it('級距表還沒到：照合約的跳動單位，到了以後重畫', async () => {
+    it('級距表還沒到：文字和修改前相同，到了以後照跳動單位重畫', async () => {
         clearTickBands();
-        const contract = fut('ZZCR1', 0.001, { tick_rule: 'late' });
-        const r = await mount(contract, [1.503, 1.502, 1.501, 1.5, 1.499, 1.498, 1.497]);
-        expect(priceText(r, 0)).toBe('1.503');
-        await act(async () => { setTickBands('late', [{ min: 0, max: null, tick: 0.0001 }]); });
-        expect(priceText(r, 0)).toBe('1.5003');
+        const r = await mount(fut('ZZCR1', 0.05, { tick_rule: 'late' }), [2345.2, 2345.15, 2345.1, 2345.05, 2345, 2344.95, 2344.9]);
+        expect([0, 1, 4].map(i => priceText(r, i))).toEqual(['2,345.2', '2,345.15', '2,345']);
+        await act(async () => { setTickBands('late', [{ min: 0, max: null, tick: 0.05 }]); });
+        expect([0, 1, 4].map(i => priceText(r, i))).toEqual(['2,345.20', '2,345.15', '2,345.00']);
     });
 
-    it('現價不在畫面上時，「現價」按鈕的小數位和價梯相同', async () => {
-        const { contract, prices } = LADDERS[0]!;
+    it.each([
+        { name: '匯率期貨維持兩位', ladder: LADDERS[0]!, close: 1.1021, expected: '▲ 現價 1.10' },
+        { name: '電子期照跳動單位', ladder: LADDERS[3]!, close: 2684.5, expected: '▲ 現價 2,684.50' },
+    ])('現價不在畫面上時，「現價」按鈕的小數位和價梯相同：$name', async ({ ladder: { contract, prices }, close, expected }) => {
         const r = await mount(contract, prices);
         await act(async () => { r.root.findAll(n => n.type === 'button' && String(n.props.title).startsWith('自動跟隨現價中'))[0]!.props.onClick(); });
-        m.close = 1.1021;
+        m.close = close;
         await act(async () => { r.update(createElement(FlashOrder, { contract, trades: [], positions: [] })); });
-        expect(text(button(r, '現價'))).toBe('▲ 現價 1.1021');
+        expect(text(button(r, '現價'))).toBe(expected);
     });
 });
 

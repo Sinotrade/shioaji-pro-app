@@ -39,7 +39,7 @@ vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => SIM, refre
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useTradingLive: () => true, useQuote: () => undefined }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: { tick: { close: '48300', volume: 1 } }, snapshot: undefined, book: undefined }) }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
-vi.mock('../lib/utils/ticksize', async (orig) => ({ ...(await orig<object>()), roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
+vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 import { addTrigger, getTriggers, startTriggerEngine } from '../lib/trigger-engine';
 import { FlashOrder } from './flash-order';
 import { OrderSwitchBar, OrderSwitchBody, useOrderSwitch, type OrderView } from './order-switch';

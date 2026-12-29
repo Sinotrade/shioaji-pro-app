@@ -19,7 +19,7 @@ vi.mock('../lib/shioaji', () => ({ cancelOrder: mocks.cancel,
 vi.mock('../lib/trade', () => ({ notify: mocks.notify, placeQuickOrder: mocks.place, placeStockExitByShares: mocks.stockExit }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
-vi.mock('../lib/utils/ticksize', async (orig) => ({ ...(await orig<object>()), roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
+vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 import { FlashOrder } from './flash-order';
 it('real FlashOrder switches ownership, cancels only selected trades, and captures the order account', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

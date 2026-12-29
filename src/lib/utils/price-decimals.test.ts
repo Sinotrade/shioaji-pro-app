@@ -6,7 +6,7 @@ import type { ContractBase, ContractInfo } from '../types/contract';
 vi.mock('../shioaji', () => ({ fetchTickBands: () => new Promise(() => {}) })); // 不連線：級距表由測試灌
 import { clearTickBands, setTickBands } from '../tick-bands';
 import { fmtPrice } from './format';
-import { priceDecimals } from './price-decimals';
+import { ladderPriceDecimals, priceDecimals } from './price-decimals';
 
 const of = (security_type: string, extra: Partial<ContractInfo> = {}) => ({ code: 'X', exchange: 'TAIFEX', target_code: null, security_type, ...extra }) as unknown as ContractBase;
 const show = (contract: ContractBase, price: number) => fmtPrice(price, priceDecimals(contract, price));
@@ -62,5 +62,32 @@ describe('priceDecimals', () => {
     it('個股期依級距表：500、2500 兩個分界', () => {
         const contract = of('FUT', { tick: 1, tick_rule: 'stock_fut', underlying_kind: 'S' });
         expect([9.5, 45.05, 99.9, 499.5, 500, 2499, 2500].map(p => show(contract, p))).toEqual(['9.50', '45.05', '99.90', '499.50', '500', '2,499', '2,500']);
+    });
+});
+
+describe('ladderPriceDecimals（閃電價梯）', () => {
+    const ladder = (contract: ContractBase, price: number) => fmtPrice(price, ladderPriceDecimals(contract, price));
+
+    it.each([0.0001, 0.001, 0.005, 0.0099])('期貨、選擇權跳 %s（小於 0.01）：維持 fmtPrice 的預設，不補小數位', tick => {
+        for (const contract of [of('FUT', { tick }), of('OPT', { tick })]) {
+            expect([1.0821, 1.1, 612.1, 612.3456].map(p => ladder(contract, p))).toEqual(['1.08', '1.10', '612.1', '612.35']);
+        }
+    });
+
+    it.each([0.01, 0.05, 0.2, 1])('跳 %s（0.01 以上，剛好 0.01 也算）：和報價板同一條規則', tick => {
+        const contract = of('FUT', { tick });
+        for (const p of [9.5, 45.1, 612.1, 2345.1, 23286]) expect(ladder(contract, p)).toBe(show(contract, p));
+        expect(ladder(of('FUT', { tick: 0.01 }), 612.1)).toBe('612.10');
+    });
+
+    it('跳動單位取不到或級距表還沒到：維持 fmtPrice 的預設；到了以後看那個價位的跳動', () => {
+        for (const contract of [of('FUT'), of('FUT', { tick: 0 }), of('FUT', { tick: 0.05, tick_rule: 'late' })]) expect(ladder(contract, 2345.1)).toBe('2,345.1');
+        setTickBands('late', [{ min: 0, max: 1000, tick: 0.0001 }, { min: 1000, max: null, tick: 0.05 }]);
+        expect([612.1, 2345.1].map(p => ladder(of('FUT', { tick: 0.05, tick_rule: 'late' }), p))).toEqual(['612.1', '2,345.10']);
+    });
+
+    it('台股的跳動都在 0.01 以上：和報價板相同', () => {
+        const stock = of('STK', { code: '2454', exchange: 'TSE' });
+        for (const p of [9.51, 499.5, 500, 1205]) expect(ladder(stock, p)).toBe(show(stock, p));
     });
 });

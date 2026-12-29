@@ -73,7 +73,7 @@ import type { Account, AccountedPosition } from '../lib/types/portfolio';
 import { fmtClock, fmtCompactInt, fmtInt, fmtNum, fmtPrice, fmtSigned, fmtStockLots } from '../lib/utils/format';
 import { clampLotQuantity, CREDIT_TEXT, creditLabel, isOddLot, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT } from '../lib/odd-lot';
 import { triggerCreditFields, triggerCreditText } from '../lib/trigger-credit';
-import { priceDecimals } from '../lib/utils/price-decimals';
+import { ladderPriceDecimals } from '../lib/utils/price-decimals';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import { contractMarket, hasMarketLevel, isWarrantContract } from '../lib/contract-market';
 import { MARKET_ROW_NO_DATA, marketRowTitle } from '../lib/market-order-text';
@@ -831,7 +831,7 @@ function FlashOrderTw({
     const centerPrice = last ?? lotLast;
     // 選擇權夜盤不知道漲跌停：0＝不限制（#659）
     const { up: limitUp, down: limitDown, reference: sessionRef } = useSessionValues(contract);
-    const priceText = (p: number) => fmtPrice(p, priceDecimals(contract, p));
+    const priceText = (p: number) => fmtPrice(p, ladderPriceDecimals(contract, p));
     // 價格欄寬看這個商品最長的價格，不看畫面上的列：捲動時欄位不會在游標下移動
     const priceChars = Math.max(...[limitUp, limitDown, sessionRef, last].map(p => (p ? priceText(p).length : 0)));
 
