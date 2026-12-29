@@ -1,5 +1,5 @@
 // src/lib/chart-bucket-anchor.test.ts — N 分 K 從開盤起算（#421）：台指期日盤／夜盤（跨午夜）、
-// 股票（含收盤定盤寬限）、美股各盤別、日盤較長的期貨退回整點，以及 aggregate／即時 K 棒／成交標記對得起來。
+// 股票（含收盤定盤寬限）、美股各盤別、日盤較長的期貨，以及 aggregate／即時 K 棒／成交標記對得起來。
 
 import { describe, expect, it } from 'vitest';
 import { anchoredBarTime, bucketAnchorKind } from './chart-bucket-anchor';
@@ -34,20 +34,21 @@ function layout(bars: Candle[], minutes: number, kind: Parameters<typeof anchore
 describe('bucketAnchorKind', () => {
     const txf = { security_type: 'FUT' as const, category: 'TXF', root: 'TXF' };
     it('clock (default) → null for every market', () => {
-        expect(bucketAnchorKind('clock', 'FUT', txf)).toBeNull();
-        expect(bucketAnchorKind('clock', 'STK', { security_type: 'STK' })).toBeNull();
-        expect(bucketAnchorKind('clock', 'US', { security_type: 'STK' })).toBeNull();
+        expect(bucketAnchorKind('clock', 'FUT')).toBeNull();
+        expect(bucketAnchorKind('clock', 'STK')).toBeNull();
+        expect(bucketAnchorKind('clock', 'US')).toBeNull();
     });
     it('session → the kind for index futures, stocks and US', () => {
-        expect(bucketAnchorKind('session', 'FUT', txf)).toBe('FUT');
-        expect(bucketAnchorKind('session', 'OPT', { security_type: 'OPT', category: 'TXO' })).toBe('OPT');
-        expect(bucketAnchorKind('session', 'STK', { security_type: 'STK' })).toBe('STK');
-        expect(bucketAnchorKind('session', 'IND', { security_type: 'IND' })).toBe('IND');
-        expect(bucketAnchorKind('session', 'US_ALL', { security_type: 'STK' })).toBe('US_ALL');
+        expect(bucketAnchorKind('session', 'FUT')).toBe('FUT');
+        expect(bucketAnchorKind('session', 'OPT')).toBe('OPT');
+        expect(bucketAnchorKind('session', 'STK')).toBe('STK');
+        expect(bucketAnchorKind('session', 'IND')).toBe('IND');
+        expect(bucketAnchorKind('session', 'US_ALL')).toBe('US_ALL');
     });
-    it('session → null (clock) for long-day futures/options (FX, gold, oil: 08:45–16:15)', () => {
-        expect(bucketAnchorKind('session', 'FUT', { security_type: 'FUT', category: 'RHF', root: 'RHF' })).toBeNull();
-        expect(bucketAnchorKind('session', 'FUT', { security_type: 'FUT', underlying_kind: 'C' })).toBeNull();
+    it('long-day futures count from their own opening and stop at 16:15', () => {
+        const at = (s: string, kind: 'FUT_LONG' | 'FUT_TOPIX') => hm(anchoredBarTime(kind, t(`2026-10-14T${s}:00`), 60));
+        expect([at('08:46', 'FUT_LONG'), at('13:50', 'FUT_LONG'), at('16:10', 'FUT_LONG')]).toEqual(['09:45', '14:45', '16:15']);
+        expect([at('08:01', 'FUT_TOPIX'), at('16:10', 'FUT_TOPIX'), at('17:26', 'FUT_TOPIX')]).toEqual(['09:00', '16:15', '18:25']);
     });
 });
 

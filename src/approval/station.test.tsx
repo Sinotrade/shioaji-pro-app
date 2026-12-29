@@ -53,6 +53,8 @@ const push = (next: Request | null) =>
         mocks.emit();
     });
 const tick = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
+// 畫出後要等 700 ms（加上兩個 frame）才能核准
+const ready = () => tick(800);
 const button = (label: string) =>
     [...document.querySelectorAll('button')].find((node) => node.textContent?.startsWith(label))!;
 const text = () => document.body.textContent ?? '';
@@ -114,13 +116,13 @@ describe('核可頁：Agent Station', () => {
         expect(responses()).toEqual([['agent_approval_respond', { stageToken: 't1', decision: 'denied' }]]);
         // 下一筆完整的單不受影響
         await push(order('t2'));
-        await tick(600);
+        await ready();
         expect(button('核准').disabled).toBe(false);
     });
 
     it('換筆後焦點在卡片標題，排隊數更新不搶焦點', async () => {
         await open(order('t1', 1, 2));
-        await tick(600);
+        await ready();
         button('核准').focus();
         await push(order('t2', 2, 2));
         expect(document.activeElement!.textContent).toBe('買進CCFI6');
@@ -129,23 +131,23 @@ describe('核可頁：Agent Station', () => {
         expect(document.activeElement).toBe(button('顯示技術細節'));
     });
 
-    it('畫出來後回報 shown；600 ms 內不能核准；以 stageToken 回覆', async () => {
+    it('畫出來後回報 shown；700 ms 內不能核准；以 stageToken 回覆', async () => {
         await open(order('t1'));
         expect(mocks.calls[0]).toEqual(['agent_approval_shown', { stageToken: 't1' }]);
         expect(button('核准').disabled).toBe(true);
-        await tick(599);
+        await tick(699);
         expect(button('核准').disabled).toBe(true);
         expect(button('拒絕').disabled).toBe(false);
-        await tick(1);
+        await tick(101);
         await act(async () => button('核准').click());
         expect(responses()).toEqual([
             ['agent_approval_respond', { stageToken: 't1', decision: 'approved' }],
         ]);
     });
 
-    it('換到下一筆：按鈕重新掛載、失去焦點，要再等 600 ms', async () => {
+    it('換到下一筆：按鈕重新掛載、失去焦點，要再等 700 ms', async () => {
         await open(order('t1', 1, 2));
-        await tick(600);
+        await ready();
         const first = button('核准');
         first.focus();
         expect(document.activeElement).toBe(first);
@@ -157,7 +159,7 @@ describe('核可頁：Agent Station', () => {
         expect(second.disabled).toBe(true);
         await act(async () => second.click());
         expect(responses()).toEqual([]);
-        await tick(600);
+        await ready();
         expect(second.disabled).toBe(false);
         await act(async () => button('拒絕').click());
         expect(responses()[0]![1]).toEqual({ stageToken: 't2', decision: 'denied' });
@@ -165,7 +167,7 @@ describe('核可頁：Agent Station', () => {
 
     it('按住 Enter 的重複按鍵不算核准', async () => {
         await open(order('t1'));
-        await tick(600);
+        await ready();
         const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
         button('核准').dispatchEvent(held);
         expect(held.defaultPrevented).toBe(true);
@@ -221,7 +223,7 @@ describe('核可頁：Agent Station 的內容', () => {
 
     it('省略倉別時寫明未指定，仍可核准', async () => {
         await open(futures({ octype: undefined }));
-        await tick(600);
+        await ready();
         expect(text()).toContain('未指定（自動）');
         expect(text()).not.toContain('新倉');
         expect(button('核准').disabled).toBe(false);
@@ -229,13 +231,13 @@ describe('核可頁：Agent Station 的內容', () => {
 
     it('單裡的帳戶不同：停用核准', async () => {
         await open({ ...order('t1'), accountId: 'F:F002000:7654321' });
-        await tick(600);
+        await ready();
         expect(button('核准').disabled).toBe(true);
     });
 
     it('不認得的環境不可顯示成模擬環境，也不能核准', async () => {
         await open({ ...order('t1'), environment: 'staging' });
-        await tick(600);
+        await ready();
         expect(text()).toContain('staging');
         expect(text()).not.toContain('模擬環境');
         expect(button('核准').disabled).toBe(true);
@@ -257,20 +259,21 @@ describe('核可頁：舊 AI Agent 面板照舊', () => {
 
     it('看不懂的內容照舊可以核准，不套用 Station 的檢查', async () => {
         await open({ ...fixtures.place!, payload: { futures_order: { stop: 1 } } });
+        await ready();
         expect(text()).not.toContain('不能核准');
         expect(button('核准').disabled).toBe(false);
     });
 
-    it('立刻可核准、立刻倒數、用 id 回覆，不回報 shown', async () => {
+    it('立刻倒數、不必等回報就可核准、用 id 回覆，不回報 shown', async () => {
         await open(fixtures.place!);
         expect(text()).toContain('codex-a1b2c3');
         expect(text()).not.toContain('Agent Station');
         expect(text()).toContain('且須在 15 秒內完成');
-        expect(button('核准').disabled).toBe(false);
         expect(document.activeElement).toBe(document.body);
         expect(document.querySelector('[tabindex], [aria-live]')).toBeNull();
         await tick(1_000);
         expect(text()).toContain('未回應將於 14 秒後自動拒絕');
+        expect(button('核准').disabled).toBe(false);
         await act(async () => button('核准').click());
         expect(mocks.calls).toEqual([
             ['agent_approval_respond', { id: 'approval-preview-place_order', approved: true }],

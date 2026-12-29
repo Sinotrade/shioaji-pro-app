@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLiveSnapshots } from '../hooks/use-live-snapshots';
 import { pickUnderlying, useStockCatalog } from '../hooks/use-stock-catalog';
 import { primeContract } from '../lib/contracts-cache';
+import { watchlistErrorNotice } from '../lib/watchlist-confirm';
 import {
     fetchSnapshots,
     fetchWarrants,
@@ -292,14 +293,8 @@ export function WarrantPanel({
                                                             }),
                                                         )
                                                         .catch((error) =>
-                                                            notify({
-                                                                kind: 'err',
-                                                                title: '加入自選失敗',
-                                                                body:
-                                                                    error instanceof Error
-                                                                        ? error.message
-                                                                        : String(error),
-                                                            }),
+                                                            notify(watchlistErrorNotice(error, '加入自選',
+                                                                error instanceof Error ? error.message : String(error))),
                                                         );
                                                 }}
                                             >

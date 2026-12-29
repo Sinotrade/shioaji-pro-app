@@ -328,11 +328,11 @@ describe('個股看板（成對兩行）', () => {
             expect(queryCalls.some((c) => c.key.startsWith('night-ohl:') && c.enabled)).toBe(false);
         });
 
-        it('日盤到 16:15 的匯率期貨照日盤，不補夜盤', () => {
+        it('日盤到 16:15 的匯率期貨補 17:25 起的夜盤', () => {
             display = { quote: { tick: { ...dayTick, close: '31.55', price_chg: '0.05', open: '31.5', high: '31.6', low: '31.45' } } };
             queryCalls.length = 0;
             renderTxf(undefined, { ...TXF, code: 'RHFR1', underlying_kind: 'E', reference: 31.5, limit_up: 34.65, limit_down: 28.35 });
-            expect(queryCalls.some((c) => c.key.startsWith('night-ohl:') && c.enabled)).toBe(false);
+            expect(queryCalls.filter((c) => c.enabled).map((c) => c.key)).toContain(`night-ohl:RHFR1:${wallClockToUtc('2026-10-20T17:25:00')}:open`);
         });
 
         it('K 線切到僅日盤時照日盤，不抓夜盤', () => {

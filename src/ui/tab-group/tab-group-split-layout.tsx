@@ -96,8 +96,9 @@ export function TabGroupSplitLayout<G extends string, T extends string>(p: TabGr
             activeDragTabId: drag.activeDrag?.tabId ?? null,
             hoveredTabInsertion: drag.hoveredTabInsertion,
             onFocusGroup: focusGroup,
+            cancelTabDrag: drag.cancelTabDrag,
         }),
-        [p.focusedGroupId, p.layout.type, drag.activeDrag, drag.hoveredTabInsertion, focusGroup],
+        [p.focusedGroupId, p.layout.type, drag.activeDrag, drag.hoveredTabInsertion, focusGroup, drag.cancelTabDrag],
     );
 
     const hovered = drag.hoveredDropTarget;

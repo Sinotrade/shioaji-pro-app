@@ -8,6 +8,13 @@ const base: AccountedPosition = { id: 1, code: '2330', direction: 'Buy', quantit
 const fill: PositionFill = { key: 'fill', tradeId: 'order', account, code: '2330', action: 'Buy', quantity: 100, price: 120, ts: 1789000000, condition: 'Cash', openClose: '', daytradeShort: false };
 
 describe('position projection', () => {
+    it('a fill leaves no more shares in doubt than the row has', () => {
+        const row = { ...base, quantity: 5000, doubtful: 3000 };
+        const sell = (quantity: number) => applyPositionFill([row], { ...fill, action: 'Sell', quantity }, 1, 110)![0];
+        expect(sell(1000)).toMatchObject({ quantity: 4000, doubtful: 3000 });
+        expect(sell(3000)).toMatchObject({ quantity: 2000, doubtful: 2000 });
+    });
+
     it('projects a confirmed cash day-trade short immediately and covers it with later cash buys', () => {
         const short = { ...fill, action: 'Sell' as const, daytradeShort: true, quantity: 2000 };
         const opened = applyPositionFill([], short, 1)!;

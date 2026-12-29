@@ -1,6 +1,6 @@
-// src/lib/custom-worker.ts — sandbox for validating user indicator code.
-// Runs off the main thread so an infinite loop can be killed by terminate()
-// from custom-indicators.ts instead of freezing the UI.
+// src/lib/custom-worker.ts — runs user indicator code, for the chart and for
+// validation. Always started by isolated-worker.ts (no network, no access to
+// the app); custom-compute.ts terminates it when a run takes too long.
 
 import { runCustom, type BarsInput } from './custom-runtime';
 

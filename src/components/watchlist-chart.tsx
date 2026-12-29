@@ -3,7 +3,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { useOnScreen, queueVisibleLoad } from '../hooks/use-visible-load';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { contractLinkKey } from '../lib/contract-key';
-import { hasNightSession, isUsChartTrade, sessionKindOf, supportsSessionSplit, type SessionKind } from '../lib/intraday-session';
+import { isUsChartTrade, sessionKindOf, type SessionKind } from '../lib/intraday-session';
 import { quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { getApiBase } from '../lib/runtime';
 import type { ContractInfo } from '../lib/types/contract';
@@ -25,7 +25,7 @@ const KEEP = 6 * 1140;
 // 重試成功的查詢版本：切走再切回來沿用它，不會又拿到快取裡失敗的那次
 const revisions = new Map<string, number>();
 
-function tradeBar(trade: SseTick | SseIndexQuote, kind: SessionKind, longDay: boolean) {
+function tradeBar(trade: SseTick | SseIndexQuote, kind: SessionKind) {
     if (!trade.date || !trade.time || ('simtrade' in trade && trade.simtrade)) return;
     const us = 'us' in trade ? trade.us : undefined;
     // 美股的 time 只到秒，整分後幾毫秒的成交會算進前一分鐘：改用毫秒時間
@@ -33,7 +33,7 @@ function tradeBar(trade: SseTick | SseIndexQuote, kind: SessionKind, longDay: bo
     if (us && (!isUsChartTrade(us.session, t) || us.updatesLast === false)) return;
     const close = Number(trade.close);
     if (!Number.isFinite(t) || !(close > 0)) return;
-    const time = liveMinute(kind, t, longDay);
+    const time = liveMinute(kind, t);
     const value = (n: unknown) => Number(n) || 0;
     return time ? { time, close, open: value(trade.open), high: value(trade.high), low: value(trade.low) } : undefined;
 }
@@ -84,7 +84,6 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
     const target = contract.target_code ?? '';
     const request = `${target}|${retries}`;
     const kind = sessionKindOf(contract);
-    const longDay = hasNightSession(kind) && !supportsSessionSplit(contract);
     useEffect(() => {
         // 行情 store 換伺服器、換月後還留著前一個來源的最後一筆，不能接到新的走勢上
         if (server || (previous.current !== undefined && previous.current !== target)) {
@@ -129,7 +128,7 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
     useEffect(() => {
         // 開始查才累積：當下的最後一筆先接上，歷史回來前的成交也不漏
         if (started !== request || !trade || stale.has(trade)) return;
-        const now = tradeBar(trade, kind, longDay);
+        const now = tradeBar(trade, kind);
         if (!now) return;
         const { time, close, open, high, low } = now;
         setLive(prev => {
@@ -138,14 +137,14 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
             let { bars, sessions } = prev;
             const old = sessions.at(-1);
             if (!old || old.open !== open || old.high !== high || old.low !== low) {
-                const same = old && sessionStart(kind, old.time, longDay) === sessionStart(kind, time, longDay);
+                const same = old && sessionStart(kind, old.time) === sessionStart(kind, time);
                 sessions = [...(same ? sessions.slice(0, -1) : sessions.slice(-11)), { time, open, high, low }];
             }
             if (last?.time !== time) bars = [...bars.slice(1 - KEEP), { time, open: close, high: close, low: close, close, volume: 0 }];
             else if (last.close !== close) bars = [...bars.slice(0, -1), { ...last, close, high: Math.max(last.high, close), low: Math.min(last.low, close) }];
             return bars === prev.bars && sessions === prev.sessions ? prev : { bars, sessions };
         });
-    }, [trade, kind, longDay, request, started]);
+    }, [trade, kind, request, started]);
     const bars = useMemo(() => {
         if (!visible) return [];
         const base = Array.isArray(history) ? history : [];
@@ -164,19 +163,19 @@ const CardChart = memo(function CardChart({ contract, trade, visible, server, ..
             setHistory(undefined);
             setRetries(n => n + 1);
         }} />} />;
-    return <Plot {...plot} bars={bars} sessions={plot.daily ? live.sessions : nothing.sessions} kind={kind} longDay={longDay} loading={!history} />;
+    return <Plot {...plot} bars={bars} sessions={plot.daily ? live.sessions : nothing.sessions} kind={kind} loading={!history} />;
 });
 
-const Plot = memo(function Plot({ bars, sessions, kind, longDay, session, reference, trend, daily, solid, loading }: Omit<Props, 'contract' | 'trade'> & {
-    bars: Candle[]; sessions: SessionPrices[]; kind: ReturnType<typeof sessionKindOf>; longDay: boolean; loading: boolean;
+const Plot = memo(function Plot({ bars, sessions, kind, session, reference, trend, daily, solid, loading }: Omit<Props, 'contract' | 'trade'> & {
+    bars: Candle[]; sessions: SessionPrices[]; kind: ReturnType<typeof sessionKindOf>; loading: boolean;
 }) {
-    const { day, night, full } = chartPoints(kind, daily ? [] : bars, session, longDay);
-    const candles = daily ? dailyBars(kind, bars, session, longDay, sessions).slice(-5) : [];
+    const { day, night, full } = chartPoints(kind, daily ? [] : bars, session);
+    const candles = daily ? dailyBars(kind, bars, session, sessions).slice(-5) : [];
     const prices = daily ? candles.flatMap(b => [b.low, b.high]) : [...night, ...day].map(p => p.close);
     if (!prices.length) return loading ? <AsyncStatus phase="loading" text="載入走勢…" /> : <AsyncStatus phase="empty" text={daily && bars.length ? '日 K 資料不足' : '尚無成交'} />;
     const last = prices[prices.length - 1]!;
     // 夜盤開始後，畫面上的漲跌是夜盤的；日盤的走勢要和日盤自己的參考價比
-    const own = session === 'day' ? dayLineReference(kind, bars, longDay) : undefined;
+    const own = session === 'day' ? dayLineReference(kind, bars) : undefined;
     const base = own ?? reference;
     const low = Math.min(...prices, base || last);
     const high = Math.max(...prices, base || last);
@@ -185,7 +184,7 @@ const Plot = memo(function Plot({ bars, sessions, kind, longDay, session, refere
     const stroke = own === undefined ? solid ? 'currentColor' : vars.color[trend] : tone(last - (own || prices[0]!));
     const axis: AxisLabel[] = daily ? candles.map((b, i) => [new Date(b.time * 1000).toISOString().slice(5, 10),
         (i + 0.5) / candles.length, 0.5, i === 0 || i === candles.length - 1 ? 0 : i * 2 === candles.length - 1 ? 1 : 2])
-        : timeAxis(kind, session, longDay);
+        : timeAxis(kind, session);
     return <>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={css.plot} aria-label={daily ? '日 K' : '當日分時'}>
             {full && !daily && <rect x={nightEnd * 100} width={(dayStart - nightEnd) * 100} height="100" fill="currentColor" opacity=".12" />}

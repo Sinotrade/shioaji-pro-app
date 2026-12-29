@@ -68,9 +68,9 @@ export interface ApprovalSource {
     client: string;
 }
 
-// 換到下一筆後，這段時間內核准鈕不能按（Rust 也會擋），避免連點或按住
-// Enter 核准到還沒看過的單。
-const APPROVE_GUARD_MS = 600;
+// Station 的單回報顯示後，Rust 在這段時間內不收核准；頁面也等到那時才開放，
+// 另外還要滿足 ApproveButton 對所有核可的 700 ms。
+const STATION_GUARD_MS = 600;
 // Station 的倒數剩這麼多秒時改用警示色
 const EXPIRING_SECONDS = 5;
 
@@ -390,12 +390,76 @@ export interface ApprovalViewProps {
     request: ApprovalRequest;
     remaining: number | null;
     busy: boolean;
-    // Station：這一筆已顯示滿 600 ms，可以核准
+    // Station：這一筆已回報顯示滿 600 ms，Rust 會收核准
     approveReady?: boolean;
     error: string | null;
     detailOpen: boolean;
     onToggleDetail: () => void;
     onRespond: (approved: boolean) => void;
+}
+
+const APPROVE_GUARD_MS = 700;
+const MAX_GUARD_MS = 2_000;
+
+// 以 request.id 重新掛載，換筆時同步清掉上一筆的焦點與可按狀態。
+function ApproveButton({
+    request, busy, blocked, remaining, onRespond,
+}: Pick<ApprovalViewProps, 'request' | 'busy' | 'remaining' | 'onRespond'> & { blocked: boolean }) {
+    const ref = useRef<HTMLButtonElement>(null);
+    const [ready, setReady] = useState(false);
+
+    useEffect(() => {
+        const button = ref.current!;
+        let timer: number;
+        let rect: DOMRect | undefined;
+        let lastMove = 0;
+        let deadline = 0;
+
+        const guard = () => {
+            const next = button.getBoundingClientRect();
+            if (rect && next.left === rect.left && next.top === rect.top) return;
+            const now = performance.now();
+            // 位置穩定後才算新一輪，連續縮放不能一直延後解鎖。
+            if (!rect || now - lastMove >= APPROVE_GUARD_MS) deadline = now + MAX_GUARD_MS;
+            rect = next;
+            lastMove = now;
+            if (now >= deadline) return;
+            setReady(false);
+            window.clearTimeout(timer);
+            const delay = Math.min(APPROVE_GUARD_MS, deadline - now);
+            timer = window.setTimeout(() => setReady(true), delay);
+        };
+        // 第一個 frame 在繪製前，等下一個 frame 再開始計時。
+        let frame = requestAnimationFrame(() => {
+            frame = requestAnimationFrame(() => {
+                guard();
+                window.addEventListener('resize', guard);
+            });
+        });
+        return () => {
+            cancelAnimationFrame(frame);
+            window.clearTimeout(timer);
+            window.removeEventListener('resize', guard);
+        };
+    }, []);
+
+    const disabled = !ready || blocked || busy || remaining === 0;
+    return (
+        <button
+            ref={ref}
+            className={styles.approveBtn}
+            disabled={disabled}
+            aria-disabled={disabled}
+            onKeyDown={(event) => {
+                if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+            }}
+            onClick={() => onRespond(true)}
+        >
+            {request.kind === 'auto_session'
+                ? '授權本次 Auto 並送出'
+                : (APPROVE_LABEL[request.operation] ?? '核准')}
+        </button>
+    );
 }
 
 export function ApprovalView({
@@ -526,18 +590,14 @@ export function ApprovalView({
                 >
                     拒絕
                 </button>
-                <button
-                    className={styles.approveBtn}
-                    disabled={busy || remaining === 0 || !approveReady || !!station?.problem}
-                    onKeyDown={
-                        source && ((event) => { if (event.repeat) event.preventDefault(); })
-                    }
-                    onClick={() => onRespond(true)}
-                >
-                    {request.kind === 'auto_session'
-                        ? '授權本次 Auto 並送出'
-                        : (APPROVE_LABEL[request.operation] ?? '核准')}
-                </button>
+                <ApproveButton
+                    key={request.id}
+                    request={request}
+                    busy={busy}
+                    blocked={!approveReady || !!station?.problem}
+                    remaining={remaining}
+                    onRespond={onRespond}
+                />
             </div>
             <div className={styles.hint}>
                 只有你現在確實要讓這個 Agent 送出上述交易時才核准。
@@ -751,7 +811,7 @@ function ApprovalApp({ preview }: { preview: ApprovalRequest | null }) {
             .then(() => {
                 if (!current) return;
                 setShownToken(stageToken);
-                timer = setTimeout(() => setReadyToken(stageToken), APPROVE_GUARD_MS);
+                timer = setTimeout(() => setReadyToken(stageToken), STATION_GUARD_MS);
             })
             .catch(() => {
                 if (current) void refresh(0);

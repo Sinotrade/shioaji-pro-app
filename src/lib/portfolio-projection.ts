@@ -143,7 +143,8 @@ export function applyPositionFill(rows: AccountedPosition[], fill: PositionFill,
             if (!futures) {
                 const m = marked(p);
                 return [{ ...m, quantity: q, pnl: m.pnl * q / p.quantity,
-                    ...('yd_quantity' in m ? { yd_quantity: Math.min(m.yd_quantity, q) } : {}) }];
+                    ...('yd_quantity' in m ? { yd_quantity: Math.min(m.yd_quantity, q) } : {}),
+                    ...(m.doubtful ? { doubtful: Math.min(m.doubtful, q) } : {}) }];
             }
             const m = marked(p);
             const lots = rowLots(m);

@@ -65,10 +65,13 @@ it('lay-out sends with the account captured before confirmation and shows it', a
     expect(m.future.mock.calls.every(c => c[2] === accounts[0])).toBe(true);
 });
 it.each([true, false, undefined])('grid accepts an unsigned account only when simulation=%s (#228)', async simulation => {
-    if (simulation !== undefined) observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
+    learn(simulation ?? false);
+    if (simulation === undefined) forgetServerInfo(''); // temporary loss after /info, independent of test order
     h.accounts[0]!.signed = false;
     await render();
-    await act(async () => { await btn('鋪 ').props.onClick(); });
+    const submit = simulation === true ? btn('鋪 ') : btn('請選擇帳戶');
+    expect(submit.props.disabled).toBe(simulation !== true);
+    await act(async () => { await submit.props.onClick(); });
     if (simulation === true) {
         expect(m.future).toHaveBeenCalledTimes(5);
         expect(m.future.mock.calls.every(c => c[2] === accounts[0])).toBe(true);
@@ -120,6 +123,24 @@ it('follow stops and notifies when its account becomes unusable', async () => {
     expect(m.future).not.toHaveBeenCalled();
     expect(operationNotice(m.notify, '鋪單跟隨已停止')).toMatchObject({ title: '鋪單跟隨已停止' });
     expect(text(btn('動態跟隨'))).toBe('動態跟隨現價');
+});
+
+// 不重送結果不明的單（sessionStart）以 08:45、15:00 換時段，跟隨不能跑得比它久：日盤較長的商品也照這兩個時刻停（#703）
+it.each([
+    ['黃金 15:00', { code: 'TGFL6', category: 'TGF', underlying_kind: 'C' }, '2026-12-22T14:59:53', true],
+    ['東證 08:45', { code: 'TJFL6', category: 'TJF', underlying_kind: 'I' }, '2026-12-22T08:44:53', true],
+    ['東證 08:00', { code: 'TJFL6', category: 'TJF', underlying_kind: 'I' }, '2026-12-22T07:59:53', false],
+])('follow stops where every futures contract does: %s', async (_, product, start, stops) => {
+    vi.setSystemTime(new Date(`${start}+08:00`));
+    await act(async () => { view = create(createElement(GridTicket, { contract: { ...contract, ...product } as ContractInfo, trades: [] })); });
+    await act(async () => { btn('解鎖鋪單').props.onClick(); });
+    await act(async () => { learn(true); btn('動態跟隨現價').props.onClick(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_500); });
+    expect(text(btn('動態跟隨'))).toContain('動態跟隨中');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+    if (!stops) { expect(text(btn('動態跟隨'))).toContain('動態跟隨中'); return; }
+    expect(text(btn('動態跟隨'))).toBe('動態跟隨現價');
+    expect(operationNotice(m.notify, '鋪單跟隨已停止')).toMatchObject({ body: expect.stringContaining('交易時段已經換了') });
 });
 
 it('follow refills respect the risk kill switch', async () => {
@@ -264,4 +285,12 @@ it('follow sends nothing more when the mode is lost during a cycle, and lays the
     await relist();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_600); });
     expect(sent).toEqual([99, 98, 97, 96, 95]);
+});
+
+it('disables grid orders and starting follow without a selection (#762)', async () => {
+    learn(false);
+    m.selected = 'gone';
+    await render();
+    expect(btn('動態跟隨現價').props.disabled).toBe(true);
+    expect(btn('請選擇帳戶').props.disabled).toBe(true);
 });

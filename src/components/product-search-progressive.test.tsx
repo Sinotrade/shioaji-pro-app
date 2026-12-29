@@ -56,6 +56,7 @@ import * as watchStyles from './watchlist.css';
 import { ProductBadge } from './product-badge';
 import { optionText, resultDetail, resultMeta, resultNarrowMonth } from './search-surface.css';
 import type { ContractInfo } from '../lib/types/contract';
+import { WatchlistWriteError } from '../lib/watchlist-confirm';
 import {
     activeText, DEBOUNCE, escape, forget, future, hostChildren, input, key, kinds, listbox, optionNodes, render, row,
     rowCode, rowParts, rowText, searchLimit, searchOptionsFor, stock, text, unmountAll, warrant,
@@ -787,6 +788,15 @@ it.each(['click', 'Enter'] as const)('Watchlist %s新增失敗保留文字，可
     await act(async () => key(view, 'Enter'));
     expect(submit).toHaveBeenCalledTimes(2);
     expect(input(view).props.value).toBe('');
+    expect(text(view.root)).not.toContain('加入自選失敗');
+});
+
+it('Watchlist 加入沒收到回應：不說失敗，請使用者核對', async () => {
+    const { view } = render('watchlist', { submitHandler: async () => { throw new WatchlistWriteError('unconfirmed', 'x'); } });
+    const session = await start(view);
+    await act(async () => session.resolve([stock]));
+    await act(async () => key(view, 'Enter'));
+    expect(text(view.root)).toContain('加入自選結果未確認');
     expect(text(view.root)).not.toContain('加入自選失敗');
 });
 

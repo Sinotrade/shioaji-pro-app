@@ -76,6 +76,7 @@ import { trackFocusedPanel } from './lib/shortcuts/guards';
 import { useHoldingsSource } from './hooks/use-holdings-source';
 import { useWatchlist } from './hooks/use-watchlist';
 import { isExpiredMember } from './lib/watchlist-expired';
+import { onListRenamed } from './lib/watchlist-sync';
 import { markWorkspaceVisible } from './lib/frontend-ready';
 import { trackActivity } from './lib/activity';
 import { registerAgentAppCommandHost } from './lib/agent-app-command';
@@ -131,6 +132,7 @@ import {
     takeRetiredPanelCount,
     RETIRED_US_PANEL_NOTICE,
     withBlockSessionConfig,
+    withWallListRenamed,
     type SessionConfigPatch,
     type Block,
     type BlockType,
@@ -1714,6 +1716,24 @@ function MainApp() {
     useEffect(() => {
         workspaceHistory.settle(workspace);
     }, [workspaceHistory, workspace]);
+    // 清單改名後 id 會變：目前版面、版面庫與復原紀錄裡綁著舊清單的走勢牆跟著改
+    useEffect(() => onListRenamed(({ from, to }, elsewhere) => {
+        const follow = (w: Workspace) => withWallListRenamed(w, from, to);
+        workspaceHistory.rewrite(workspaceRef.current, follow);
+        const current = follow(workspaceRef.current);
+        if (current !== workspaceRef.current) {
+            workspaceRef.current = current;
+            setWorkspace(current);
+            // 在另一個視窗改的名由那個視窗存檔，不拿這個視窗的版面去蓋
+            if (!elsewhere) saveWorkspace(current);
+        }
+        const saved = profilesRef.current.map((p) => ({ ...p, workspace: follow(p.workspace) }));
+        if (saved.some((p, i) => p.workspace !== profilesRef.current[i]!.workspace)) {
+            profilesRef.current = saved;
+            setProfiles(saved);
+            if (!elsewhere) saveProfiles(saved);
+        }
+    }), [workspaceHistory]);
     const workspaceUndo = workspaceHistory.peek(workspace);
     const undoWorkspaceChange = useCallback(() => {
         const result = workspaceHistory.pop(workspaceRef.current);

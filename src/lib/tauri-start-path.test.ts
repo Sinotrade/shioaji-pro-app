@@ -5,11 +5,11 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const native = vi.hoisted(() => ({ invoke: vi.fn(), execute: vi.fn(), fetch: vi.fn(), readTextFile: vi.fn() }));
+const native = vi.hoisted(() => ({ invoke: vi.fn(), execute: vi.fn(), fetch: vi.fn(), readTextFile: vi.fn(), stat: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }));
 vi.mock('@tauri-apps/plugin-shell', () => ({ Command: { sidecar: () => ({ execute: native.execute }) } }));
 vi.mock('@tauri-apps/plugin-http', () => ({ fetch: native.fetch }));
-vi.mock('@tauri-apps/plugin-fs', () => ({ readTextFile: native.readTextFile, exists: async () => false }));
+vi.mock('@tauri-apps/plugin-fs', () => ({ readTextFile: native.readTextFile, stat: native.stat, exists: async () => false }));
 vi.mock('@tauri-apps/api/path', () => ({ homeDir: async () => '/home', join: async (...p: string[]) => p.join('/') }));
 vi.mock('./runtime', async importOriginal => ({ ...await importOriginal<object>(), isTauri: true }));
 vi.mock('./trade', () => ({ notify: vi.fn() }));
@@ -39,6 +39,7 @@ beforeEach(() => {
     vi.setSystemTime(clock);
     vi.clearAllMocks();
     native.readTextFile.mockResolvedValue('');
+    native.stat.mockImplementation(async () => ({ mtime: new Date() }));
     storage.clear();
     vi.stubGlobal('window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
     // probeFetch retries https through the webview fetch: never hit the network
@@ -78,6 +79,21 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 const calls = (cmd: string) => native.invoke.mock.calls.filter(c => c[0] === cmd).map(c => c[1]);
 
 describe('serverStart start path', () => {
+    it('masks legacy capture before slicing the startup tail', async () => {
+        vi.useFakeTimers();
+        const output = 'PYAPI/A923456789/10.0.0.1/_ code: 403' + '.'.repeat(3972);
+        native.readTextFile.mockResolvedValue(output);
+        const invoke = native.invoke.getMockImplementation()!;
+        native.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) =>
+            cmd === 'spawn_server' ? { pid: 777, credentialRevision: 'native-revision' } : invoke(cmd, args));
+        const starting = tauri.serverStart(settings);
+        await vi.waitFor(() => expect(calls('spawn_server')).toHaveLength(1));
+        await vi.advanceTimersByTimeAsync(3000); // process_alive is throttled to 1.5 seconds
+        const result = await starting;
+        expect(result.output).toContain('code: 403');
+        expect(result.output).not.toMatch(/456789|10\.0\.0\.1/);
+    });
+
     it('reads Pro stdout/stderr capture after startup failure when SDK 1.7.9 also announces daily logs', async () => {
         vi.useFakeTimers();
         const output = 'Shioaji server log: /home/.shioaji/logs/server-21322/server.<UTC date>.log\nError: Sign data is timeout.';
@@ -107,8 +123,27 @@ describe('serverStart start path', () => {
         });
     });
 
-    it('a sidecar that dies during login is classified from its log', async () => {
+    it('ignores a previous capture when the new sidecar could not open its log', async () => {
         vi.useFakeTimers();
+        native.stat.mockResolvedValue({ mtime: new Date(Date.now() - 2001) });
+        native.readTextFile.mockResolvedValue('Error: Authentication failed');
+        const invoke = native.invoke.getMockImplementation()!;
+        native.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) =>
+            cmd === 'spawn_server' ? { pid: 777, credentialRevision: 'native-revision' } : invoke(cmd, args));
+        const starting = tauri.serverStart(settings);
+        await vi.waitFor(() => expect(calls('spawn_server')).toHaveLength(1));
+        await vi.advanceTimersByTimeAsync(3000);
+        expect((await starting).error).toMatchObject({ kind: 'sidecar_exited', lastLines: [] });
+        expect(native.readTextFile).not.toHaveBeenCalled();
+    });
+
+    it.each(['current mtime', 'stat denied', 'whole-second mtime'])('a sidecar that dies during login is classified from its log (%s)', async (scenario) => {
+        vi.useFakeTimers();
+        if (scenario === 'stat denied') native.stat.mockRejectedValue(new Error('fs:allow-stat denied'));
+        if (scenario === 'whole-second mtime') {
+            vi.setSystemTime(clock + 750);
+            native.stat.mockResolvedValue({ mtime: new Date(clock) });
+        }
         native.readTextFile.mockResolvedValue('INFO starting\nERROR Failed to initialize server state: Authentication failed: auth rejected');
         const invoke = native.invoke.getMockImplementation()!;
         native.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) =>

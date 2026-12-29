@@ -60,6 +60,36 @@ it('a chart uses the values of the session it draws, whatever the time is', () =
     expect(windowValues(TXF, start('2026-12-22T15:00:00')).reference).toBe(28000);
 });
 
+it('values of another day are not used: the snapshot of the drawn session decides, otherwise unknown', () => {
+    const win = (from: string, to: string, night = false) => ({ start: Date.parse(`${from}Z`) / 1000, end: Date.parse(`${to}Z`) / 1000, night });
+    const day = win('2026-12-22T09:00:00', '2026-12-22T13:30:00');
+    // 12/23 08:15, a stock: the contract already carries the values of 12/23
+    const c = { ...STOCK, reference: 2145, limit_up: 2355, limit_down: 1935, update_date: '2026-12-23' } as ContractInfo;
+    const snap = (datetime: string, close: number, change_price: number) => ({ datetime, close, change_price });
+    expect(windowValues(c, day, { snapshot: snap('2026-12-22T14:30:00', 2145, -50) })).toEqual({ up: 0, down: 0, reference: 2195 });
+    expect(windowValues(c, day)).toEqual({ up: 0, down: 0, reference: null });
+    expect(windowValues(c, day, { snapshot: snap('2026-12-21T14:30:00', 2195, 10) })).toEqual({ up: 0, down: 0, reference: null });
+    const today = win('2026-12-23T09:00:00', '2026-12-23T13:30:00');
+    expect(windowValues(c, today, { snapshot: snap('2026-12-22T14:30:00', 2145, -50) })).toEqual({ up: 2355, down: 1935, reference: 2145 });
+    // ex-dividend: the reference is not the close of the day before
+    expect(windowValues({ ...c, reference: 2140 }, today, { snapshot: snap('2026-12-23T09:01:00', 2150, 10) }).reference).toBe(2140);
+    // futures at 14:55: the values were already replaced for the night, still dated 12/22
+    const futDay = win('2026-12-22T08:45:00', '2026-12-22T13:45:00');
+    expect(windowValues(TXF, futDay, { snapshot: snap('2026-12-22T13:44:59', 27900, 400) }, at('2026-12-22T14:50'))).toEqual({ up: 0, down: 0, reference: 27500 });
+    expect(windowValues(TXF, futDay, { snapshot: snap('2026-12-22T15:00:01', 27950, -50) }, at('2026-12-22T15:01'))).toEqual({ up: 0, down: 0, reference: null });
+    expect(windowValues(TXF, futDay, {}, at('2026-12-22T14:00')).reference).toBe(28000);
+    expect(windowValues(TXF, futDay, {}, at('2026-12-22T14:50')).reference).toBeNull();
+    // the last trade of that session is as good as its snapshot
+    const tick = { close: '27900', price_chg: '400', date: '2026-12-22', time: '13:44:59' };
+    expect(windowValues(TXF, futDay, { tick }, at('2026-12-22T14:50')).reference).toBe(27500);
+    // emerging stocks trade until 15:00
+    expect(windowValues(c, day, { snapshot: snap('2026-12-22T14:59:00', 2145, -50) }).reference).toBe(2195);
+    // the night of 12/22 belongs to 12/23
+    const night = win('2026-12-22T15:00:00', '2026-12-23T05:00:00', true);
+    expect(windowValues({ ...TXF, update_date: '2026-12-23' }, night).reference).toBe(28000);
+    expect(windowValues({ ...TXF, update_date: '2026-12-23' }, futDay).reference).toBeNull();
+});
+
 it('the session now started at the last 08:45 or 15:00', () => {
     expect(sessionStart(at('2026-12-22T14:59'))).toBe(at('2026-12-22T08:45'));
     expect(sessionStart(at('2026-12-22T15:00'))).toBe(at('2026-12-22T15:00'));

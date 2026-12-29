@@ -4,6 +4,7 @@
 // so a session's bar labels run (start, end] — e.g. TXF day session
 // 08:45–13:45 yields labels 08:46 … 13:45.
 
+import { FUTURES_HOURS, futuresKind, minuteText, NIGHT_CLOSE, type FuturesHours, type FuturesKind, type FuturesLike } from './futures-hours';
 import type { Region, SecurityType } from './types/contract';
 import { usChartSessionOf } from './us/us-chart-session';
 import { isUsRegularTrade, nyWallClockSec, usSessionFrame } from './us/us-quotes';
@@ -15,14 +16,24 @@ import { nowWallClockUtc } from './utils/kbars';
 // 'US_NIGHT' 21:00–04:00、盤前 'US_PRE' 04:00–09:30、盤後 'US_AFTER'
 // 16:00–20:00。
 export type UsSessionKind = 'US' | 'US_ALL' | 'US_PRE' | 'US_AFTER' | 'US_NIGHT';
-export type SessionKind = SecurityType | UsSessionKind;
+// 台股期貨、選擇權：FUT／OPT 是 08:45–13:45 的商品，日盤較長的另有自己的種類（futures-hours）
+export type SessionKind = SecurityType | FuturesKind | UsSessionKind;
 
 export function isUsSessionKind(kind: SessionKind): kind is UsSessionKind {
     return kind === 'US' || kind === 'US_ALL' || kind === 'US_PRE' || kind === 'US_AFTER' || kind === 'US_NIGHT';
 }
 
-export function sessionKindOf(c: { security_type: SecurityType; region?: Region | string }): SessionKind {
-    return c.region === 'US' ? 'US' : c.security_type;
+export function sessionKindOf(c: { security_type: SecurityType; region?: Region | string } & FuturesLike): SessionKind {
+    if (c.region === 'US') return 'US';
+    if (c.security_type !== 'FUT' && c.security_type !== 'OPT') return c.security_type;
+    const kind = futuresKind(c);
+    return kind === 'FUT' ? c.security_type : kind;
+}
+
+/** 期貨、選擇權這種時段的交易時間；其他商品沒有夜盤，回 undefined */
+export function futuresHoursOf(kind: SessionKind): FuturesHours | undefined {
+    if (kind === 'OPT') return FUTURES_HOURS.FUT;
+    return kind && kind in FUTURES_HOURS ? FUTURES_HOURS[kind as FuturesKind] : undefined;
 }
 
 /** 紐約牆鐘當 UTC 編碼的整數秒（美股圖表時間軸的「現在」） */
@@ -61,8 +72,8 @@ const H = 3600;
 const DAY = 86400;
 
 // The window containing (or, for pre-open 試撮 times, about to contain) a
-// bar/tick timestamp. Futures & options: day 08:45–13:45, night 15:00 to
-// next-day 05:00. Everything else (stocks, warrants, indices): 09:00–13:30.
+// bar/tick timestamp. Futures & options: the product's hours (futures-hours),
+// e.g. day 08:45–13:45, night 15:00 to next-day 05:00. Everything else (stocks, warrants, indices): 09:00–13:30.
 export function sessionWindowFor(
     secType: SessionKind,
     t: number,
@@ -84,15 +95,17 @@ export function sessionWindowFor(
         const f = usSessionFrame(secType === 'US_NIGHT' ? 'Overnight' : secType === 'US_PRE' ? 'PreMarket' : 'AfterHours', t);
         return { start: f.start, end: f.end, night: false };
     }
-    if (secType === 'FUT' || secType === 'OPT') {
-        if (tod <= 5 * H) {
-            return { start: d0 - DAY + 15 * H, end: d0 + 5 * H, night: true };
+    const hours = futuresHoursOf(secType);
+    if (hours) {
+        const at = (minute: number) => d0 + minute * 60;
+        if (t <= at(NIGHT_CLOSE)) {
+            return { start: at(hours.nightOpen) - DAY, end: at(NIGHT_CLOSE), night: true };
         }
-        // 05:00–13:45 → that day's day session (incl. 08:30 試撮 window)
-        if (tod <= 13.75 * H) {
-            return { start: d0 + 8.75 * H, end: d0 + 13.75 * H, night: false };
+        // 05:00 → day close: that day's day session (incl. 08:30 試撮 window)
+        if (t <= at(hours.dayClose)) {
+            return { start: at(hours.dayOpen), end: at(hours.dayClose), night: false };
         }
-        return { start: d0 + 15 * H, end: d0 + DAY + 5 * H, night: true };
+        return { start: at(hours.nightOpen), end: at(NIGHT_CLOSE) + DAY, night: true };
     }
     return { start: d0 + 9 * H, end: d0 + 13.5 * H, night: false };
 }
@@ -103,46 +116,15 @@ export const CLOSE_GRACE = 240;
 
 // 有夜盤的商品（期貨/選擇權）才有「日盤/夜盤」與「全盤/僅日盤」之分
 export function hasNightSession(secType: SessionKind): boolean {
-    return secType === 'FUT' || secType === 'OPT';
+    return futuresHoursOf(secType) !== undefined;
 }
 
-// 日盤到 16:15 的期/選（匯率、黃金等）— 用 underlying_kind（E=匯率、C=商品）
-// 判斷，舊合約快取沒帶時退回商品代碼。依期交所各契約規格頁與
-// taifex.com.tw/cht/2/stockLists（2026-12-22 核對）
-const LONG_DAY_ROOTS = new Set([
-    'RHF', 'RTF', 'XJF', 'XEF', 'XAF', 'XBF', // 匯率期貨
-    'RHO', 'RTO', // 匯率選擇權
-    'GDF', 'TGF', 'TGO', // 黃金期貨/選擇權
-    'TJF', // 日本東證期貨（08:00 開盤）
-]);
-// 標的是國外成分股、債券 ETF 的期貨與選擇權（元大美債 20 年 RZ 等）
-const LONG_DAY_ETF = /^(OA|OB|OJ|OK|OO|RX|RZ|SG|SI|SQ|UJ|UK|UR|US)[FO]$/;
-
-export interface SessionContractLike {
-    security_type: SecurityType;
-    underlying_kind?: string;
-    root?: string;
-    category?: string;
-}
-
-// 「日盤/夜盤」手動切換與 K 線「僅日盤」只開給日盤 08:45–13:45 的
-// 期/選（指數、個股類）— 日盤較長的商品用 13:45 截斷會丟掉下午的
-// K 棒，寧可不給切換
-export function supportsSessionSplit(c: SessionContractLike): boolean {
-    if (!hasNightSession(c.security_type)) return false;
-    const root = (c.root || c.category || '').toUpperCase();
-    if (root === 'BRF') return true; // 布蘭特原油：商品類，但 13:45 收盤
-    const kind = c.underlying_kind?.toUpperCase();
-    if (kind === 'E' || kind === 'C') return false;
-    return !LONG_DAY_ROOTS.has(root) && !LONG_DAY_ETF.test(root);
-}
-
-// 1 分 K label（minute-end）是否屬於日盤：期/選 08:45–13:45、其他
+// 1 分 K label（minute-end）是否屬於日盤：期/選照商品的日盤時間、其他
 // 09:00–13:30，label 區間 (start, end + CLOSE_GRACE]（收盤定盤併入）
 export function isDaySessionLabel(secType: SessionKind, label: number): boolean {
     const w = sessionWindowFor(secType, label);
     if (!w.night && label > w.start && label <= w.end) return true;
-    // 期貨 13:45 後的 label 在 sessionWindowFor 已歸夜盤框架 — 退回
+    // 期貨日盤收盤後的 label 在 sessionWindowFor 已歸夜盤框架 — 退回
     // grace 前的時點判斷是否仍屬剛收的日盤
     const p = sessionWindowFor(secType, label - CLOSE_GRACE);
     return !p.night && label > p.end && label <= p.end + CLOSE_GRACE;
@@ -206,13 +188,7 @@ export function normalizeIntradaySessionMode(v: IntradaySessionMode, us: boolean
 export function daySessionLabel(secType: SessionKind): string {
     // 取任一交易日 10:00 的日盤框架
     const w = sessionWindowFor(secType, 10 * H);
-    const hm = (t: number) => {
-        const tod = ((t % DAY) + DAY) % DAY;
-        return `${String(Math.floor(tod / H)).padStart(2, '0')}:${String(
-            Math.floor((tod % H) / 60),
-        ).padStart(2, '0')}`;
-    };
-    return `${hm(w.start)}–${hm(w.end)}`;
+    return `${minuteText(w.start / 60)}–${minuteText(w.end / 60)}`;
 }
 
 // 最近一段（含進行中/即將開始）指定種類的時段框架 — 手動模式下
@@ -322,7 +298,7 @@ export function isPastSession(
 ): boolean {
     const cur = sessionWindowFor(secType, now);
     if (win.start === cur.start) return false;
-    // 13:45 收盤到 15:00 夜盤開盤之間，剛收的日盤仍是「今天的時段」
+    // 日盤收盤到夜盤開盤之間（13:45–15:00、16:15–17:25），剛收的日盤仍是「今天的時段」
     // （合約參考價/漲跌停仍屬於它）
     if (
         !win.night &&
@@ -380,7 +356,7 @@ export function findKbarGap(
     secType: SessionKind,
     now: number,
 ): string | null {
-    if (secType !== 'FUT' && secType !== 'OPT' && secType !== 'IND') {
+    if (!hasNightSession(secType) && secType !== 'IND') {
         return null;
     }
     const HEAD_TOL = 240; // 開盤頭部容忍（發布延遲 1–2 分鐘屬正常）

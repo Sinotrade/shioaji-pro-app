@@ -1,5 +1,6 @@
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder } from '../lib/shared-order';
+import { AsyncStatus } from './async-status';
 import { RefreshButton } from './refresh-button';
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
@@ -45,7 +46,7 @@ import {
     type ManagedComboContract
 } from '../lib/shioaji';
 import { checkOrderAllowed } from '../lib/risk';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode, type AutoSendModePin } from '../lib/auto-send-mode';
 import { assertTradingLive, notify } from '../lib/trade';
@@ -192,6 +193,8 @@ export function ComboTicket() {
     const optPick = useOptionLegPick();
 
     const { selectedFutures } = useAccounts();
+    const waitingForMode = lastConfirmedMode() === undefined;
+    const accountPrompt = waitingForMode ? '帳戶載入中' : '請選擇帳戶';
     // 帳戶選擇改變就解除送單武裝（與下單面板一致），避免第二下送到新帳戶
     const selectedFuturesKey = selectedFutures
         ? `${selectedFutures.broker_id}-${selectedFutures.account_id}`
@@ -708,7 +711,7 @@ export function ComboTicket() {
 
     const doCancel = async (t: ComboTrade) => {
         try {
-            await cancelComboOrder(t.order);
+            await cancelComboOrder({ ...t.order, account: t.account ?? t.order.account ?? selectedFutures ?? undefined });
             notify({ kind: 'ok', title: '組合刪單已送出', body: t.order.id });
         } catch (e) {
             notify(isNoTradePermissionError(e) ? noTradePermissionNotice('組合刪單') : {
@@ -727,8 +730,12 @@ export function ComboTicket() {
     return (
         <div className={styles.body}>
             <div className={panel.refreshToolbar}>
-                <span role="status">{tradesQuery.error || '組合委託為查詢快照，成交／取消後請手動更新'}</span>
-                <RefreshButton label="更新組合委託" loading={tradesQuery.loading} onClick={() => void tradesQuery.refresh()} />
+                {selectedFutures ? (
+                    <>
+                        <span role="status">{tradesQuery.error || '組合委託為查詢快照，成交／取消後請手動更新'}</span>
+                        <RefreshButton label="更新組合委託" loading={tradesQuery.loading} onClick={() => void tradesQuery.refresh()} />
+                    </>
+                ) : <AsyncStatus phase={waitingForMode ? 'loading' : 'idle'} text={accountPrompt} />}
             </div>
             <div className={styles.fieldRow}>
                 <button
@@ -980,11 +987,12 @@ export function ComboTicket() {
 
             <button
                 className={styles.execBtn[armed ? 'armed' : action === 'Buy' ? 'buy' : 'sell']}
-                disabled={busy || !ready || !live}
+                disabled={busy || !ready || !live || !selectedFutures}
                 onClick={execute}
             >
                 {!live
                     ? '⚠ 行情或交易狀態未連線，暫停下單'
+                    : !selectedFutures ? accountPrompt
                     : busy
                       ? '傳送中…'
                       : armed
@@ -1008,7 +1016,7 @@ export function ComboTicket() {
                 />
                 <button
                     className={styles.seg[watchOn ? 'on' : 'off']}
-                    disabled={!ready || !watchPrice}
+                    disabled={!ready || !watchPrice || (!watchOn && !selectedFutures)}
                     title={`組合${action === 'Buy' ? '賣價跌至' : '買價漲至'}目標時自動送 IOC（最多 ${MAX_ATTEMPTS} 次，間隔 ${COOLDOWN_MS / 1000}s）`}
                     onClick={() => {
                         setAttempts(0);

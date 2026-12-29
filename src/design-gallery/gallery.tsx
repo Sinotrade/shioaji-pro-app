@@ -1,7 +1,7 @@
 // src/design-gallery/gallery.tsx — 元件總覽與「既有下單面板 vs 新元件重組」對照（只在開發頁用，不改既有畫面）
 
 import {
-    Bell, Check, ChevronDown, Columns2, Copy, Download, Ellipsis, Hand, Lock, Minus, Orbit, Pencil, Plus, RefreshCw, Search, Settings,
+    Bell, Check, ChevronDown, Columns2, Copy, Download, Ellipsis, Hand, Lock, Minus, Orbit, Pencil, Plus, RefreshCw, Rows2, Search, Settings,
     ShieldAlert, ShieldCheck, Sparkle, SquareTerminal, Star, Trash2,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -390,10 +390,20 @@ function ConvMenu({ onClose }: { onClose: () => void }) {
     );
 }
 
+// 改名：清空就回到自動標題
+function useConvTitles() {
+    const [custom, setCustom] = useState<Partial<Record<Conv, string>>>({});
+    return {
+        titleOf: (v: Conv) => custom[v] ?? CONVS[v].title,
+        rename: (v: Conv, label: string | null) => setCustom((p) => ({ ...p, [v]: label ?? undefined })),
+    };
+}
+
 function AgentStationTabsDemo({ narrow }: { narrow?: boolean }) {
     const [open, setOpen] = useState<Conv[]>(narrow ? ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'] : ['c1', 'c2', 'c3', 'c4']);
     const [active, setActive] = useState<Conv | null>('c1');
     const [mode, setMode] = useState<Perm>('manual');
+    const { titleOf, rename } = useConvTitles();
     const close = (v: Conv) => {
         const i = open.indexOf(v);
         const next = open.filter((x) => x !== v);
@@ -413,13 +423,18 @@ function AgentStationTabsDemo({ narrow }: { narrow?: boolean }) {
                 value={active}
                 onChange={setActive}
                 onClose={close}
+                onRename={rename}
+                onTabContextMenu={(v, { rename: startRename }) => [{ items: [
+                    { key: 'rename', label: '改名', icon: <Pencil className={c.icon.sm} />, onSelect: startRename },
+                    { key: 'move', label: '移到最前面', disabled: open[0] === v, onSelect: () => setOpen((p) => [v, ...p.filter((x) => x !== v)]) },
+                ] }]}
                 add={{ label: '新對話', onAdd: add }}
                 actions={active ? <ConvMenu onClose={() => close(active)} /> : undefined}
-                items={open.map((v) => ({ value: v, label: CONVS[v].title, icon: <ProvIcon prov={CONVS[v].prov} />, status: STATUS[v] }))}
+                items={open.map((v) => ({ value: v, label: titleOf(v), icon: <ProvIcon prov={CONVS[v].prov} />, status: STATUS[v] }))}
                 className={g.editorRoot}
                 panelClassName={g.editorPanel}
             >
-                <span>{active ? `「${CONVS[active].title}」的對話內容` : '沒有開著的對話。按 + 開新對話'}</span>
+                <span>{active ? `「${titleOf(active)}」的對話內容` : '沒有開著的對話。按 + 開新對話'}</span>
                 {!narrow && (
                     <div className={g.composerRow}>
                         <PermMenu mode={mode} onMode={setMode} />
@@ -432,7 +447,7 @@ function AgentStationTabsDemo({ narrow }: { narrow?: boolean }) {
 
 function AgentStationKitCard() {
     return (
-        <Card title='編輯器式分頁 EditorTabs／選單 Menu' note='分頁可關閉（滑過或選中時出現關閉鈕；焦點在分頁上按 Delete）、可新增；太多時分頁列橫向捲動。選單打開後方向鍵移動、Enter 選、Esc 只關選單' className={g.full}>
+        <Card title='編輯器式分頁 EditorTabs／選單 Menu' note='分頁可關閉（滑過或選中時出現關閉鈕；焦點在分頁上按 Delete）、可新增；雙擊分頁就地改名（Enter 或點別處送出、Esc 取消、清空回到原本的標題）；分頁上按右鍵或 Shift+F10 開選單；太多時分頁列橫向捲動。選單打開後方向鍵移動、Enter 選、Esc 只關選單' className={g.full}>
             <AgentStationTabsDemo />
             <div className={g.row}>
                 <AgentStationTabsDemo narrow />
@@ -505,6 +520,7 @@ function SplitDemoConversation({ id }: { id: Conv }) {
 
 function TabGroupSplitDemo() {
     const [s, setS] = useState(SPLIT_DEMO_INITIAL);
+    const { titleOf, rename } = useConvTitles();
     const seq = useRef(3);
     const setActive = (groupId: string, tab: Conv | null) =>
         setS((p) => ({ ...p, groups: { ...p.groups, [groupId]: { ...p.groups[groupId]!, active: tab } } }));
@@ -565,7 +581,7 @@ function TabGroupSplitDemo() {
         return (
             <Menu
                 label='移動分頁'
-                triggerLabel={activeTab ? `移動「${CONVS[activeTab].title}」` : '移動分頁'}
+                triggerLabel={activeTab ? `移動「${titleOf(activeTab)}」` : '移動分頁'}
                 trigger={<Columns2 className={c.icon.sm} aria-hidden />}
                 triggerClassName={c.iconButton({ size: 'sm' })}
                 align='end'
@@ -612,8 +628,20 @@ function TabGroupSplitDemo() {
                                 value={s.groups[groupId]?.active ?? null}
                                 onChange={(v) => setActive(groupId, v)}
                                 onClose={(v) => setS((p) => removeTab(p, v, p.focused))}
+                                closeOnDelete={false}
+                                onRename={rename}
+                                onTabContextMenu={(v, { rename: startRename }) => {
+                                    const alone = (s.groups[groupId]?.tabs.length ?? 0) < 2;
+                                    return [
+                                        { items: [{ key: 'rename', label: '改名', icon: <Pencil className={c.icon.sm} />, onSelect: startRename }] },
+                                        { items: [
+                                            { key: 'split-right', label: '往右開新的一格', icon: <Columns2 className={c.icon.sm} />, disabled: alone, onSelect: () => dropTab(v, { groupId, splitDirection: 'right' }) },
+                                            { key: 'split-down', label: '往下開新的一格', icon: <Rows2 className={c.icon.sm} />, disabled: alone, onSelect: () => dropTab(v, { groupId, splitDirection: 'down' }) },
+                                        ] },
+                                    ];
+                                }}
                                 actions={moveMenu(groupId)}
-                                items={(s.groups[groupId]?.tabs ?? []).map((v) => ({ value: v, label: CONVS[v].title, icon: <ProvIcon prov={CONVS[v].prov} />, status: STATUS[v] }))}
+                                items={(s.groups[groupId]?.tabs ?? []).map((v) => ({ value: v, label: titleOf(v), icon: <ProvIcon prov={CONVS[v].prov} />, status: STATUS[v] }))}
                             />
                         }
                     />
@@ -640,7 +668,7 @@ function TabGroupSplitCard() {
     return (
         <Card
             title='分頁群組分割 TabGroupSplitLayout'
-            note='照 Orca 的 tab group。拖分隔線或用方向鍵（Shift 一次 10%、Home／End）調整，範圍 15–85%，拖拉中按 Esc 取消；分頁拖 12px 開始：在分頁列上排序、拖到別格、拖到某一格左右 20% 或內容上下 20% 開新的一格（藍色色塊標出新的一格），拖曳中按 Esc 取消、按鍵不會傳到下單快捷鍵。每一格分頁列右邊的「移動分頁」選單是鍵盤的替代路徑。拖空的格子收起；不是焦點的格子分頁列變暗'
+            note='照 Orca 的 tab group。拖分隔線或用方向鍵（Shift 一次 10%、Home／End）調整，範圍 15–85%，拖拉中按 Esc 取消；分頁拖 12px 開始：在分頁列上排序、拖到別格、拖到某一格左右 20% 或內容上下 20% 開新的一格（藍色色塊標出新的一格），拖曳中按 Esc 取消、按鍵不會傳到下單快捷鍵。每一格分頁列右邊的「移動分頁」選單是鍵盤的替代路徑。拖空的格子收起；不是焦點的格子分頁列變暗。這裡關掉了 Delete 關分頁（closeOnDelete={false}），用關閉鈕或中鍵關；分頁可以雙擊改名、按右鍵開選單'
             className={g.full}
         >
             <TabGroupSplitDemo />

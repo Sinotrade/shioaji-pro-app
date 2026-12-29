@@ -19,7 +19,7 @@ import { useOrderPanelBusy } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { classifyOrderError, orderErrorNotice } from '../lib/order-outcome';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { notify } from '../lib/trade';
@@ -78,14 +78,13 @@ export function UsTicketBody({
     const priv = usePrivacyMode();
     const live = useTradingLive();
     const quote = useQuote(linkKey);
+    const accountPrompt = lastConfirmedMode() === undefined ? '帳戶載入中' : '請選擇帳戶';
     const intlAccounts = useMemo(
         () => accounts.accounts.filter(a => a.account_type === 'H' && canTrade(a)),
         [accounts.accounts],
     );
     // 帳戶跟全域選擇（account-store selectedIntl）走：和台股下單面板、dock 帳戶範圍同一份（#502）
-    const account = (accounts.selectedIntl && intlAccounts.some(a => acctKey(a) === acctKey(accounts.selectedIntl!)) ? accounts.selectedIntl : null)
-        ?? intlAccounts[0]
-        ?? null;
+    const account = intlAccounts.find(a => accounts.selectedIntl && acctKey(a) === acctKey(accounts.selectedIntl)) ?? null;
 
     const [action, setAction] = useState<Action>('Buy');
     const [tif, setTif] = useState<UsTimeInForce>('DAY');
@@ -235,15 +234,16 @@ export function UsTicketBody({
 
             <div className={ticket.fieldRow}>
                 <span className={ticket.fieldLabel}>帳戶</span>
-                {intlAccounts.length > 1 ? (
+                {!account || intlAccounts.length > 1 ? (
                     <select
                         className={styles.accountSelect}
                         aria-label='複委託帳戶'
-                        value={account ? acctKey(account) : ''}
-                        onChange={e => { const a = intlAccounts.find(x => acctKey(x) === e.target.value); if (a) selectAccount(a); }}
+                        value={account ? String(intlAccounts.indexOf(account)) : ''}
+                        onChange={e => { const a = intlAccounts[Number(e.target.value)]; if (e.target.value && a) selectAccount(a); }}
                     >
-                        {intlAccounts.map(a => (
-                            <option key={acctKey(a)} value={acctKey(a)}>{accountLabel(a, priv)}</option>
+                        {!account && <option value='' disabled>{accountPrompt}</option>}
+                        {intlAccounts.map((a, i) => (
+                            <option key={acctKey(a)} value={i}>{accountLabel(a, priv)}</option>
                         ))}
                     </select>
                 ) : account && <span className={styles.infoMeta}>{accountLabel(account, priv)}（複委託）</span>}
@@ -340,6 +340,7 @@ export function UsTicketBody({
             >
                 {!live
                     ? '交易連線中斷，暫停下單'
+                    : !account ? accountPrompt
                     : busy
                       ? '傳送中…'
                       : suspended
