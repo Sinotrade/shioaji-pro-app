@@ -53,9 +53,15 @@ it('剛加入的標示是疊在列上的細外框、只淡出：不鋪底色、�
     // 表格一格一層：只有第一格畫左邊、最後一格畫右邊，整列連成一個框
     const cell = rules().filter(r => /^\.watchlist_tableRow__\w+ td:not\(:(first|last)-child\) > \.watchlist_addedOverlay__\w+$/.test(r.selector));
     expect(cell.map(r => [/:(first|last)-child/.exec(r.selector)![1], flat(r.body)])).toEqual([['first', 'border-left-width:0'], ['last', 'border-right-width:0']]);
-    // 漲跌停整列實心：資訊色在紅綠底上看不出來，框線改用列上的字色
+    // 漲跌停整列實心：資訊色在紅綠底上看不出來，框線改用列上的字色，並往內縮 space[1]：框的裡外都是實心底，
+    // 淺色主題的白框才不會貼著列外面的白底
+    const gap = (body: string) => flat(body).replace(/var\(--space-1__\w+\)/g, 'S');
     const solid = rules().filter(r => /^\.watchlist_limitSolid_(up|down)__\w+ \.watchlist_addedOverlay__\w+$/.test(r.selector));
-    expect(solid.map(r => flat(r.body))).toEqual(['border-color:currentColor', 'border-color:currentColor']);
+    expect(solid.map(r => gap(r.body))).toEqual(['border-color:currentColor;inset:S', 'border-color:currentColor;inset:S']);
+    // 表格一格一層：上下往內縮，左右只縮整列的頭尾，框才連得起來
+    const solidCell = rules().filter(r => /^\.watchlist_tableRow__\w+\.watchlist_limitSolid_(up|down)__\w+ td(:(first|last)-child)? > \.watchlist_addedOverlay__\w+$/.test(r.selector));
+    const each = [['all', 'inset:S0'], ['first', 'left:S'], ['last', 'right:S']];
+    expect(solidCell.map(r => [/ td(?::(first|last)-child)? /.exec(r.selector)![1] ?? 'all', gap(r.body)])).toEqual([...each, ...each]);
     // 同一個 @media 裡還有價格閃動的兩條
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{(?:[^{}]*\{[^{}]*\})*?\s*\.watchlist_addedOverlay__\w+\s*\{\s*animation:\s*none/);
     // 疊在列上的那一層（和價格閃動共用）：絕對定位，不擋點擊

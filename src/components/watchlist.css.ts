@@ -294,8 +294,13 @@ for (const dir of ['up', 'down'] as const) {
     globalStyle(`${card}${solid}, ${tableRow}${solid}, ${tableRow}${solid} ${pinned}`, { background: bg });
     globalStyle(`${card}${solid}:hover, ${tableRow}${solid}:hover, ${tableRow}${solid}:hover ${pinned}`, { background: hover });
     globalStyle(`${solid} ${chart}, ${solid} ${cardVolume}, ${tableRow}${solid} td[data-col]`, { color: 'inherit' });
-    // 資訊色在紅綠實心底上看不出來：剛加入的外框改用列上的字色
-    globalStyle(`${solid} ${addedOverlay}`, { borderColor: 'currentColor' });
+    // 資訊色在紅綠實心底上看不出來：剛加入的外框改用列上的字色，並往內縮，框的裡外都是實心底
+    // （貼著列的邊緣畫時，淺色主題的白框外面就是白底，看不出來）
+    globalStyle(`${solid} ${addedOverlay}`, { borderColor: 'currentColor', inset: space[1] });
+    // 表格一格一層：上下往內縮，左右只縮整列的頭尾，框才連得起來
+    globalStyle(`${tableRow}${solid} td > ${addedOverlay}`, { inset: `${space[1]} 0` });
+    globalStyle(`${tableRow}${solid} td:first-child > ${addedOverlay}`, { left: space[1] });
+    globalStyle(`${tableRow}${solid} td:last-child > ${addedOverlay}`, { right: space[1] });
     globalStyle(`${card}${limitTint[dir]}`, { background: tint });
     globalStyle(`${card}${limitTint[dir]}:not([data-drop])`, { boxShadow: 'none' });
     globalStyle(`${tableRow}${limitTint[dir]}`, { background: tint });
