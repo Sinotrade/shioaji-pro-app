@@ -1020,7 +1020,7 @@ export function ServerManager({
                                 停止
                             </button>
                         </div>
-                        <p className={styles.emptyHint}>重啟或停止會一併停止本 App 的 Agent，並撤銷本次 Auto 授權。</p>
+                        <p className={styles.emptyHint}>重啟或停止會一併停止本 App 的 Agent；你選的 Auto 會保留，連線恢復後繼續。</p>
 
                         <div className={styles.switchRow}>
                             <span className={styles.switchLabel}>
