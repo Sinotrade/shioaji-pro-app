@@ -143,7 +143,7 @@ export const tab = recipe({
         transition: 'color 0.12s, border-color 0.12s, box-shadow 0.12s',
         ':focus-visible': focusRing,
         ':disabled': { opacity: 0.5, cursor: 'default' },
-        '@media': { [TOUCH]: { minHeight: '44px' } },
+        '@media': { [TOUCH]: { minWidth: '44px', minHeight: '44px' } },
     },
     variants: {
         // 預設 md（28px）；工具列、面板標題列裡的分頁列用 sm（24px，〈控制項高度〉）。觸控時一樣至少 44px
