@@ -9,6 +9,7 @@
 import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
 import { AlertTriangle, Info } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { usePanelEsc } from '../hooks/use-panel-esc';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { pickUsReference, useUsSnapshot } from '../hooks/use-us-snapshot';
 import { selectAccount, useAccounts } from '../lib/account-store';
@@ -104,6 +105,9 @@ export function UsTicketBody({
     // 方向、時效、價別、價量、帳戶、模擬／正式任一變動都要重新確認
     const simulation = useServerInfo()?.simulation;
     useEffect(() => { setArmed(false); }, [action, tif, priceType, price, qty, account ? acctKey(account) : '', simulation]);
+    // 確認鈕亮著：Esc 取消確認，這一下不算進雙擊 Esc 全部刪單（同台股下單面板，見 use-panel-esc.ts）
+    const bodyRef = useRef<HTMLDivElement>(null);
+    usePanelEsc(bodyRef, armed, () => setArmed(false));
 
     // 即時報價（美股只有最佳一檔）；第一筆 tick 前顯示前一日參考價
     const lastRaw = quote?.tick?.close;
@@ -229,7 +233,7 @@ export function UsTicketBody({
     const stepQty = (d: number) => setQty(q => String(Math.max(1, (Number(q) || (d > 0 ? 0 : 1)) + d)));
 
     return (
-        <div className={ticket.body}>
+        <div className={ticket.body} ref={bodyRef}>
             {header}
 
             <div className={ticket.fieldRow}>

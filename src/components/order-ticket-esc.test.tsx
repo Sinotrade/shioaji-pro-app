@@ -51,6 +51,11 @@ import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { OrderTicket } from './order-ticket';
 
 const fut = { code: 'TMF', name: 'TMF', security_type: 'FUT', exchange: 'TAIFEX', reference: 100 } as unknown as ContractInfo;
+const aapl = {
+    region: 'US', exchange: 'NASDAQ', code: 'AAPL', security_type: 'STK', target_code: null, name: 'Apple Inc.',
+    currency: 'USD', limit_up: 0, limit_down: 0, reference: 230.1, day_trade: '', update_date: '', category: '',
+    margin_trading_balance: 0, short_selling_balance: 0, us_reference: '230.1', reference_date: '2026-11-17',
+} as unknown as ContractInfo;
 
 const noop = () => {};
 function Screen({ contract }: { contract: ContractInfo }) {
@@ -204,5 +209,29 @@ describe('台股下單面板', () => {
         await expectPlainDoubleEsc();
         expect(exec().textContent).toContain('確認買進');
         expect(m.future).not.toHaveBeenCalled();
+    });
+});
+
+describe('美股下單面板', () => {
+    it('確認鈕亮著：Esc 取消確認，不跳提示、不刪單、不送單；接著連按兩下才全部刪單', async () => {
+        await render(aapl);
+        await click(button(/^參考價$/)!);
+        await click(exec());
+        expect(exec().textContent).toContain('確認買進 AAPL');
+        await esc();
+        expect(exec().textContent).toBe('買進下單');
+        expect(hints()).toBe(0);
+        expect(m.cancelAll).not.toHaveBeenCalled();
+        expect(m.place).not.toHaveBeenCalled();
+        await expectPlainDoubleEsc();
+    });
+
+    it('確認鈕亮著、最後一次點選在別的面板：Esc 不取消確認，連按兩下照常全部刪單', async () => {
+        await render(aapl);
+        await click(button(/^參考價$/)!);
+        await click(exec());
+        await click(button(/^別的面板$/)!);
+        await expectPlainDoubleEsc();
+        expect(exec().textContent).toContain('確認買進 AAPL');
     });
 });
