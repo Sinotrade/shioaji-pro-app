@@ -2,6 +2,7 @@ import { RefreshButton } from './refresh-button';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
 import { emptyUnconfirmed, quotaMessage } from '../lib/quote-quota';
+import { HISTORY_KEPT_TEXT, isTemporaryHistoryFailure } from '../lib/history-failure';
 // src/components/intraday-chart.tsx — 當日走勢圖 (intraday time-price
 // chart): baseline line vs 昨收參考價 with red/green fills, VWAP-style
 // average line, volume strip, fixed full-session time axis. History from
@@ -1163,13 +1164,13 @@ export function IntradayChart({
         if (memo?.rev !== recentRevision) remember(historyMemoRef.current, historyKey, { rev: recentRevision, seen: { ...traded } });
         const goodKey = `${drawnKey}|${stream}`;
         if (liveMinutesRef.current.key !== goodKey) liveMinutesRef.current = { key: goodKey, minutes: new Map() };
-        // 流量用完（或查不到流量）拿到空的結果：上一次成功的歷史＋之後收到的即時分鐘；
-        // 都沒有、或其他原因的失敗（403 等）就照失敗處理，清掉舊的走勢
+        // 流量用完（或查不到流量）拿到空的結果，或這次只是暫時沒查到（逾時、連不上、伺服器 5xx）：
+        // 上一次成功的歷史＋之後收到的即時分鐘；都沒有、或其他原因的失敗（403 等）就照失敗處理，清掉舊的走勢
         const keepOld = (error: unknown): MinBar[] => {
             const good = goodHistoryRef.current;
             const bars = new Map((good.key === goodKey ? good.bars : []).map((b) => [b.time, b]));
             for (const b of liveMinutesRef.current.minutes.values()) bars.set(b.time, b);
-            const why = quotaMessage(error);
+            const why = quotaMessage(error) ?? (isTemporaryHistoryFailure(error) ? HISTORY_KEPT_TEXT : null);
             if (cancelled || !why || !bars.size) throw error;
             stopWaiting();
             stopWaiting = reloadAfterRecovery(error,

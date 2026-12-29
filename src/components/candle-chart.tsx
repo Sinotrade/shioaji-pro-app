@@ -5,6 +5,7 @@ import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-histor
 import { reloadAfterRecovery } from '../lib/chart-history-recovery';
 import { checkQuoteQuota, EmptyAnswerError, emptyUnconfirmed, isQuotaUsedText, quotaMessage, QUOTA_CHECK_TTL_MS, QUOTA_RECHECK_MS, quotaUsedText } from '../lib/quote-quota';
 import { PARTIAL_HISTORY_TEXT, scheduleRetry, sessionHistory, type SessionHistory } from '../lib/history-retry';
+import { HISTORY_KEPT_TEXT, isTemporaryHistoryFailure } from '../lib/history-failure';
 import { getApiBase } from '../lib/runtime';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
 // (lightweight-charts v5), live-updated from the SSE tick stream.
@@ -1465,11 +1466,17 @@ export function CandleChart({
         setHistoryWatch(null);
         historyHoldRef.current = false;
         const askedAt = nowWallClockUtc();
+        // 查詢本身失敗才算「這次沒查到」；查到之後畫的時候出錯不算
+        let fetchFailed = false;
         fetchChartHistory(contract, start, end, {
             revision,
             timeoutMs: 30_000, // 大週期初載可達數十天，不能用 10s
             usSessions,
         })
+            .catch((error: unknown) => {
+                fetchFailed = true;
+                throw error;
+            })
             .then((k) => {
                 if (cancelled || !candleSeriesRef.current) return;
                 // 美股延長時段：歷史本身就照盤別回（kbars 帶 sessions）
@@ -1534,16 +1541,18 @@ export function CandleChart({
                     remember(keyRevisionRef.current, historyKey, next);
                     setRecoverySeq(next);
                 });
-                // 流量用完、更新拿到空的結果，這一組已經有畫：留著（含即時畫的），接上載入期間的成交（#650）
+                // 流量用完、更新拿到空的結果，或這次只是暫時沒查到（逾時、連不上、伺服器 5xx），這一組已經有畫：
+                // 留著（含即時畫的），接上載入期間的成交（#650）
                 const quota = quotaMessage(error);
+                const temporary = fetchFailed && isTemporaryHistoryFailure(error);
                 const retried = historyRetriedRef.current.has(historyKey);
                 // 整段都空、流量也查不到：不是剛開盤還沒有，過了寬限仍要再查一次
                 if (emptyUnconfirmed(error) && !usContract) setHistoryWatch({ last: -Infinity, askedAt: Infinity, settle });
-                if ((quota || retried) && barsRef.current.length) {
+                if ((quota || retried || temporary) && barsRef.current.length) {
                     keepDrawn();
                     // 自動重查的結果寫在圖上就好，不每次跳通知；重查時出錯也不清掉已有的圖
                     if (retried) setHistoryNotice(quota ?? PARTIAL_HISTORY_TEXT);
-                    else notify({ kind: 'err', title: 'K 線歷史沒有更新，保留原本的資料', body: quota! });
+                    else notify({ kind: 'err', title: 'K 線歷史沒有更新，保留原本的資料', body: quota ?? HISTORY_KEPT_TEXT });
                     return;
                 }
                 // 保留即時作畫；其他原因的失敗由使用者手動更新。
