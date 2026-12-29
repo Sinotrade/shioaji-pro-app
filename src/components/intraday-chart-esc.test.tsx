@@ -72,10 +72,10 @@ const click = (node: HTMLElement, { focus = true } = {}) => act(async () => {
     if (focus) node.focus();
     node.click();
 });
-const esc = async () => {
+const esc = async (init: KeyboardEventInit = {}) => {
     now += 100;
     await act(async () => {
-        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init }));
     });
 };
 const hints = () => m.notify.mock.calls.filter(c => c[0]?.title === '再按一次 Esc 全部刪單').length;
@@ -147,6 +147,15 @@ it('焦點在 <body>、最後一次點選在顯示設定鈕（macOS 的 WKWebVie
     expect(document.activeElement).toBe(document.body);
     expect(button('美國線')).toBeDefined();
     await esc();
+    expect(button('美國線')).toBeUndefined();
+    expect(hints()).toBe(0);
+    expect(m.cancelAll).not.toHaveBeenCalled();
+});
+
+it('顯示設定開著時按住 Esc 不放：只關閉浮層，連發的不算進雙擊 Esc，不跳提示、不刪單', async () => {
+    await click(settings());
+    await esc();
+    for (let i = 0; i < 3; i++) await esc({ repeat: true });
     expect(button('美國線')).toBeUndefined();
     expect(hints()).toBe(0);
     expect(m.cancelAll).not.toHaveBeenCalled();

@@ -106,10 +106,10 @@ const click = (node: HTMLElement, { focus = true } = {}) => act(async () => {
     if (focus) node.focus();
     node.click();
 });
-const esc = async (gapMs = 100) => {
+const esc = async (gapMs = 100, init: KeyboardEventInit = {}) => {
     now += gapMs;
     await act(async () => {
-        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init }));
     });
 };
 const hints = () => m.notify.mock.calls.filter(c => c[0]?.title === '再按一次 Esc 全部刪單').length;
@@ -158,6 +158,17 @@ describe('台股下單面板', () => {
         expect(m.cancelAll).not.toHaveBeenCalled();
         expect(m.future).not.toHaveBeenCalled();
         await expectPlainDoubleEsc();
+    });
+
+    it('確認鈕亮著時按住 Esc 不放：第一下取消確認，連發的不算進雙擊 Esc，不跳提示、不刪單', async () => {
+        await render();
+        await click(exec());
+        await esc();
+        for (let i = 0; i < 3; i++) await esc(30, { repeat: true });
+        expect(exec().textContent).toBe('買進下單');
+        expect(hints()).toBe(0);
+        expect(m.cancelAll).not.toHaveBeenCalled();
+        expect(m.future).not.toHaveBeenCalled();
     });
 
     it('分倉的確認鈕亮著：Esc 取消確認，不跳提示', async () => {
