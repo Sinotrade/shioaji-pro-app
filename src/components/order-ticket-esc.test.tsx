@@ -210,6 +210,19 @@ describe('台股下單面板', () => {
         expect(exec().textContent).toContain('確認買進');
         expect(m.future).not.toHaveBeenCalled();
     });
+
+    it('確認鈕亮著、之後點了別的面板不能取得焦點的地方（例：K 線圖），焦點回到 <body>：連按兩下 Esc 照常全部刪單，確認鈕仍亮著', async () => {
+        await render();
+        await click(exec());
+        await act(async () => {
+            button(/^別的面板$/)!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+            (document.activeElement as HTMLElement).blur();
+        });
+        expect(document.activeElement).toBe(document.body);
+        await expectPlainDoubleEsc();
+        expect(exec().textContent).toContain('確認買進');
+        expect(m.future).not.toHaveBeenCalled();
+    });
 });
 
 describe('美股下單面板', () => {
