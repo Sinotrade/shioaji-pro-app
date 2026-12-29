@@ -163,9 +163,9 @@ export function OrderTicket({
         );
     }
     if (isUsContract(contract)) {
-        return <UsTicketBody key={contractLinkKey(contract)} contract={contract} onPlaced={onPlaced} />;
+        return <div className={styles.frame}><UsTicketBody key={contractLinkKey(contract)} contract={contract} onPlaced={onPlaced} /></div>;
     }
-    return <TwOrderTicket contract={contract} onPlaced={onPlaced} draft={draft} onLotChange={onLotChange} />;
+    return <div className={styles.frame}><TwOrderTicket contract={contract} onPlaced={onPlaced} draft={draft} onLotChange={onLotChange} /></div>;
 }
 
 function TwOrderTicket({
