@@ -57,7 +57,17 @@ past success or conversation text.
   both `status: working` and `status: filled`. `list_conditional_orders` is
   read-only; pausing or cancelling stays in the App's conditional panel.
   `get_profit_loss` covers realized P&L for up to 92 days and optional stock
-  settlements.
+  settlements. Except for `list_conditional_orders`, these tools read only the
+  selected stock and futures accounts, not other accounts or US stocks. An
+  `error` or `unavailable` in the result means that part was not read: the
+  query failed, or the account cannot be used (for example, not signed yet).
+  It does not mean zero. Never place an order again because of it. When a part
+  is missing, `get_positions` and `get_working_orders` return
+  `{ positions | orders, unavailable }` instead of a plain list. After a failed
+  query the totals of `list_trades` and `get_profit_loss` are `null`; when an
+  account cannot be used, the totals cover the other side and `note` says so.
+  `list_conditional_orders` also reports `unavailable`, with `total` and
+  `counts` set to `null`, while part of its list has not been read.
 - App state: `get_app_state`, `list_panels`, `get_user_activity`.
 - Workspace mutation: `select_contract`, `add_panel`, `remove_panel`,
   `set_panel_pin`, `apply_layout`. Panel pinning uses a contract code; omitting
