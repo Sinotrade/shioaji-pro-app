@@ -807,4 +807,17 @@ export const PANEL_PREVIEWS: Record<BlockType, ReactNode> = {
             <Ln x={62} y={56} w={36} />
         </Frame>
     ),
+    postwatch: (
+        <Frame>
+            {/* 名單：名字＋網址標籤 */}
+            <Ln x={8} y={8} w={28} color={accent} o={0.8} />
+            <rect x='8' y='14' width='24' height='7' rx='1.5' fill='none' stroke={muted} strokeOpacity='0.6' />
+            <rect x='35' y='14' width='24' height='7' rx='1.5' fill='none' stroke={muted} strokeOpacity='0.6' />
+            <Ln x={8} y={28} w={22} color={accent} o={0.8} />
+            <rect x='8' y='34' width='24' height='7' rx='1.5' fill='none' stroke={muted} strokeOpacity='0.6' />
+            {/* 貼文框＋交給 AI Agent */}
+            <rect x='8' y='47' width='104' height='13' rx='2' fill={muted} fillOpacity='0.18' />
+            <rect x='8' y='64' width='34' height='7' rx='1.5' fill={accent} fillOpacity='0.8' />
+        </Frame>
+    ),
 };

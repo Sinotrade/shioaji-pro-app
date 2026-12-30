@@ -81,7 +81,8 @@ export type BlockType =
     | 'optpnl'
     | 'backtest'
     | 'assistant'
-    | 'broadcast';
+    | 'broadcast'
+    | 'postwatch';
 
 // 'industries' 區塊已移出市場脈動（產業地圖歸產業全景面板）— 舊存檔的
 // 'industries' 值由面板端讀時過濾、權重按比例併入其餘區塊
@@ -638,6 +639,14 @@ export const BLOCK_META: Record<
         // 多個面板各有一份設定會互相衝突 → 只有一個全域設定中心。
         singleton: true,
         defaultSize: { w: 8, h: 14, minW: 6, minH: 8 },
+    },
+    postwatch: {
+        label: '名人發文',
+        description: '自己整理要追蹤的人和他們的頁面網址，一鍵用瀏覽器開啟；看到想問的貼文，貼上後交給 AI Agent 解讀。不會自動讀取任何網站',
+        category: 'tools',
+        pinnable: false,
+        singleton: true,
+        defaultSize: { w: 6, h: 16, minW: 4, minH: 8 },
     },
 };
 
