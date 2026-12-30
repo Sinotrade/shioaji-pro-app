@@ -1238,19 +1238,28 @@ function MainApp() {
         reportDailyPnl(unrealized + settle, trading.queries.positions.updatedAt !== null && marginState.data !== undefined);
     }, [positionsState.data, marginState.data, trading.queries.positions.updatedAt]);
 
+    // 換主商品只認最後一次點選（UX-TRADE-6）：查到時 pickSeq 已經變了，就是改看別檔了，不能把下單面板換回去。
+    // 自動選第一檔、同一檔的資料更新都不是點選，直接用 setSelected，不能作廢還在查的點選
+    const pickSeq = useRef(0);
+    const pickContract = useCallback((contract: ContractInfo) => {
+        pickSeq.current++;
+        setSelected(contract);
+    }, []);
     // select & link a symbol WITHOUT adding it to the watchlist
     const selectByCode = useCallback(
         async (code: string) => {
             // code 是連動 key：台股裸代碼、美股 US:CODE
             const existing = items.find((i) => contractLinkKey(i.contract) === code && !isExpiredMember(i.contract));
             if (existing) {
-                setSelected(existing.contract);
+                pickContract(existing.contract);
                 return;
             }
+            const seq = ++pickSeq.current;
             try {
                 const c = await ensureContract(code);
-                setSelected(c);
+                if (pickSeq.current === seq) setSelected(c);
             } catch {
+                if (pickSeq.current !== seq) return; // 已經改看別檔，較早那次查不到不用通知
                 notify({
                     kind: 'err',
                     title: '找不到商品',
@@ -1258,7 +1267,7 @@ function MainApp() {
                 });
             }
         },
-        [items],
+        [items, pickContract],
     );
 
     // tray-panel clicks link the symbol into the main window
@@ -1826,7 +1835,7 @@ function MainApp() {
                 },
                 selectContract: (contract) => {
                     selectedRef.current = contract;
-                    setSelected(contract);
+                    pickContract(contract);
                 },
                 updateWorkspace: replaceWorkspace,
                 createPanelId: newBlockId,
@@ -1848,7 +1857,7 @@ function MainApp() {
                     });
                 },
         }, { readOnly: !agentHarnessEnabled });
-    }, [agentHarnessEnabled, replaceWorkspace, workspaceHistory, viewportRows, presetWorkspace]);
+    }, [agentHarnessEnabled, pickContract, replaceWorkspace, workspaceHistory, viewportRows, presetWorkspace]);
 
     const deleteProfile = useCallback(
         (name: string) => {
@@ -1897,13 +1906,14 @@ function MainApp() {
             const existing = items.find((i) => contractLinkKey(i.contract) === key && !isExpiredMember(i.contract) &&
                 (us || !securityType || i.contract.security_type === securityType));
             if (existing) {
-                setSelected(existing.contract);
+                pickContract(existing.contract);
                 return;
             }
+            const seq = ++pickSeq.current;
             const c = await ensureContract(key, us ? undefined : securityType);
-            setSelected(c);
+            if (pickSeq.current === seq) setSelected(c);
         },
-        [items],
+        [items, pickContract],
     );
 
     const watchlistProps = {
@@ -1911,7 +1921,7 @@ function MainApp() {
         holdings,
         selectedCode: selectedKey,
         selectedType: selected?.security_type,
-        onSelect: setSelected,
+        onSelect: pickContract,
         onAdd: addSymbol,
         onRemove: removeSymbol,
         onRemoveMany: removeSymbol,
