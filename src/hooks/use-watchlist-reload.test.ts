@@ -22,6 +22,7 @@ vi.mock('../lib/shioaji', () => ({
     fetchWatchlists: mocks.fetchLists,
     resolveContract: mocks.resolve,
     fetchContractInfo: mocks.info,
+    fetchContracts: async () => ({ total: 1 }),
     syncWatchlist: mocks.sync,
     createWatchlist: mocks.create,
     renameWatchlist: mocks.rename,

@@ -11,7 +11,7 @@ import { useUsMarketClock } from '../hooks/use-us-market-clock';
 import { usSessionViewFor } from '../hooks/use-us-snapshot';
 import type { WatchItem } from '../hooks/use-watchlist';
 import { useWatchlist } from '../hooks/use-watchlist';
-import { failedLookups, isExpiredMember } from '../lib/watchlist-expired';
+import { failedLookups, isExpiredMember, isWaitingMember } from '../lib/watchlist-expired';
 import { useWatchPrefs } from '../lib/watchlist-prefs';
 import { contractLinkKey } from '../lib/contract-key';
 import { quoteReference, sessionReference } from '../lib/limit-state';
@@ -351,7 +351,7 @@ export function TrayPanel() {
                                 />
                             </span>
                         )}
-                        {watchlistLoading && items.length > 0 && (
+                        {(watchlistLoading || !watchlistError && items.some((item) => isWaitingMember(item.contract))) && items.length > 0 && (
                             <span className={styles.empty}><AsyncStatus phase='loading' text='載入其餘商品…' /></span>
                         )}
                     </>

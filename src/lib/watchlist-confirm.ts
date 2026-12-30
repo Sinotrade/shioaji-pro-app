@@ -2,6 +2,7 @@
 // 不能把它當成「清單空了」或「寫好了」。
 
 import type { ServerWatchlist, ServerWatchlistContract } from './shioaji';
+import { memberType } from './watchlist-member-type';
 
 /**
  * duplicate：同名清單已存在，沒有寫入；changed：清單剛在別處變更，沒有寫入；
@@ -27,10 +28,10 @@ export const watchlistErrorNotice = (error: unknown, action: string, body = '與
 type Member = Pick<ServerWatchlistContract, 'code'> & { security_type?: string | null; region?: string | null };
 type StoredMember = Member & { exchange?: string | null; target_code?: string | null };
 
-/** 同一檔：美股與台股分開；同代碼的股票與指數分開，但舊清單可能沒有存型別 */
+/** 同一檔：美股與台股分開；同代碼的股票與指數分開（台股權證與股票同類），但舊清單可能沒有存型別 */
 export function sameMember(a: Member, b: Member): boolean {
     return a.code === b.code && (a.region === 'US') === (b.region === 'US') &&
-        (!a.security_type || !b.security_type || a.security_type === b.security_type);
+        (!a.security_type || !b.security_type || memberType(a) === memberType(b));
 }
 export const sameMembers = (a: readonly Member[], b: readonly Member[]): boolean =>
     a.length === b.length && a.every((member, i) => sameMember(member, b[i]!));

@@ -15,7 +15,8 @@ import { notify } from '../lib/trade';
 import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
 import { fmtUsPrice } from '../lib/us/decimal';
 import { usExtTitle } from '../lib/us/us-session-view';
-import { isExpiredMember } from '../lib/watchlist-expired';
+import { isExpiredMember, isWaitingMember } from '../lib/watchlist-expired';
+import { memberType } from '../lib/watchlist-member-type';
 import { codeFirst, labels, measureWatchlist, watchlistLayout, type WatchLayout } from '../lib/watchlist-layout';
 import { nextSort, writeWatchPrefs, type SortColumn, type WatchPrefs } from '../lib/watchlist-prefs';
 import { ROOT_PX } from '../theme.css';
@@ -33,7 +34,7 @@ import * as css from './watchlist.css';
 
 const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
 /** 列的身分：同代碼的股票與指數連動 key 相同，所以加上型別（同 use-watchlist 的 membershipKey） */
-export const memberOf = (item: WatchItem) => `${item.contract.security_type}:${keyOf(item)}`;
+export const memberOf = (item: WatchItem) => `${memberType(item.contract)}:${keyOf(item)}`;
 export function category({ contract: c }: WatchItem) {
     if (c.security_type === 'IND') return '指數';
     if (c.region === 'US') return '美股';
@@ -315,8 +316,8 @@ function RowBody({
     // 漲跌幅已經疊成第二行時放不下，改放滑過的提示
     const twoLine = mode === 'list' && !layout.stack && ext;
     const extended = ext && <UsSessionIcon session={ext.session} title={usExtTitle(ext, fmtUsPrice)} />;
-    // 沒有報價可放：報價的位置標「無法載入」，原因在商品旁（放不下時滑過看得到）
-    const unavailable = expired && <Tooltip label={c.name}>
+    // 沒有報價可放：報價的位置標「無法載入」，原因在商品旁（放不下時滑過看得到）；還在查的權證留「—」
+    const unavailable = expired && !isWaitingMember(c) && <Tooltip label={c.name}>
         <span className={tag({ tone: 'warning' })}><CircleAlert className={icon.inline} aria-hidden />無法載入</span>
     </Tooltip>;
     const grip = <GripVertical className={icon.sm} aria-hidden />;

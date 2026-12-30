@@ -25,7 +25,7 @@ vi.mock('../hooks/use-product-search', () => ({
     }),
 }));
 
-import { expiredMembers, failedLookups } from '../lib/watchlist-expired';
+import { expiredMembers, failedLookups, waitingMembers } from '../lib/watchlist-expired';
 import { Sparkline } from './sparkline';
 vi.mock('../lib/risk', () => ({ getRiskSettings: () => ({}) }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
@@ -158,6 +158,20 @@ it('已到期或下市的替代列：點擊、按鍵都不選成目前商品，�
     // 一般列照常可選
     act(() => rowOf('2330').props.onClick());
     expect(onSelect).toHaveBeenCalledTimes(1);
+});
+
+it.each(['list', 'compact', 'expanded', 'big', 'table', 'chart', 'grid'] as const)('還在查的權證在 %s 呈現方式只有代碼與「—」，清單下方標載入中，不標無法載入（#792）', (mode) => {
+    saveView('w', mode, defaultConfig);
+    const waiting = item('043693', { name: '043693', reference: 0 });
+    expiredMembers.add(waiting.contract);
+    waitingMembers.add(waiting.contract);
+    const { onSelect } = render([item('2330'), waiting]);
+    const row = r!.root.find((n) => (n.type === 'div' || n.type === 'tr') && n.props['data-code'] === '043693');
+    expect(text(row).split('|')).toEqual(expect.arrayContaining(['043693', '—']));
+    expect(text(row)).not.toMatch(/無法載入|下市|0\.00/);
+    expect(text(r!.root)).toContain('載入其餘商品…');
+    act(() => row.props.onClick());
+    expect(onSelect).not.toHaveBeenCalled();
 });
 
 it.each(['list', 'compact', 'expanded', 'big', 'table', 'chart', 'grid'] as const)('查不到商品資料的成員在 %s 呈現方式都看得到代碼、「無法載入」與原因，可移除、可移動', (mode) => {
