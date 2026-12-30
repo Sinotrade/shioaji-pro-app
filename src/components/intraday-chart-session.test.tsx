@@ -596,6 +596,8 @@ describe('IntradayChart session toggle', () => {
 
     for (const [name, second] of [
         ['rejects', () => Promise.reject(new Error('403'))],
+        // 暫時沒查到（5xx）時同一段的走勢會留著，換了時段就不能留
+        ['fails with a server error', () => Promise.reject(Object.assign(new Error('500 Internal Server Error'), { status: 500 }))],
         ['returns empty', () => Promise.resolve(kbars([]))],
     ] as const) {
         it(`switching auto(night) → 日盤 when history ${name} leaves no night data`, async () => {
@@ -620,7 +622,8 @@ describe('IntradayChart session toggle', () => {
     it('manual 更新歷史 failing (403) clears the stale curve', async () => {
         setNow('2026-09-25T20:00:30');
         fetchMock.mockResolvedValueOnce(DATA);
-        fetchMock.mockRejectedValue(new Error('HTTP 403'));
+        // 實際的 API 錯誤：訊息以狀態碼開頭並帶 status（現在 4xx 才清空，要用實際的格式）
+        fetchMock.mockRejectedValue(Object.assign(new Error('403 Forbidden'), { status: 403 }));
         const r = mount({ contract: fut, sessionMode: 'auto', onSessionModeChange: () => {} });
         await flush();
         expect(dataPoints().length).toBeGreaterThan(0);
