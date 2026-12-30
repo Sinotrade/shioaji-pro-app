@@ -14,10 +14,19 @@ export interface VolCandidate {
 export const VOL_FIT_MAX_CH = 16;
 
 /**
- * n ch 寫成 em（JetBrains Mono 的數字寬 0.6em）。容器查詢裡不可用 ch：舊版 WebView2（實測 120）會拿
- * 已經釋放的字型去量 ch，整個頁面當掉；em 只用字級，不讀字型。盒子寬也用同一個換算，兩邊才一致。
+ * n ch 寫成 em，每字 0.6em（JetBrains Mono 的數字寬；別的字型由 fit-vol.css.ts 的 fit 換算字級）。
+ * 容器查詢裡不可用 ch：舊版 WebView2（實測 120）會拿已經釋放的字型去量 ch，整個頁面當掉；em 只用字級，不讀字型。
  */
 export const chToEm = (ch: number) => `${(ch * 0.6).toFixed(1)}em`;
+
+/** 容器查詢的條件：盒子比 n ch 窄 */
+export const narrower = (ch: number) => `(width < ${chToEm(ch)})`;
+
+/**
+ * 容器查詢的條件：盒子不比 n ch 窄。用 not、不寫 width >= n：舊版 WebView2（實測 120）的 >= 容許 1/64px
+ * 誤差、< 不容許，欄寬剛好差一點點時兩邊都成立，長短寫法一起收起來，量變成空白。
+ */
+export const notNarrower = (ch: number) => `not ${narrower(ch)}`;
 
 const chOf = (text: string) => [...text].reduce((n, c) => n + (c === '萬' || c === '億' ? 2 : 1), 0);
 

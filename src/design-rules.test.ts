@@ -192,6 +192,15 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
         fix: "不拿掉瀏覽器的焦點外框；一定要拿掉時，同一個元件補 ':focus-visible' 的外框或底色，深淺色都看得到（docs/design/ui-design-system.md〈焦點〉）",
     },
     {
+        id: 'UX-PERF-1',
+        what: '容器查詢的條件用要讀字型的單位（ch、ex、cap、ic、lh 與 rch 等）',
+        // 只看括號裡的 width、height 條件；欄寬等一般樣式用 ch 不算
+        pattern:
+            /\((?=(?:[^(){}'"`]|\$\{[^{}]*\}|\([^()]*\))*?\b(?:width|height|inline-size|block-size)\b)(?:[^){}'"`]|\$\{[^{}]*\}|\([^()]*\))*?(?<=[\d}])r?(?:ch|ex|cap|ic|lh)\b/g,
+        allowed: {},
+        fix: '改用 em、rem 或 px：舊版 WebView2（實測 120）會拿已經釋放的字型計算這些單位，整個 App 停掉（做法見 src/components/fit-vol.css.ts）',
+    },
+    {
         id: 'UI-KIT-1',
         what: 'CSS corner-shape（連續曲率）',
         pattern: /\bcornerShape\b|\bcorner-shape\b/g,
@@ -787,6 +796,9 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         expect(count(outline, "outline: '0px', outline: 'none !important', outlineStyle: 'none', outlineWidth: 0, 'outline': 'none'")).toBe(5);
         expect(count(outline, "outline: '2px solid Highlight', outlineWidth: '2px', outlineOffset: '-2px'")).toBe(0);
         expect(count('CSS corner-shape（連續曲率）', "cornerShape: 'squircle', 'corner-shape': 'round'")).toBe(2);
+        const fontUnit = '容器查詢的條件用要讀字型的單位（ch、ex、cap、ic、lh 與 rch 等）';
+        expect(count(fontUnit, "`${box} (width < ${n}ch)`, `(max-width: 20ch)`, '(8.5ex <= width <= 9rem)', '(height > calc(2lh + 1px))', '(width >= 3rcap)', '(calc(1px + 2ch) < inline-size)', '(width < max(3em, 2ic))'")).toBe(7);
+        expect(count(fontUnit, "`${box} (width < ${chToEm(n)})`, '(max-width: 20rem)', style({ width: '18ch' }), 'minmax(6ch, 1fr)', `calc(${n}ch + 1px)`")).toBe(0);
         const locale = '直接呼叫 toLocaleString 或 new Intl.NumberFormat 格式化數字';
         expect(count(locale, "v.toLocaleString(), n.toLocaleString('en-US', { maximumFractionDigits: 0 })")).toBe(2);
         expect(count(locale, "new Intl.NumberFormat('en-US'), const f: Intl.NumberFormat = x")).toBe(2);
