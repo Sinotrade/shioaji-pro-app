@@ -19,14 +19,14 @@ export interface OptAlertSettings {
     start: string;
     end: string;
     /** 跌幅門檻（%，正數，小到大） */
-    downLevels: number[];
-    upLevels: number[];
+    downLevelsPct: number[];
+    upLevelsPct: number[];
     /** 通知上接在數字後面的文字 */
     downText: string;
     upText: string;
     sound: boolean;
     /** 通知幾秒後自己消失；0＝不會，要按 X 才關 */
-    noticeTtl: number;
+    noticeTtlSeconds: number;
 }
 
 // 預設關著：App 使用者在面板裡打開才盯盤
@@ -36,16 +36,16 @@ export const DEFAULT_SETTINGS: OptAlertSettings = {
     days: [3, 5],
     start: '08:45',
     end: '11:00',
-    downLevels: [3, 5, 8],
-    upLevels: [3, 5, 8],
+    downLevelsPct: [3, 5, 8],
+    upLevelsPct: [3, 5, 8],
     downText: '請注意 buy call',
     upText: '請注意 buy put',
     sound: true,
-    noticeTtl: 0,
+    noticeTtlSeconds: 0,
 };
 
 /** 通知停留時間的選項（秒）；0＝不會自己消失 */
-export const NOTICE_TTL_CHOICES = [0, 5, 10, 15, 30, 60, 120, 300, 600];
+export const NOTICE_TTL_SECONDS_CHOICES = [0, 5, 10, 15, 30, 60, 120, 300, 600];
 
 /** 選單上的字：0 寫「不會自己消失」，其他寫幾秒或幾分鐘 */
 export function noticeTtlLabel(sec: number): string {
@@ -66,8 +66,8 @@ export const WEEKDAYS: { day: number; label: string }[] = [
 /** 舊版的上漲預設字（打錯了，該是 buy put）：存著的設定還是這句就換成新的預設 */
 const OLD_UP_TEXT = '請注意 sell call';
 
-export const LEVEL_MIN = 0.1;
-export const LEVEL_MAX = 30;
+export const LEVEL_MIN_PCT = 0.1;
+export const LEVEL_MAX_PCT = 30;
 export const TEXT_MAX = 60;
 
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -77,7 +77,7 @@ export function parseLevels(text: string): number[] {
     const nums = text
         .split(/[\s,，、;；/]+/)
         .map((x) => Number(x.replace(/[%％]/g, '')))
-        .filter((n) => Number.isFinite(n) && n >= LEVEL_MIN && n <= LEVEL_MAX)
+        .filter((n) => Number.isFinite(n) && n >= LEVEL_MIN_PCT && n <= LEVEL_MAX_PCT)
         .map((n) => Math.round(n * 100) / 100);
     return [...new Set(nums)].sort((a, b) => a - b).slice(0, 8);
 }
@@ -102,18 +102,18 @@ export function normSettings(raw: unknown): OptAlertSettings {
         days,
         start: time(r.start, d.start),
         end: time(r.end, d.end),
-        downLevels: levels(r.downLevels, d.downLevels),
-        upLevels: levels(r.upLevels, d.upLevels),
+        downLevelsPct: levels(r.downLevelsPct, d.downLevelsPct),
+        upLevelsPct: levels(r.upLevelsPct, d.upLevelsPct),
         downText: text(r.downText, d.downText),
         upText: r.upText === OLD_UP_TEXT ? d.upText : text(r.upText, d.upText),
         sound: typeof r.sound === 'boolean' ? r.sound : d.sound,
-        noticeTtl: typeof r.noticeTtl === 'number' && NOTICE_TTL_CHOICES.includes(r.noticeTtl) ? r.noticeTtl : d.noticeTtl,
+        noticeTtlSeconds: typeof r.noticeTtlSeconds === 'number' && NOTICE_TTL_SECONDS_CHOICES.includes(r.noticeTtlSeconds) ? r.noticeTtlSeconds : d.noticeTtlSeconds,
     };
 }
 
 // ── 台北時間（UTC+8，沒有夏令時間） ──
 
-const TW_OFFSET = 8 * 3600_000;
+const TW_OFFSET_MS = 8 * 3600_000;
 
 export interface TwParts {
     /** YYYY-MM-DD */
@@ -128,7 +128,7 @@ export interface TwParts {
 }
 
 export function twParts(ms: number): TwParts {
-    const d = new Date(ms + TW_OFFSET);
+    const d = new Date(ms + TW_OFFSET_MS);
     const p2 = (n: number) => String(n).padStart(2, '0');
     const hh = d.getUTCHours();
     const mm = d.getUTCMinutes();
@@ -205,41 +205,42 @@ export function readingFromTick(t: SseTick | undefined): Reading | null {
 /** 今天已經提醒過哪幾級 */
 export interface DayState {
     date: string;
-    down: number[];
-    up: number[];
+    downLevelsPct: number[];
+    upLevelsPct: number[];
 }
 
 export interface Fired {
     dir: OptAlertDir;
-    level: number;
+    levelPct: number;
 }
 
 /** 這次要提醒哪幾個（每個方向最多一個：新跨過的最深那一級），以及更新後的當天紀錄 */
 export function evaluate(day: DayState, pct: number, s: OptAlertSettings): { day: DayState; fired: Fired[] } {
     const fired: Fired[] = [];
-    const next: DayState = { date: day.date, down: [...day.down], up: [...day.up] };
-    const sides: [OptAlertDir, number[]][] = [
-        ['down', s.downLevels],
-        ['up', s.upLevels],
+    const next: DayState = { date: day.date, downLevelsPct: [...day.downLevelsPct], upLevelsPct: [...day.upLevelsPct] };
+    // 設定與當天紀錄用同一個欄位名稱
+    const sides: [OptAlertDir, 'downLevelsPct' | 'upLevelsPct'][] = [
+        ['down', 'downLevelsPct'],
+        ['up', 'upLevelsPct'],
     ];
-    for (const [dir, levels] of sides) {
-        const crossed = levels.filter((l) => (dir === 'down' ? pct <= -l : pct >= l));
-        const fresh = crossed.filter((l) => !next[dir].includes(l));
+    for (const [dir, key] of sides) {
+        const crossed = s[key].filter((l) => (dir === 'down' ? pct <= -l : pct >= l));
+        const fresh = crossed.filter((l) => !next[key].includes(l));
         if (fresh.length === 0) continue;
-        fired.push({ dir, level: Math.max(...fresh) });
-        next[dir] = [...new Set([...next[dir], ...crossed])].sort((a, b) => a - b);
+        fired.push({ dir, levelPct: Math.max(...fresh) });
+        next[key] = [...new Set([...next[key], ...crossed])].sort((a, b) => a - b);
     }
     return { day: next, fired };
 }
 
 export interface AlertItem {
-    /** date:dir:level（試播加 :test） */
+    /** date:dir:levelPct（試播加 :test） */
     id: string;
     date: string;
     /** 跳出來的時間（epoch ms） */
     at: number;
     dir: OptAlertDir;
-    level: number;
+    levelPct: number;
     pct: number;
     value: number;
     source: OptAlertSource;
@@ -259,18 +260,18 @@ export function fmtValue(v: number): string {
 /** 通知的內容：「09:12 加權指數 27,512.30（−3.12%，跌破 3%）請注意 buy call」 */
 export function alertLine(a: AlertItem): string {
     const t = twParts(a.at).hhmm;
-    const cross = `${a.dir === 'down' ? '跌破' : '漲破'} ${a.level}%`;
+    const cross = `${a.dir === 'down' ? '跌破' : '漲破'} ${a.levelPct}%`;
     const head = `${a.test ? '（試播）' : ''}${t} ${SOURCE_LABEL[a.source]} ${fmtValue(a.value)}（${fmtSignedPct(a.pct)}，${cross}）`;
     return a.text ? `${head}　${a.text}` : head;
 }
 
 export function makeAlert(f: Fired, r: Reading, s: OptAlertSettings, at: number): AlertItem {
     return {
-        id: `${r.date}:${f.dir}:${f.level}`,
+        id: `${r.date}:${f.dir}:${f.levelPct}`,
         date: r.date,
         at,
         dir: f.dir,
-        level: f.level,
+        levelPct: f.levelPct,
         pct: r.pct,
         value: r.value,
         source: s.source,

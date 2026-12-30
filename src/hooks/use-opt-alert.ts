@@ -25,8 +25,8 @@ import {
 } from '../lib/opt-alert';
 import { notify } from '../lib/trade';
 
-const KEY_SETTINGS = 'sj-optalert-settings';
-const KEY_DAY = 'sj-optalert-day';
+const KEY_SETTINGS = 'sj-pro-optalert-settings';
+const KEY_DAY = 'sj-pro-optalert-day';
 
 export interface OptAlertSnapshot {
     settings: OptAlertSettings;
@@ -54,7 +54,7 @@ function normDay(raw: unknown): DayState | null {
     const r = raw as Partial<DayState> | null;
     if (!r || typeof r.date !== 'string') return null;
     const nums = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number' && Number.isFinite(x)) : []);
-    return { date: r.date, down: nums(r.down), up: nums(r.up) };
+    return { date: r.date, downLevelsPct: nums(r.downLevelsPct), upLevelsPct: nums(r.upLevelsPct) };
 }
 
 function load(): OptAlertSnapshot {
@@ -120,7 +120,7 @@ function beep() {
 
 /** 跳通知（右上角＋通知中心）：停留時間照設定，0＝按 X 才關 */
 function show(a: AlertItem, s: OptAlertSettings) {
-    notify({ kind: 'info', title: '選擇權提醒', body: alertLine(a), ttlMs: s.noticeTtl * 1000 });
+    notify({ kind: 'info', title: '選擇權提醒', body: alertLine(a), ttlMs: s.noticeTtlSeconds * 1000 });
 }
 
 export const optAlert = {
@@ -137,7 +137,7 @@ export const optAlert = {
         // 不是今天的行情（開盤前伺服器先給的是昨天收盤）不算
         if (r.date !== twParts(nowMs).date) return [];
         const stored = normDay(readJson(KEY_DAY)) ?? s.day;
-        const day: DayState = stored && stored.date === r.date ? stored : { date: r.date, down: [], up: [] };
+        const day: DayState = stored && stored.date === r.date ? stored : { date: r.date, downLevelsPct: [], upLevelsPct: [] };
         const res = evaluate(day, r.pct, s.settings);
         if (res.fired.length === 0) return [];
         writeJson(KEY_DAY, res.day);
@@ -151,9 +151,9 @@ export const optAlert = {
     /** 試播：用現在的設定跳一次跌破最小那一級的樣子（不算進今天的紀錄） */
     test(nowMs: number) {
         const s = current().settings;
-        const level = s.downLevels[0] ?? 3;
+        const levelPct = s.downLevelsPct[0] ?? 3;
         const a: AlertItem = {
-            ...makeAlert({ dir: 'down', level }, { pct: -level - 0.12, value: 27512.3, date: twParts(nowMs).date, time: twParts(nowMs).hhmmss }, s, nowMs),
+            ...makeAlert({ dir: 'down', levelPct }, { pct: -levelPct - 0.12, value: 27512.3, date: twParts(nowMs).date, time: twParts(nowMs).hhmmss }, s, nowMs),
             test: true,
         };
         a.id += ':test';

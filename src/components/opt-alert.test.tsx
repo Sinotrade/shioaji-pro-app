@@ -58,14 +58,14 @@ function click(el: Element | null) {
         (el as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 }
-const saved = () => JSON.parse(localStorage.getItem('sj-optalert-settings') ?? '{}');
+const saved = () => JSON.parse(localStorage.getItem('sj-pro-optalert-settings') ?? '{}');
 
 beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(tw(16, 9, 30)); // 週三 09:30
     localStorage.clear();
     // 預設關著：測試先打開
-    localStorage.setItem('sj-optalert-settings', JSON.stringify({ enabled: true }));
+    localStorage.setItem('sj-pro-optalert-settings', JSON.stringify({ enabled: true }));
     __resetOptAlertStore();
     m.quotes.clear();
     m.asked.length = 0;
@@ -103,7 +103,7 @@ describe('選擇權提醒', () => {
     });
 
     it('停留時間照設定：設 30 秒，通知帶 ttlMs 30000', () => {
-        localStorage.setItem('sj-optalert-settings', JSON.stringify({ enabled: true, noticeTtl: 30 }));
+        localStorage.setItem('sj-pro-optalert-settings', JSON.stringify({ enabled: true, noticeTtlSeconds: 30 }));
         __resetOptAlertStore();
         m.quotes.set('IX0001', idx(-3.1));
         mount();
@@ -175,7 +175,7 @@ describe('選擇權提醒', () => {
         act(() => {
             input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         });
-        expect(saved().downLevels).toEqual([2, 4]);
+        expect(saved().downLevelsPct).toEqual([2, 4]);
 
         const mon = [...document.querySelectorAll('label')].find((l) => l.textContent === '週一')!.querySelector('input')!;
         click(mon);
@@ -198,7 +198,7 @@ describe('選擇權提醒', () => {
             selSetter.call(ttl, '15');
             ttl.dispatchEvent(new Event('change', { bubbles: true }));
         });
-        expect(saved().noticeTtl).toBe(15);
+        expect(saved().noticeTtlSeconds).toBe(15);
 
         const test = [...document.querySelectorAll('button')].find((b) => b.textContent === '試播通知')!;
         click(test);
@@ -206,11 +206,11 @@ describe('選擇權提醒', () => {
         expect(m.notices[0]!.body).toContain('（試播）');
         expect(m.notices[0]!.body).toContain('跌破 2%');
         expect(m.notices[0]!.ttlMs).toBe(15_000);
-        expect(localStorage.getItem('sj-optalert-day')).toBeNull();
+        expect(localStorage.getItem('sj-pro-optalert-day')).toBeNull();
     });
 
     it('關掉提醒：不訂行情、不提醒', () => {
-        localStorage.setItem('sj-optalert-settings', JSON.stringify({ enabled: false }));
+        localStorage.setItem('sj-pro-optalert-settings', JSON.stringify({ enabled: false }));
         __resetOptAlertStore();
         m.quotes.set('IX0001', idx(-6));
         mount();

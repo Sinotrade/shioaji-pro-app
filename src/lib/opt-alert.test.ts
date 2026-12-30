@@ -31,22 +31,22 @@ describe('設定', () => {
 
     it('存壞的設定用預設補；時間格式不對、星期超出範圍都不收', () => {
         expect(normSettings(null)).toEqual(DEFAULT_SETTINGS);
-        const s = normSettings({ enabled: false, source: 'txf', days: [5, 3, 3, 9, 1.5], start: '9:00', end: '10:30', downLevels: [5, 3], upText: '  請注意  ' });
+        const s = normSettings({ enabled: false, source: 'txf', days: [5, 3, 3, 9, 1.5], start: '9:00', end: '10:30', downLevelsPct: [5, 3], upText: '  請注意  ' });
         expect(s.enabled).toBe(false);
         expect(s.source).toBe('txf');
         expect(s.days).toEqual([3, 5]);
         expect(s.start).toBe('08:45');
         expect(s.end).toBe('10:30');
-        expect(s.downLevels).toEqual([3, 5]);
+        expect(s.downLevelsPct).toEqual([3, 5]);
         expect(s.upText).toBe('請注意');
         expect(normSettings({ source: 'xx' }).source).toBe('index');
     });
 
     it('通知停留：只收選單上的秒數，其他的回到預設 0（按 X 才關）', () => {
-        expect(DEFAULT_SETTINGS.noticeTtl).toBe(0);
-        expect(normSettings({ noticeTtl: 30 }).noticeTtl).toBe(30);
-        expect(normSettings({ noticeTtl: 7 }).noticeTtl).toBe(0);
-        expect(normSettings({ noticeTtl: '30' }).noticeTtl).toBe(0);
+        expect(DEFAULT_SETTINGS.noticeTtlSeconds).toBe(0);
+        expect(normSettings({ noticeTtlSeconds: 30 }).noticeTtlSeconds).toBe(30);
+        expect(normSettings({ noticeTtlSeconds: 7 }).noticeTtlSeconds).toBe(0);
+        expect(normSettings({ noticeTtlSeconds: '30' }).noticeTtlSeconds).toBe(0);
         expect(noticeTtlLabel(0)).toBe('不會自己消失（按 X 才關）');
         expect(noticeTtlLabel(15)).toBe('15 秒後自己消失');
         expect(noticeTtlLabel(120)).toBe('2 分鐘後自己消失');
@@ -104,7 +104,7 @@ describe('行情 → 漲跌幅', () => {
 
 describe('跌破／漲破', () => {
     const s = DEFAULT_SETTINGS;
-    const fresh: DayState = { date: '2026-12-16', down: [], up: [] };
+    const fresh: DayState = { date: '2026-12-16', downLevelsPct: [], upLevelsPct: [] };
 
     it('一級一級跳，每級一天只跳一次；漲跌分開算', () => {
         let day = fresh;
@@ -114,27 +114,27 @@ describe('跌破／漲破', () => {
             return r.fired;
         };
         expect(step(-2.99)).toEqual([]);
-        expect(step(-3)).toEqual([{ dir: 'down', level: 3 }]);
+        expect(step(-3)).toEqual([{ dir: 'down', levelPct: 3 }]);
         expect(step(-3.5)).toEqual([]);
         expect(step(-2)).toEqual([]);
         expect(step(-3.2)).toEqual([]); // 回到 3% 以內再跌破也不再跳
-        expect(step(-5.01)).toEqual([{ dir: 'down', level: 5 }]);
-        expect(step(3.1)).toEqual([{ dir: 'up', level: 3 }]);
-        expect(day).toEqual({ date: '2026-12-16', down: [3, 5], up: [3] });
+        expect(step(-5.01)).toEqual([{ dir: 'down', levelPct: 5 }]);
+        expect(step(3.1)).toEqual([{ dir: 'up', levelPct: 3 }]);
+        expect(day).toEqual({ date: '2026-12-16', downLevelsPct: [3, 5], upLevelsPct: [3] });
     });
 
     it('一次跨好幾級只跳最深的那一級，淺的也記成跳過', () => {
         const r = evaluate(fresh, -8.4, s);
-        expect(r.fired).toEqual([{ dir: 'down', level: 8 }]);
-        expect(r.day.down).toEqual([3, 5, 8]);
+        expect(r.fired).toEqual([{ dir: 'down', levelPct: 8 }]);
+        expect(r.day.downLevelsPct).toEqual([3, 5, 8]);
     });
 
     it('通知的字：時間、指數、漲跌幅、跌破幾 %、自己設的字', () => {
         const r = { pct: -3.12, value: 27512.3, date: '2026-12-16', time: '09:12:05' };
-        const a = makeAlert({ dir: 'down', level: 3 }, r, s, WED(9, 12));
+        const a = makeAlert({ dir: 'down', levelPct: 3 }, r, s, WED(9, 12));
         expect(a.id).toBe('2026-12-16:down:3');
         expect(alertLine(a)).toBe('09:12 加權指數 27,512.30（−3.12%，跌破 3%）　請注意 buy call');
-        const b = makeAlert({ dir: 'up', level: 5 }, { ...r, pct: 5.2 }, { ...s, source: 'txf', upText: '' }, WED(10, 1));
+        const b = makeAlert({ dir: 'up', levelPct: 5 }, { ...r, pct: 5.2 }, { ...s, source: 'txf', upText: '' }, WED(10, 1));
         expect(alertLine(b)).toBe('10:01 台指期近月 27,512.30（+5.20%，漲破 5%）');
     });
 });

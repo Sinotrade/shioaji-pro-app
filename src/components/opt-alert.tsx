@@ -7,9 +7,9 @@
 import { useEffect, useState } from 'react';
 import { optAlert, useOptAlertMonitor } from '../hooks/use-opt-alert';
 import {
-    LEVEL_MAX,
-    LEVEL_MIN,
-    NOTICE_TTL_CHOICES,
+    LEVEL_MAX_PCT,
+    LEVEL_MIN_PCT,
+    NOTICE_TTL_SECONDS_CHOICES,
     SOURCE_LABEL,
     TEXT_MAX,
     WEEKDAYS,
@@ -123,7 +123,7 @@ export function OptAlertPanel() {
     const set = snap.settings;
     const today = twParts(now).date;
     const day = snap.day?.date === today ? snap.day : null;
-    const firedText = day ? [...day.down.map((l) => `跌破 ${l}%`), ...day.up.map((l) => `漲破 ${l}%`)].join('、') || '還沒有' : '還沒有';
+    const firedText = day ? [...day.downLevelsPct.map((l) => `跌破 ${l}%`), ...day.upLevelsPct.map((l) => `漲破 ${l}%`)].join('、') || '還沒有' : '還沒有';
     const statusKind = state === 'on' ? 'on' : 'idle';
     const toggleDay = (d: number, on: boolean) => optAlert.setSettings({ days: on ? [...set.days, d] : set.days.filter((x) => x !== d) });
 
@@ -188,7 +188,7 @@ export function OptAlertPanel() {
                     <span className={`${s.groupTitle} ${s.down}`}>下跌</span>
                     <div className={s.row}>
                         <span className={c.fieldLabel}>跌幅到</span>
-                        <LevelsInput value={set.downLevels} label='跌幅門檻' onSave={(v) => optAlert.setSettings({ downLevels: v })} />
+                        <LevelsInput value={set.downLevelsPct} label='跌幅門檻' onSave={(v) => optAlert.setSettings({ downLevelsPct: v })} />
                         <span>%</span>
                     </div>
                     <div className={s.row}>
@@ -201,7 +201,7 @@ export function OptAlertPanel() {
                     <span className={`${s.groupTitle} ${s.up}`}>上漲</span>
                     <div className={s.row}>
                         <span className={c.fieldLabel}>漲幅到</span>
-                        <LevelsInput value={set.upLevels} label='漲幅門檻' onSave={(v) => optAlert.setSettings({ upLevels: v })} />
+                        <LevelsInput value={set.upLevelsPct} label='漲幅門檻' onSave={(v) => optAlert.setSettings({ upLevelsPct: v })} />
                         <span>%</span>
                     </div>
                     <div className={s.row}>
@@ -210,7 +210,7 @@ export function OptAlertPanel() {
                     </div>
                 </div>
                 <div className={s.hint}>
-                    門檻用逗號隔開（{LEVEL_MIN}～{LEVEL_MAX}%，最多 8 級）。每一級每天只跳一次；一次跨好幾級（例如開盤就跌 5.5%）只跳最深的那一級。
+                    門檻用逗號隔開（{LEVEL_MIN_PCT}～{LEVEL_MAX_PCT}%，最多 8 級）。每一級每天只跳一次；一次跨好幾級（例如開盤就跌 5.5%）只跳最深的那一級。
                 </div>
 
                 <div className={s.row}>
@@ -220,10 +220,10 @@ export function OptAlertPanel() {
                     <select
                         id='optalert-ttl'
                         className={`${c.select} ${s.ttl}`}
-                        value={set.noticeTtl}
-                        onChange={(e) => optAlert.setSettings({ noticeTtl: Number(e.target.value) })}
+                        value={set.noticeTtlSeconds}
+                        onChange={(e) => optAlert.setSettings({ noticeTtlSeconds: Number(e.target.value) })}
                     >
-                        {NOTICE_TTL_CHOICES.map((sec) => (
+                        {NOTICE_TTL_SECONDS_CHOICES.map((sec) => (
                             <option key={sec} value={sec}>
                                 {noticeTtlLabel(sec)}
                             </option>
