@@ -1150,13 +1150,16 @@ function PopoutView({
                         ? <UsTickDetailToggle />
                         // 商品還在載入時兩處都不放，免得按鈕在標題列出現又跳回商品列
                         : flashPicker && !flashPickerInBody && (contract || !code || missingCode === code) ? flashPicker : undefined}
-                />
+                >
+                    {locked && pending && pending.code !== code && (
+                        <span className={styles.flashSwitchNotice}>
+                            <AsyncStatus phase="loading" size={10} text={`處理中 → ${pending.code}`} />
+                        </span>
+                    )}
+                </PanelChrome>
                 <PanelErrorBoundary label={meta.label}>
                     {type === 'flash' ? <OrderPanelHoldContext.Provider value={hold}>{body}</OrderPanelHoldContext.Provider> : body}
                 </PanelErrorBoundary>
-                {locked && pending && pending.code !== code && (
-                    <AsyncStatus phase="loading" text={`委託處理中，完成後切換至 ${pending.code}`} />
-                )}
             </section>
         </div>
     );
