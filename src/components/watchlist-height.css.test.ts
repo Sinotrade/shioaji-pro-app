@@ -42,6 +42,37 @@ it('標誌選「大」時台股、美股列都是 48px，蓋過美股列的 46px
     expect(Number(/min-height:\s*([\d.]+)rem/.exec(tall[0]!.body)![1]) * ROOT_PX).toBeCloseTo(48, 3);
 });
 
+it('剛加入的標示是疊在列上的細外框、只淡出：不鋪底色、不佔高度也不位移，減少動態效果時不播動畫', () => {
+    const mark = rules().filter(r => /^\.watchlist_addedOverlay__\w+$/.test(r.selector));
+    const props = (body: string) => [...body.matchAll(/([\w-]+)\s*:/g)].map(m => m[1]);
+    const flat = (body: string) => body.replace(/\s+/g, '').replace(/;$/, '');
+    // 本體一條，減少動態效果的 @media 裡一條：只有框線與動畫。沒有底色與透明度（列上的漲跌色對比不變），也沒有改位置或大小的宣告
+    expect(mark.map(r => props(r.body))).toEqual([['border', 'border-radius', 'animation'], ['animation']]);
+    expect(mark[0]!.body).toMatch(/border:\s*1px solid var\(--color-info__\w+\)/);
+    expect(mark[0]!.body).toMatch(/animation:\s*watchlist_addedOut__\w+ \S+ ease-in 1\.3s forwards/);
+    // 表格一格一層：只有第一格畫左邊、最後一格畫右邊，整列連成一個框
+    const cell = rules().filter(r => /^\.watchlist_tableRow__\w+ td:not\(:(first|last)-child\) > \.watchlist_addedOverlay__\w+$/.test(r.selector));
+    expect(cell.map(r => [/:(first|last)-child/.exec(r.selector)![1], flat(r.body)])).toEqual([['first', 'border-left-width:0'], ['last', 'border-right-width:0']]);
+    // 漲跌停整列實心：資訊色在紅綠底上看不出來，框線改用列上的字色，並往內縮 space[1]：框的裡外都是實心底，
+    // 淺色主題的白框才不會貼著列外面的白底
+    const gap = (body: string) => flat(body).replace(/var\(--space-1__\w+\)/g, 'S');
+    const solid = rules().filter(r => /^\.watchlist_limitSolid_(up|down)__\w+ \.watchlist_addedOverlay__\w+$/.test(r.selector));
+    expect(solid.map(r => gap(r.body))).toEqual(['border-color:currentColor;inset:S', 'border-color:currentColor;inset:S']);
+    // 表格一格一層：上下往內縮，左右只縮整列的頭尾，框才連得起來
+    const solidCell = rules().filter(r => /^\.watchlist_tableRow__\w+\.watchlist_limitSolid_(up|down)__\w+ td(:(first|last)-child)? > \.watchlist_addedOverlay__\w+$/.test(r.selector));
+    const each = [['all', 'inset:S0'], ['first', 'left:S'], ['last', 'right:S']];
+    expect(solidCell.map(r => [/ td(?::(first|last)-child)? /.exec(r.selector)![1] ?? 'all', gap(r.body)])).toEqual([...each, ...each]);
+    // 同一個 @media 裡還有價格閃動的兩條
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{(?:[^{}]*\{[^{}]*\})*?\s*\.watchlist_addedOverlay__\w+\s*\{\s*animation:\s*none/);
+    // 疊在列上的那一層（和價格閃動共用）：絕對定位，不擋點擊
+    const layer = rules().filter(r => /^\.watchlist_overlay__\w+$/.test(r.selector));
+    expect(layer).toHaveLength(1);
+    expect(layer[0]!.body).toMatch(/position:\s*absolute/);
+    expect(layer[0]!.body).toMatch(/pointer-events:\s*none/);
+    const frames = /@keyframes watchlist_addedOut__\w+\s*\{([^{}]*\{[^{}]*\})\s*\}/.exec(css);
+    expect(frames![1]!.replace(/\s+/g, '')).toMatch(/^to\{opacity:0;?\}$/);
+});
+
 it('只有多一行盤前盤後價時數字才對齊第一行的基線，其他列照格線置中', () => {
     const baseline = rules().filter(r => /align-self:\s*baseline/.test(r.body));
     expect(baseline).toHaveLength(1);
