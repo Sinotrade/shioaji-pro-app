@@ -46,6 +46,7 @@ import {
 } from '../lib/shioaji';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
 import type { ContractInfo } from '../lib/types/contract';
+import { orWarrant } from '../lib/watchlist-member-type';
 import { onListRenamed, withListRenamed, type ListRenamed } from '../lib/watchlist-sync';
 import type { KBars, Snapshot } from '../lib/types/market';
 import { fmtPrice } from '../lib/utils/format';
@@ -1079,10 +1080,10 @@ export function IntradayWallPanel({
                     // 若在這裡 prime 新物件，App 的兩個 selected 同步
                     // effect（items 版 vs cache 版）會互相覆寫，造成無限
                     // re-render + K 線/走勢圖 kbars 風暴（QA 實測 28 req/s）
-                    const info = await ensureContract(
-                        c.code,
-                        c.security_type ?? undefined,
-                    );
+                    // 清單存成 STK 的權證查不到股票時改查權證（#792）
+                    const info = await (c.security_type
+                        ? orWarrant(c.code, c.security_type, (type) => ensureContract(c.code, type ?? undefined))
+                        : ensureContract(c.code));
                     out.push(info);
                 }),
             );

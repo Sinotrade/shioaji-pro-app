@@ -16,6 +16,7 @@ import { ConfirmDialog, Dialog, Menu, TooltipProvider } from '../ui';
 import { ROOT_PX, vars } from '../theme.css';
 import { PanelChrome } from './panel-chrome';
 import { failedLookups } from '../lib/watchlist-expired';
+import { memberType } from '../lib/watchlist-member-type';
 import { HOLDINGS_ID, type WatchlistHoldings } from '../lib/watchlist-holdings';
 import { HoldingsAccounts, HoldingsStatus, holdingsChoice, serverListLabel } from './watchlist-holdings';
 import { Tool, ViewMenu } from './watchlist-view';
@@ -307,7 +308,7 @@ export function Watchlist({
     const locked = readOnly ? structureBusy : !canRemove || loadError;
     const targets = serverLists.filter(l => l.id !== activeListId);
     const isMember = (s: ProductSuggestion, item?: WatchItem): boolean => item
-        ? keyOf(item) === suggestionKey(s) && item.contract.security_type === s.security_type
+        ? keyOf(item) === suggestionKey(s) && memberType(item.contract) === memberType(s)
         : items.some(i => isMember(s, i));
     const selection = useMemo(() => new Set(checked), [checked]);
     const selected = useMemo(() => items.filter(i => selection.has(memberOf(i))), [items, selection]);
@@ -519,7 +520,7 @@ export function Watchlist({
     const overflow = rows.length && layout.overflow ? `${layout.overflow / ROOT_PX}rem` : '';
     const dragDown = !!drop && rows.findIndex(i => memberOf(i) === dragging) < rows.findIndex(i => memberOf(i) === drop);
     const current = rows.filter(i => keyOf(i) === selectedCode);
-    const exact = current.filter(i => i.contract.security_type === selectedType);
+    const exact = current.filter(i => memberType(i.contract) === memberType({ region: i.contract.region, security_type: selectedType }));
     // 庫存的合約一定有型別：選的是同代碼的指數時，不退回只比代碼
     const highlighted = new Set((exact.length || (readOnly && selectedType) ? exact : current).map(memberOf));
     const content = rows.map((item, index) => {

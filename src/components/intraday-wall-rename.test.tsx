@@ -3,9 +3,9 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ lists: vi.fn() }));
+const mocks = vi.hoisted(() => ({ lists: vi.fn(), ensure: vi.fn() }));
 vi.mock('../lib/shioaji', async (orig) => ({ ...await orig<object>(), fetchWatchlists: mocks.lists, fetchSnapshots: async () => [] }));
-vi.mock('../lib/contracts-cache', async (orig) => ({ ...await orig<object>(), ensureContract: () => new Promise(() => undefined) }));
+vi.mock('../lib/contracts-cache', async (orig) => ({ ...await orig<object>(), ensureContract: mocks.ensure }));
 
 import { emitListRenamed } from '../lib/watchlist-sync';
 import { IntradayWallPanel } from './intraday-wall';
@@ -29,6 +29,7 @@ beforeEach(() => {
     });
     data.clear();
     data.set(ACTIVE, 'a');
+    mocks.ensure.mockReset().mockImplementation(() => new Promise(() => undefined));
     mocks.lists.mockReset().mockResolvedValue([list('a', '甲', 1), list('b', '乙', 3)]);
 });
 afterEach(async () => {
@@ -87,4 +88,12 @@ it('讀到空陣列會再讀', async () => {
     await mount('b');
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(select().props.value).toBe('b');
+});
+
+it.each([[404, [['043693', 'STK'], ['043693', 'WRT']]], [503, [['043693', 'STK']]]])('清單存成 STK 的權證：股票查詢回 %i 時的查詢順序（#792）', async (status, asked) => {
+    mocks.lists.mockResolvedValue([{ id: 'a', name: '甲', contracts: [{ code: '043693', security_type: 'STK', exchange: 'TSE' }] }]);
+    mocks.ensure.mockImplementation((_code: string, type: string) => type === 'WRT'
+        ? new Promise(() => undefined) : Promise.reject(Object.assign(new Error('failed'), { status })));
+    await mount();
+    expect(mocks.ensure.mock.calls).toEqual(asked);
 });

@@ -145,6 +145,16 @@ it('搜尋結果已在清單時，Enter 和點選一樣先問是否移除；狀�
     expect(document.activeElement).toBe(document.querySelector('[aria-label="搜尋商品"]'));
 });
 
+it.each([['STK', true], ['WRT', true], ['IND', false]])('搜尋到的權證：清單裡同代碼的是 %s 時，已在清單＝%s（#792）', async (security_type, listed) => {
+    await render({ items: [item('043693', { security_type })] });
+    await click(button('加入商品（/）'));
+    search.suggestions = [{ code: '043693', security_type: 'WRT', exchange: 'TSE', detail: '', region: 'TW', name: '測試購' }];
+    await act(async () => root.render(null));
+    await render({ items: [item('043693', { security_type })] });
+    await click(button('加入商品（/）'));
+    expect(document.querySelector('[role="option"]')!.textContent!.includes('已在清單')).toBe(listed);
+});
+
 it('關閉再開搜尋列，留下的文字會重新搜尋', async () => {
     await render();
     await click(button('加入商品（/）'));

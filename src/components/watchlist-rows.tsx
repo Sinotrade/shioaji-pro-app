@@ -16,6 +16,7 @@ import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
 import { fmtUsPrice } from '../lib/us/decimal';
 import { usExtTitle } from '../lib/us/us-session-view';
 import { isExpiredMember } from '../lib/watchlist-expired';
+import { memberType } from '../lib/watchlist-member-type';
 import { codeFirst, labels, measureWatchlist, watchlistLayout, type WatchLayout } from '../lib/watchlist-layout';
 import { nextSort, writeWatchPrefs, type SortColumn, type WatchPrefs } from '../lib/watchlist-prefs';
 import { ROOT_PX } from '../theme.css';
@@ -33,7 +34,7 @@ import * as css from './watchlist.css';
 
 const keyOf = (item: WatchItem) => contractLinkKey(item.contract);
 /** 列的身分：同代碼的股票與指數連動 key 相同，所以加上型別（同 use-watchlist 的 membershipKey） */
-export const memberOf = (item: WatchItem) => `${item.contract.security_type}:${keyOf(item)}`;
+export const memberOf = (item: WatchItem) => `${memberType(item.contract)}:${keyOf(item)}`;
 export function category({ contract: c }: WatchItem) {
     if (c.security_type === 'IND') return '指數';
     if (c.region === 'US') return '美股';

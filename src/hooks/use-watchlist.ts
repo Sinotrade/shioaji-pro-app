@@ -12,6 +12,7 @@ import {
     createWatchlist,
     deleteWatchlist,
     fetchContractInfo,
+    fetchContracts,
     fetchSnapshots,
     fetchWatchlists,
     removeWatchlistContracts,
@@ -27,12 +28,14 @@ import { createSnapshotRetry, type SnapshotRetry } from '../lib/snapshot-retry';
 import { noteUsReference } from '../lib/us/us-quotes';
 import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '../lib/us/us-contracts';
 import { cachedUsIndexInfo, loadUsIndexInfo, toUsIndexContractInfo } from '../lib/us/us-indices';
+import { isWarrantContract } from '../lib/contract-market';
 import { onContractEvent } from '../lib/stream';
 import { notify } from '../lib/trade';
 import { emitListRenamed, onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
 import { expiredMembers, failedLookups, isExpiredMember } from '../lib/watchlist-expired';
 import { relocateView } from '../lib/watchlist-prefs';
 import { sameMember, sameMembers, watchlistDoubt, watchlistErrorNotice, WatchlistWriteError } from '../lib/watchlist-confirm';
+import { memberType, orWarrant } from '../lib/watchlist-member-type';
 import { isChildWindow } from '../lib/window-role';
 import type { ContractInfo, SecurityType } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
@@ -102,13 +105,30 @@ const isUsMember = (contract: MemberBase) => contract.region === 'US';
 
 // 伺服器上存的 target_code：和商品資料裡的可能不同，之後查不到商品資料時要照存的送回
 const storedTargets = new WeakMap<ContractInfo, string | null>();
+// 伺服器上存的類型：權證可能存成 STK，商品資料是 WRT。只用來原樣送回，下單與行情看 contract.security_type
+const storedTypes = new WeakMap<ContractInfo, SecurityType>();
+
+/** 記下伺服器目前替這些成員存的類型 */
+function keepStoredTypes(contracts: readonly ContractInfo[], server: readonly ServerWatchlistContract[] | undefined) {
+    const types = new Map(server?.map((member) => [membershipKey(member), member.security_type]));
+    for (const contract of contracts) {
+        const type = types.get(membershipKey(contract));
+        if (type) storedTypes.set(contract, type);
+    }
+}
+
+/** 寫回伺服器用：類型換回它存的那一種；相同就是原本的物件 */
+function asStored(contract: ContractInfo): ContractInfo {
+    const type = storedTypes.get(contract);
+    return !type || type === contract.security_type ? contract : { ...contract, security_type: type };
+}
 
 /** ContractInfo → 伺服器清單的成員格式；美股帶 region（台股維持舊格式） */
 function toWire(contract: ContractInfo): ServerWatchlistContract {
     const stored = storedTargets.get(contract);
     const target = stored === undefined ? contract.target_code : stored;
     return {
-        security_type: contract.security_type,
+        security_type: asStored(contract).security_type,
         exchange: contract.exchange ?? '',
         code: contract.code,
         ...(contract.region === 'US' ? { region: 'US' as const } : {}),
@@ -156,15 +176,29 @@ export function resolveWatchlistContract(
     // The watchlist already contains a Base contract. Fetch only the typed
     // details; preserve the generic lookup for legacy/missing types and WRT,
     // whose Info endpoint requires an underlying shard.
-    const lookup = base.security_type && base.security_type !== 'WRT'
-        ? fetchContractInfo(base.code, base.security_type)
+    const lookup = base.security_type
+        ? orWarrant(base.code, base.security_type, (type) => type === 'WRT'
+            ? resolveContract(base.code, type)
+            : fetchContractInfo(base.code, type))
         : resolveContract(base.code, base.security_type);
     // A 404 never recovers on retry: keep the member as a removable row so
     // one expired or delisted contract cannot leave the list stuck in error.
     return lookup.catch((error: unknown) => {
         if ((error as { status?: unknown } | null)?.status !== 404) throw error;
-        return placeholder(base, '已到期或下市');
+        const gone = () => placeholder(base, '已到期或下市');
+        if (!isWarrantContract({ security_type: base.security_type ?? undefined, code: base.code })) return gone();
+        // 權證資料還沒有內容時，每一檔都是 404：不能當成下市
+        return hasWarrants().then((loaded) => {
+            if (!loaded) throw new Error('權證資料尚未載入');
+            return gone();
+        });
     });
+}
+
+let warrantCheck: Promise<boolean> | null = null;
+/** 伺服器的權證資料有沒有內容；同時查的共用一次 */
+function hasWarrants(): Promise<boolean> {
+    return warrantCheck ??= fetchContracts('WRT', 1, 1).then(({ total }) => total > 0).finally(() => { warrantCheck = null; });
 }
 
 /** 查不到商品資料的成員：伺服器存的欄位原樣留著，整份清單存回時才不會弄丟或改掉它 */
@@ -191,6 +225,7 @@ function placeholder(base: ServerWatchlistContract, reason: string): ContractInf
 async function resolveMember(base: ServerWatchlistContract, known?: ContractInfo): Promise<ContractInfo> {
     const contract = await lookupMember(base, known);
     storedTargets.set(contract, base.target_code ?? null);
+    keepStoredTypes([contract], [base]);
     return contract;
 }
 
@@ -208,16 +243,18 @@ async function lookupMember(base: ServerWatchlistContract, known?: ContractInfo)
     }
 }
 
-/** 整份存回；存成功後伺服器上的 target_code 就是這次送出的 */
-async function saveContracts(id: string, contracts: ContractInfo[]) {
+/** 整份存回；存成功後伺服器上的 target_code 就是這次送出的。`server`：寫入前讀到的成員，類型照它存的送回 */
+async function saveContracts(id: string, contracts: ContractInfo[], server: readonly ServerWatchlistContract[]) {
     // 整份覆寫只用來存順序或換代碼；移除最後一檔走成員 DELETE，不會用空的內容覆寫
     if (!contracts.length) throw new Error('沒有清單內容可存');
-    await syncWatchlist(id, contracts);
+    keepStoredTypes(contracts, server);
+    const saved = await syncWatchlist(id, contracts.map(asStored));
+    keepStoredTypes(contracts, saved?.contracts);
     contracts.forEach((contract) => storedTargets.set(contract, contract.target_code ?? null));
 }
 
 const membershipKey = (contract: MemberBase) =>
-    `${contract.security_type}:${memberLinkKey(contract)}`;
+    `${memberType(contract)}:${memberLinkKey(contract)}`;
 
 /** 給合約就比型別＋連動 key（同代碼的股票與指數是兩檔）；只給連動 key 就比 key，呼叫端取第一檔 */
 const matchesMember = (target: string | MemberBase) => typeof target === 'string'
@@ -628,7 +665,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                     return;
                 }
                 try {
-                    await saveContracts(id, contractsToSave);
+                    await saveContracts(id, contractsToSave, read.raw.contracts);
                 } catch (error) {
                     failedSaves.current.add(id);
                     throw error;
@@ -759,7 +796,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                             latest = now;
                             return;
                         }
-                        await saveContracts(list.id, contracts);
+                        await saveContracts(list.id, contracts, raw.contracts);
                         desiredContracts.current.set(list.id, contracts);
                         await refreshLists();
                     });
@@ -869,7 +906,6 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             if (isUsMember(contract) && !contract.exchange) {
                 throw new Error(`查不到美股 ${contract.code} 的交易所，無法加入自選`);
             }
-            const key = memberLinkKey(contract);
             // 組合商品（合成合約）不能進自選 — server 端自選清單只收
             // 一般合約 code，同步會 400；組合請用「組合商品」面板
             if (contract.combo) {
@@ -878,7 +914,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 );
             }
             primeContract(contract);
-            if (items.some((i) => memberLinkKey(i.contract) === key)) {
+            if (items.some((i) => sameMember(i.contract, contract))) {
                 return contract;
             }
             // Resolution can outlive a rename that replaced this list ID.
@@ -889,21 +925,22 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             await enqueueMutation(id, async () => {
                 const desired = desiredContracts.current.get(id);
                 // A partly loaded list has no local copy; this session's confirmed adds still catch a double add.
-                if (desired?.some((item) => memberLinkKey(item) === key) ||
-                    [...(committedMembership.current.get(id)?.values() ?? [])].some((item) => item && memberLinkKey(item) === key)) return;
+                if (desired?.some((item) => sameMember(item, contract)) ||
+                    [...(committedMembership.current.get(id)?.values() ?? [])].some((item) => item && sameMember(item, contract))) return;
                 const changes = committedMembership.current.get(id) ?? new Map();
                 // 送出後回應可能遺失但已加入：先清掉舊的移除記錄，否則之後改名會漏掉它（同 transferSymbols）
                 if (changes.get(membershipKey(contract)) === null) changes.delete(membershipKey(contract));
                 // 沒收到回應前都算結果不明：讀不到伺服器內容時，整份存檔不能把它蓋掉（同 transferSymbols）
                 const pendingKey = `${id}:${membershipKey(contract)}`;
                 unconfirmedAdds.current.add(pendingKey);
-                const saved = await rereadOnDoubt(() => addWatchlistContracts(id, [contract]));
+                const saved = await rereadOnDoubt(() => addWatchlistContracts(id, [asStored(contract)]));
                 unconfirmedAdds.current.delete(pendingKey);
                 if (saved?.contracts && !saved.contracts.some((member) => sameMember(member, contract))) {
                     const error = new WatchlistWriteError('unconfirmed', '伺服器沒有加入這檔商品');
                     rereadIfDoubtful(error);
                     throw error;
                 }
+                keepStoredTypes([contract], saved?.contracts);
                 if (isUsMember(contract)) noticeUsWatchlistOnce();
                 // 寫入回應是目前的清單：之前的移除記錄若已不成立就清掉（同 transferSymbols）
                 saved?.contracts?.forEach((member) => {
@@ -942,7 +979,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
 
     // 批次移除也走成員 DELETE，不能用不完整的本機清單覆寫整份清單。
     const removeMembers = useCallback(async (id: string, contracts: ContractInfo[]) => {
-        await rereadOnDoubt(() => removeWatchlistContracts(id, contracts));
+        await rereadOnDoubt(() => removeWatchlistContracts(id, contracts.map(asStored)));
         const changes = committedMembership.current.get(id) ?? new Map();
         const gone = new Set(contracts.map(membershipKey));
         const desired = desiredContracts.current.get(id);
@@ -1019,7 +1056,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                         if (changes.get(membershipKey(c)) === null) changes.delete(membershipKey(c));
                         unconfirmedAdds.current.add(`${target}:${membershipKey(c)}`);
                     });
-                    const saved = await rereadOnDoubt(() => addWatchlistContracts(target, additions));
+                    const saved = await rereadOnDoubt(() => addWatchlistContracts(target, additions.map(asStored)));
                     if (id === HOLDINGS_ID && additions.some(isUsMember)) noticeUsWatchlistOnce();
                     const present = new Set(saved.contracts.map(membershipKey));
                     if (saved.id !== target) throw new Error('未確認加入');
@@ -1107,7 +1144,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             const source = activeIdRef.current;
             if (source === HOLDINGS_ID || source !== activeListId || structureBusyRef.current || (copy && !canReplaceList.current)) return;
             const contracts = copy ? items.map(i => i.contract) : [];
-            const wl = await createWatchlist(name, contracts).catch(async (error: unknown) => {
+            const wl = await createWatchlist(name, contracts.map(asStored)).catch(async (error: unknown) => {
                 const doubt = watchlistDoubt(error);
                 const lists = doubt ? await refreshLists().catch(() => []) : [];
                 notify(doubt === 'duplicate' ? { kind: 'err', title: '清單名稱重複', body: `已有名為「${name}」的清單` }
@@ -1191,6 +1228,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                     relocateView(id, created.id, oldKept);
                     // No full local copy (partly loaded list): keep none.
                     const desired = authoritative ?? desiredContracts.current.get(id);
+                    if (desired) keepStoredTypes(desired, created.contracts);
                     // 畫面照伺服器上的新清單：別處加過或換過順序時，重新載入這份清單的列
                     const local = desired?.map(toWire);
                     reloadRows = !local || !sameMembers(created.contracts, local) ||
