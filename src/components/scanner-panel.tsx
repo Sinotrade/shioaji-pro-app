@@ -1,10 +1,12 @@
 import { RefreshButton } from './refresh-button';
 import { useQuery } from '../hooks/use-query';
+import { RANKING_REFRESH_MS, useAutoRefresh } from '../hooks/use-auto-refresh';
+import { useOnScreen } from '../hooks/use-visible-load';
 // src/components/scanner-panel.tsx — market movers leaderboard
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { focusSector } from '../lib/sector-sync';
-import { confirmEmpty, noRows, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
+import { confirmEmpty, isQuotaUsedText, noRows, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { fetchScanner } from '../lib/shioaji';
 import {
     categoryOf,
@@ -12,6 +14,11 @@ import {
     sectorLabel,
     type StockMeta,
 } from '../lib/stock-index';
+import { ensureContract } from '../lib/contracts-cache';
+import { canReplaceSnapshotTime } from '../lib/display-book';
+import { retainQuote } from '../lib/quote-ownership';
+import { ensureStream, getQuote, subscribeQuoteStore } from '../lib/stream';
+import { realTrade } from '../lib/trial-frame';
 import type { ScannerItem, ScannerType } from '../lib/types/market';
 import { fmtInt, fmtPct, fmtPrice } from '../lib/utils/format';
 import * as panel from './panel.css';
@@ -28,6 +35,10 @@ const MODES: { key: string; type: ScannerType; label: string; ascending: boolean
     { key: 'multi', type: 'ChangePercentRank', label: '複選', ascending: true },
 ];
 
+// 每張榜各自確認空的結果（#650）：複選合併後才看，缺一張榜看不出來
+const fetchRank = (type: ScannerType, count: number, ascending: boolean) =>
+    confirmEmpty(fetchScanner(type, count, ascending), noRows);
+
 // 複選 (issue #2): union three deep ranks, then intersect by thresholds —
 // the top names are often untradeable, crossing conditions finds the rest.
 // `short` flips the 漲幅 condition to 跌幅 so you can screen short candidates
@@ -39,9 +50,9 @@ async function fetchMulti(
     short: boolean,
 ): Promise<ScannerItem[]> {
     const [pct, vol, amt] = await Promise.all([
-        fetchScanner('ChangePercentRank', 100, !short),
-        fetchScanner('VolumeRank', 100, true),
-        fetchScanner('AmountRank', 100, true),
+        fetchRank('ChangePercentRank', 100, !short),
+        fetchRank('VolumeRank', 100, true),
+        fetchRank('AmountRank', 100, true),
     ]);
     const byCode = new Map<string, ScannerItem>();
     for (const r of [pct, vol, amt]) {
@@ -73,12 +84,59 @@ function filterMulti(rows: ScannerItem[], minPct: number, minVolK: number, minAm
 }
 
 const MODE_KEY = 'sj-pro-scanner-mode';
-const REFRESH_MS = 15000;
 
 // 額 in 億 for readability
 function fmtAmount(amount: number): string {
     if (!Number.isFinite(amount) || amount <= 0) return '';
     return `${(amount / 1e8).toFixed(1)}億`;
+}
+
+// 只訂閱捲動區內看得到的列；只要 Tick（useQuote 會連 BidAsk 一起訂，額度多一倍）
+function useVisibleTick(code: string) {
+    const ref = useRef<HTMLSpanElement>(null);
+    const visible = useOnScreen(ref);
+    useEffect(() => {
+        if (!visible) return;
+        ensureStream();
+        let active = true;
+        let release: (() => void) | undefined;
+        // 查不到合約就沒有即時價，該列維持排行查詢的價格
+        void ensureContract(code)
+            .then((contract) => { if (active) release = retainQuote(contract, 'Tick'); })
+            .catch(() => undefined);
+        return () => { active = false; release?.(); };
+    }, [code, visible]);
+    const tick = useSyncExternalStore(
+        useCallback((listener: () => void) => subscribeQuoteStore(code, listener), [code]),
+        () => realTrade(getQuote(code)),
+    );
+    return { ref, tick };
+}
+
+function RowValue({ item, showAmount }: { item: ScannerItem; showAmount: boolean }) {
+    const { ref: priceRef, tick } = useVisibleTick(item.code);
+    // 退訂後 store 仍留著舊 Tick，比排行查詢舊就不用
+    const live = tick && canReplaceSnapshotTime(tick, item.datetime ?? '') ? tick : undefined;
+    const close = live ? Number(live.close) : item.close;
+    const change = live?.price_chg !== undefined ? Number(live.price_chg) : close - (item.close - item.change_price);
+    const volume = live?.total_volume ?? item.total_volume;
+    const amount = live?.total_amount !== undefined ? Number(live.total_amount) : item.total_amount;
+    const dir = change > 0 ? 'up' : change < 0 ? 'down' : 'flat';
+    // reference = close - change; guard zero/flat prices
+    const ref = close - change;
+    const pct = change && ref > 0 ? (change / ref) * 100 : 0;
+    return (
+        <span className={styles.valueBlock}>
+            <span className={`${styles.scValue} ${panel.dirText[dir]}`}>
+                {/* valueBlock 是 display: contents、沒有版面框，觀察價格格子 */}
+                <span ref={priceRef} className={styles.scPrice}>{fmtPrice(close)}</span>{' '}
+                <span className={styles.scPct}>{fmtPct(pct)}</span>
+            </span>
+            <span className={styles.scSub}>
+                {showAmount ? fmtAmount(amount) : volume > 0 ? fmtInt(volume) : ''}
+            </span>
+        </span>
+    );
 }
 
 export function ScannerPanel({
@@ -103,22 +161,33 @@ export function ScannerPanel({
     const [multiShort, setMultiShort] = useState(
         () => localStorage.getItem('sj-scan-multishort') === '1',
     );
-    const [index, setIndex] = useState<StockMeta[] | null>(null);
+    const [index, setIndex] = useState<StockMeta[]>([]);
     const mode = MODES.find((m) => m.key === modeKey) ?? MODES[0]!;
-    const query = useQuery(() => confirmEmpty(mode.key === 'multi' ? fetchMulti(0, 0, 0, multiShort) : fetchScanner(mode.type, 20, mode.ascending), noRows),
-        `scanner:${mode.key}:${mode.key === 'multi' ? multiShort : mode.ascending}`, true);
-    const error = query.error;
-    useReloadAfterQuotaReset(error, () => void query.refresh());
+    const queryKey = `scanner:${mode.key}:${mode.key === 'multi' ? multiShort : mode.ascending}`;
+    const query = useQuery(() => mode.key === 'multi' ? fetchMulti(0, 0, 0, multiShort) : fetchRank(mode.type, 20, mode.ascending),
+        queryKey, true);
+    useReloadAfterQuotaReset(query.error, () => void query.refresh());
+    // 重查時 useQuery 會先清掉錯誤；畫面留著上一次的，錯誤說明才不會每次重查都閃一下、把列推上推下
+    const shownError = useRef({ key: queryKey, error: query.error });
+    if (!query.loading || shownError.current.key !== queryKey) shownError.current = { key: queryKey, error: query.error };
+    const error = shownError.current.error;
+    const bodyRef = useRef<HTMLDivElement>(null);
+    const onScreen = useOnScreen(bodyRef);
+    // 流量用完就不定時重查（ADR 0002），恢復後由 useReloadAfterQuotaReset 補查
+    useAutoRefresh(query.refresh, RANKING_REFRESH_MS, query.updatedAt, queryKey, onScreen && !isQuotaUsedText(query.error));
     const items = useMemo(() => mode.key === 'multi' ? filterMulti(query.data ?? [], minPct, minVolK, minAmtB, multiShort) : query.data ?? [],
         [query.data, mode.key, minPct, minVolK, minAmtB, multiShort]);
 
 
     // Contract V2: fetch typed StockInfo only for the visible scanner rows.
+    // 產業不會跟著名次變：每次更新只查還沒查過的，不然一張榜每分鐘多 20 個請求
     useEffect(() => {
+        const missing = items.map((item) => item.code).filter((code) => !index.some((meta) => meta.code === code));
+        if (!missing.length) return;
         let alive = true;
-        loadStockDetails(items.map((item) => item.code))
+        loadStockDetails(missing)
             .then((details) => {
-                if (alive) setIndex(details);
+                if (alive) setIndex((prev) => [...prev, ...details]);
             })
             .catch(() => undefined);
         return () => {
@@ -128,7 +197,7 @@ export function ScannerPanel({
     const catByCode = useMemo(() => {
         const m = new Map<string, string>();
         for (const it of items) {
-            const c = index ? categoryOf(index, it.code) : null;
+            const c = categoryOf(index, it.code);
             if (c) m.set(it.code, c);
         }
         return m;
@@ -207,7 +276,7 @@ export function ScannerPanel({
                     ))}
                 </div>
             )}
-            <div className={`${panel.panelBody} ${styles.body}`}>
+            <div ref={bodyRef} className={`${panel.panelBody} ${styles.body}`}>
                 {items.length === 0 && !error && (
                     <div className={styles.errorBox}>
                         <AsyncStatus
@@ -228,24 +297,6 @@ export function ScannerPanel({
                     </div>
                 )}
                 {items.map((it, i) => {
-                    const dir =
-                        it.change_price > 0
-                            ? 'up'
-                            : it.change_price < 0
-                              ? 'down'
-                              : 'flat';
-                    // reference = close - change; guard zero/flat prices
-                    const ref = it.close - it.change_price;
-                    const pct =
-                        it.change_price && ref > 0
-                            ? (it.change_price / ref) * 100
-                            : 0;
-                    const sub =
-                        mode.key === 'amt'
-                            ? fmtAmount(it.total_amount)
-                            : it.total_volume > 0
-                              ? fmtInt(it.total_volume)
-                              : '';
                     const cat = catByCode.get(it.code);
                     // 窄面板隱藏產業類別，名稱與產業改由 title 提供
                     const tip = cat ? `${it.name}・${sectorLabel(cat)}` : it.name;
@@ -284,19 +335,7 @@ export function ScannerPanel({
                                     {sectorLabel(cat)}
                                 </button>
                             )}
-                            <span className={styles.valueBlock}>
-                                <span
-                                    className={`${styles.scValue} ${panel.dirText[dir]}`}
-                                >
-                                    <span className={styles.scPrice}>
-                                        {fmtPrice(it.close)}
-                                    </span>{' '}
-                                    <span className={styles.scPct}>
-                                        {fmtPct(pct)}
-                                    </span>
-                                </span>
-                                <span className={styles.scSub}>{sub}</span>
-                            </span>
+                            <RowValue item={it} showAmount={mode.key === 'amt'} />
                         </div>
                     );
                 })}

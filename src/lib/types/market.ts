@@ -206,6 +206,8 @@ export interface ScannerItem {
     code: string;
     name: string;
     date: string;
+    /** 最後成交時間（台北，`YYYY-MM-DDTHH:mm:ss.ffffff`） */
+    datetime?: string;
     close: number;
     open: number;
     high: number;
