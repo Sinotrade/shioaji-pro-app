@@ -1,40 +1,27 @@
 import { retainQuote } from '../lib/quote-ownership';
 // src/components/vol-profile.tsx — 分價量表 + 內外盤比.
-// Aggregates today's history ticks once, then accumulates live ticks.
+// Aggregates today's history ticks once, then accumulates live ticks (vol-profile-book.ts：重疊的只算一次).
 
 import { useEffect, useMemo, useState } from 'react';
 import { checkQuoteQuota, EmptyAnswerError, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
 import { fetchHistoryTicks } from '../lib/shioaji';
 import { onAnyTick } from '../lib/stream';
 import type { ContractBase } from '../lib/types/contract';
+import type { HistoryTicks } from '../lib/types/tick';
 import { fmtInt, fmtPrice } from '../lib/utils/format';
-import { dateStrOffset } from '../lib/utils/kbars';
+import { addLive, historyDates, mergeHistory, newVolBook, shortOf, type VolBook } from '../lib/vol-profile-book';
 import * as dock from './bottom-dock.css';
+import { button } from './controls.css';
 import * as panel from './panel.css';
 import * as styles from './vol-profile.css';
 import { AsyncStatus } from './async-status';
 
-interface Level {
-    buy: number; // 外盤 (成交在賣方掛單價, tick_type 1)
-    sell: number; // 內盤 (tick_type 2)
-}
-
-type Profile = Map<number, Level>;
-
-function addTo(profile: Profile, price: number, vol: number, tickType: number) {
-    const lv = profile.get(price) ?? { buy: 0, sell: 0 };
-    if (tickType === 1) lv.buy += vol;
-    else if (tickType === 2) lv.sell += vol;
-    else {
-        lv.buy += vol / 2;
-        lv.sell += vol / 2;
-    }
-    profile.set(price, lv);
-}
+/** 逐筆只更新記憶體裡的統計，畫面最多這麼久重畫一次（UX-PERF-1） */
+const REPAINT_MS = 250;
 
 export function VolProfile({ contract }: { contract: ContractBase }) {
     const [version, setVersion] = useState(0);
-    const [profile, setProfile] = useState<Profile>(new Map());
+    const [book, setBook] = useState<VolBook>(() => newVolBook(contract.security_type === 'STK'));
     const [loading, setLoading] = useState(true);
     const [historyError, setHistoryError] = useState(false);
     const [retrySeq, setRetrySeq] = useState(0);
@@ -43,44 +30,51 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
 
     useEffect(() => {
         let cancelled = false;
-        const prof: Profile = new Map();
-        setProfile(prof);
+        const isFop =
+            contract.security_type === 'FUT' ||
+            contract.security_type === 'OPT';
+        // 股票用累計量去重、期貨選擇權用成交時間（vol-profile-book.ts）
+        const prof = newVolBook(contract.security_type === 'STK');
+        setBook(prof);
         setLoading(true);
         setHistoryError(false);
         setHistoryQuota(null);
 
-        const isFop =
-            contract.security_type === 'FUT' ||
-            contract.security_type === 'OPT';
+        // 視窗藏起來時不重畫，統計照算；回來時馬上畫一次
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const paint = () => {
+            timer = null;
+            if (!cancelled && document.visibilityState !== 'hidden') setVersion((v) => v + 1);
+        };
+        const repaint = () => {
+            if (timer === null) timer = setTimeout(paint, REPAINT_MS);
+        };
+        const onVisible = () => {
+            if (document.visibilityState === 'visible') repaint();
+        };
+        document.addEventListener('visibilitychange', onVisible);
+
         const load = async () => {
             let successfulDates = 0;
-            let foundTicks = false;
-            const dates = isFop
-                ? [dateStrOffset(-1), dateStrOffset(0)]
-                : [dateStrOffset(0)];
+            let found: HistoryTicks | null = null;
+            const dates = historyDates(isFop);
             for (const d of dates) {
                 try {
                     const h = await fetchHistoryTicks(contract, d);
                     successfulDates += 1;
                     if (h.datetime.length > 0) {
-                        foundTicks = true;
-                        for (let i = 0; i < h.close.length; i++) {
-                            addTo(
-                                prof,
-                                h.close[i] ?? 0,
-                                h.volume[i] ?? 0,
-                                h.tick_type[i] ?? 0,
-                            );
-                        }
+                        found = h;
                         break;
                     }
                 } catch {
                     // try next date
                 }
             }
-            const quota = !foundTicks && successfulDates > 0 ? await checkQuoteQuota() : 'left';
+            const quota = !found && successfulDates > 0 ? await checkQuoteQuota() : 'left';
             if (!cancelled) {
-                setHistoryError(!foundTicks && (successfulDates !== dates.length || quota !== 'left'));
+                // 歷史回來之前收到的即時逐筆在這裡補進來，重疊的只算一次
+                mergeHistory(prof, found);
+                setHistoryError(!found && (successfulDates !== dates.length || quota !== 'left'));
                 setHistoryQuota(quota === 'left' ? null : quotaMessage(new EmptyAnswerError(quota)));
                 setVersion((v) => v + 1);
                 setLoading(false);
@@ -91,18 +85,19 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
         const releaseQuote = retainQuote(contract, 'Tick');
         const off = onAnyTick((tick) => {
             if (tick.code !== contract.code) return;
-            addTo(prof, Number(tick.close), tick.volume, tick.tick_type);
-            setVersion((v) => v + 1);
+            if (addLive(prof, tick)) repaint();
         });
         return () => {
             cancelled = true;
+            if (timer !== null) clearTimeout(timer);
+            document.removeEventListener('visibilitychange', onVisible);
             off();
             releaseQuote();
         };
     }, [contract, retrySeq]);
 
     const { rows, maxTotal, buySum, sellSum } = useMemo(() => {
-        const entries = [...profile.entries()]
+        const entries = [...book.levels.entries()]
             .filter(([p]) => p > 0)
             .sort((a, b) => b[0] - a[0]);
         let buySum = 0;
@@ -129,10 +124,12 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
         }
         return { rows, maxTotal, buySum, sellSum };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [profile, version]);
+    }, [book, version]);
 
     const total = buySum + sellSum;
     const buyPct = total > 0 ? (buySum / total) * 100 : 50;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const short = useMemo(() => shortOf(book), [book, version]);
 
     if (loading && rows.length === 0) {
         return <div className={dock.emptyState}><AsyncStatus phase='loading' text='統計分價量中…' /></div>;
@@ -161,6 +158,12 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
                     內盤 {(100 - buyPct).toFixed(1)}%
                 </span>
             </div>
+            {short > 0 && (
+                <div className={styles.note}>
+                    <span>有 {fmtInt(Math.round(short))} 張成交沒收到</span>
+                    <button type='button' className={button({ tone: 'ghost', size: 'sm' })} onClick={() => setRetrySeq(n => n + 1)}>重新統計</button>
+                </div>
+            )}
             <div className={styles.list}>
                 {rows.map(([price, lv]) => {
                     const t = lv.buy + lv.sell;
