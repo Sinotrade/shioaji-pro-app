@@ -13,7 +13,7 @@ export interface PwPerson {
     links: string[];
 }
 
-export const STORAGE_KEY = 'sj-postwatch-people';
+export const STORAGE_KEY = 'sj-pro-postwatch-people';
 export const MAX_PEOPLE = 50;
 export const MAX_LINKS = 6;
 export const MAX_NAME = 40;
