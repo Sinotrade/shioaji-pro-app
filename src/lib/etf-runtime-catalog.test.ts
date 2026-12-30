@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import bundled from './data/etf-catalog.json';
 import { buildEtfCatalog } from './etf-catalog-normalizer.mjs';
 import type { EtfNameCatalog } from './etf-runtime-catalog';
-import { ETF_SOURCE_ROUTES } from './public-metadata-routes';
+import { ETF_PREMIUM_ROUTE, ETF_SOURCE_ROUTES } from './public-metadata-routes';
 
 const m = vi.hoisted(() => ({ native: false, nativeFetch: vi.fn(), fetch: vi.fn() }));
 vi.mock('./runtime', () => ({ get isTauri() { return m.native; } }));
@@ -447,6 +447,15 @@ describe('shared background refresh lifecycle', () => {
         expect(runtime.getEtfNamesStatus()).toEqual({ usingSnapshot: true });
         expect(runtime.etfNameForLive('00679B', 'OTC')?.name).toBe('元大美債20年');
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a deployment that only lacks the ETF premium route keeps refreshing names: the missing flag is per route', async () => {
+        const { fetchPublicJson } = await import('./public-metadata');
+        m.fetch.mockImplementationOnce(() => Promise.resolve(new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })));
+        await expect(fetchPublicJson(ETF_PREMIUM_ROUTE)).rejects.toThrow(/route unavailable/);
+        await runtime.refreshEtfNames();
+        expect(m.fetch.mock.calls.map(([route]) => route)).toEqual([ETF_PREMIUM_ROUTE, ...ROUTES]);
+        expect(runtime.getEtfNamesStatus()).toEqual({ usingSnapshot: false });
     });
 
     it('a notification exception neither rejects refresh nor starves other subscribers', async () => {

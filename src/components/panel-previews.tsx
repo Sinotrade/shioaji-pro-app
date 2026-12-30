@@ -807,4 +807,18 @@ export const PANEL_PREVIEWS: Record<BlockType, ReactNode> = {
             <Ln x={62} y={56} w={36} />
         </Frame>
     ),
+    etfprem: (
+        <Frame>
+            <Ln x={8} y={10} w={36} />
+            <rect x='84' y='6' width='28' height='9' rx='2' fill={vars.color.danger} fillOpacity='0.28' />
+            <Ln x={8} y={24} w={44} />
+            <rect x='84' y='20' width='28' height='9' rx='2' fill={vars.color.danger} fillOpacity='0.28' />
+            <Ln x={8} y={38} w={40} />
+            <Ln x={88} y={38} w={22} color={accent} o={0.7} />
+            <Ln x={8} y={52} w={34} />
+            <Ln x={92} y={52} w={18} />
+            <Ln x={8} y={66} w={42} />
+            <Ln x={92} y={66} w={18} />
+        </Frame>
+    ),
 };

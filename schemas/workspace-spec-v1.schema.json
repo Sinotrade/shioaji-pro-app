@@ -103,7 +103,8 @@
             "optpnl",
             "backtest",
             "assistant",
-            "broadcast"
+            "broadcast",
+            "etfprem"
           ]
         },
         "x": {

@@ -36,8 +36,9 @@ export function subscribeEquityNames(listener: () => void): () => void {
 
 /** One background batch across all catalog readers; no polling or native IO. */
 export function ensureEquityNamesFresh(): void {
-    // Checked before the day rollover below, which would otherwise retry every day.
-    if (isTauri || isPublicMetadataUnavailable()) return;
+    // Checked before the day rollover below, which would otherwise retry every day. Only these
+    // three routes count: a missing ETF premium route does not stop the company names.
+    if (isTauri || isPublicMetadataUnavailable(routes.TSE, routes.OTC, routes.OES)) return;
     const now = Date.now();
     const day = todayStr();
     if (pending && attemptDay === day) return;
