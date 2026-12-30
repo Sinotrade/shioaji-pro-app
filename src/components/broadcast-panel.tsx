@@ -132,9 +132,10 @@ const EVENT_ROWS = [
     },
 ];
 
-type PanelTab = 'settings' | 'diag';
+type PanelTab = 'products' | 'params' | 'diag';
 const TAB_ITEMS: { value: PanelTab; label: string }[] = [
-    { value: 'settings', label: '設定' },
+    { value: 'products', label: '播報商品設定' },
+    { value: 'params', label: '參數設定' },
     { value: 'diag', label: '診斷' },
 ];
 
@@ -156,8 +157,8 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
     usePrivacyMoney();
     const engine = getTtsEngine();
     const [input, setInput] = useState('');
-    // 兩個分頁：日常調設定、查問題才進診斷
-    const [tab, setTab] = useState<PanelTab>('settings');
+    // 三個分頁：先選要播的商品，再調參數；查問題才進診斷
+    const [tab, setTab] = useState<PanelTab>('products');
     const [suggestions, setSuggestions] = useState<ProductSuggestion[]>([]);
     const [probe, setProbe] = useState<TtsProbe | null>(null);
 
@@ -303,7 +304,82 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                 indicatorClassName={c.tabIndicator}
                 panelClassName={styles.pane}
             >
-                {tab === 'settings' ? (
+                {tab === 'products' && (
+                    <>
+                        <section className={styles.section} aria-label='播報商品'>
+                            <h3 className={styles.sectionTitle}>播報商品（{codes.length}）</h3>
+                            {codes.length === 0 ? (
+                                <p className={styles.hint}>
+                                    尚未指定商品。加入商品後，該商品創新高／破新低／漲跌停時會語音播報。
+                                </p>
+                            ) : (
+                                <ul className={styles.list}>
+                                    {codes.map((code) => (
+                                        <TargetRow
+                                            key={code}
+                                            code={code}
+                                            onRemove={() => removeCode(code)}
+                                        />
+                                    ))}
+                                </ul>
+                            )}
+
+                            {status.noQuote.length > 0 && (
+                                <Warning>
+                                    {status.noQuote.join('、')} 已訂閱但沒有即時報價：可能是當下沒有成交，或不在交易時段
+                                    （台股盤中 09:00–13:30、盤後定價 14:00–14:30；期貨另有夜盤）。
+                                </Warning>
+                            )}
+
+                            <div className={styles.addRow}>
+                                <input
+                                    className={c.input({ size: 'md' })}
+                                    aria-label='加入播報商品'
+                                    placeholder='加入商品（如：2330、CDFR1）'
+                                    value={input}
+                                    onChange={(e) => setInput(e.target.value)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') addCode(input);
+                                        if (e.key === 'Escape' && suggestions.length > 0) {
+                                            // 只關建議清單；這一下 Esc 已被用掉，不算進雙擊 Esc 刪單（UX-KEY-1）
+                                            e.preventDefault();
+                                            setSuggestions([]);
+                                        }
+                                    }}
+                                />
+                                {suggestions.length > 0 && (
+                                    <div className={styles.suggestBox}>
+                                        {suggestions.map((s) => (
+                                            <button
+                                                type='button'
+                                                key={`${s.security_type}:${s.code}`}
+                                                className={styles.suggestRow}
+                                                onClick={() => addCode(s.code)}
+                                            >
+                                                <span className={styles.code}>{s.code}</span>
+                                                <span className={styles.name}>{s.name}</span>
+                                                <span className={styles.suggestDetail}>{s.detail}</span>
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </section>
+                        <section className={styles.section} aria-label='最近播報'>
+                            <h3 className={styles.sectionTitle}>最近播報</h3>
+                            {log.length === 0 && <p className={styles.hint}>還沒有播報紀錄。</p>}
+                            {log.slice(0, 8).map((entry) => (
+                                <div className={styles.logRow} key={`${entry.code}-${entry.at}`}>
+                                    <span className={styles.logTime}>{clockOf(entry.at)}</span>
+                                    <span className={styles.logText}>
+                                        {resolveBroadcastText(entry.text)}
+                                    </span>
+                                </div>
+                            ))}
+                        </section>
+                    </>
+                )}
+                {tab === 'params' && (
                     <>
                         <section className={styles.section} aria-label='播報控制'>
                             <h3 className={styles.sectionTitle}>播報控制</h3>
@@ -426,81 +502,9 @@ export function BroadcastPanel({ codes, onCodesChange }: BroadcastPanelProps) {
                                 <span className={styles.hint}>不受總開關影響：驗的是發聲管道，不是播報規則</span>
                             </div>
                         </section>
-
-                        <section className={styles.section} aria-label='播報商品'>
-                            <h3 className={styles.sectionTitle}>播報商品（{codes.length}）</h3>
-                            {codes.length === 0 ? (
-                                <p className={styles.hint}>
-                                    尚未指定商品。加入商品後，該商品創新高／破新低／漲跌停時會語音播報。
-                                </p>
-                            ) : (
-                                <ul className={styles.list}>
-                                    {codes.map((code) => (
-                                        <TargetRow
-                                            key={code}
-                                            code={code}
-                                            onRemove={() => removeCode(code)}
-                                        />
-                                    ))}
-                                </ul>
-                            )}
-
-                            {status.noQuote.length > 0 && (
-                                <Warning>
-                                    {status.noQuote.join('、')} 已訂閱但沒有即時報價：可能是當下沒有成交，或不在交易時段
-                                    （台股盤中 09:00–13:30、盤後定價 14:00–14:30；期貨另有夜盤）。
-                                </Warning>
-                            )}
-
-                            <div className={styles.addRow}>
-                                <input
-                                    className={c.input({ size: 'md' })}
-                                    aria-label='加入播報商品'
-                                    placeholder='加入商品（如：2330、CDFR1）'
-                                    value={input}
-                                    onChange={(e) => setInput(e.target.value)}
-                                    onKeyDown={(e) => {
-                                        if (e.key === 'Enter') addCode(input);
-                                        if (e.key === 'Escape' && suggestions.length > 0) {
-                                            // 只關建議清單；這一下 Esc 已被用掉，不算進雙擊 Esc 刪單（UX-KEY-1）
-                                            e.preventDefault();
-                                            setSuggestions([]);
-                                        }
-                                    }}
-                                />
-                                {suggestions.length > 0 && (
-                                    <div className={styles.suggestBox}>
-                                        {suggestions.map((s) => (
-                                            <button
-                                                type='button'
-                                                key={`${s.security_type}:${s.code}`}
-                                                className={styles.suggestRow}
-                                                onClick={() => addCode(s.code)}
-                                            >
-                                                <span className={styles.code}>{s.code}</span>
-                                                <span className={styles.name}>{s.name}</span>
-                                                <span className={styles.suggestDetail}>{s.detail}</span>
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-                        </section>
-
-                        <section className={styles.section} aria-label='最近播報'>
-                            <h3 className={styles.sectionTitle}>最近播報</h3>
-                            {log.length === 0 && <p className={styles.hint}>還沒有播報紀錄。</p>}
-                            {log.slice(0, 8).map((entry) => (
-                                <div className={styles.logRow} key={`${entry.code}-${entry.at}`}>
-                                    <span className={styles.logTime}>{clockOf(entry.at)}</span>
-                                    <span className={styles.logText}>
-                                        {resolveBroadcastText(entry.text)}
-                                    </span>
-                                </div>
-                            ))}
-                        </section>
                     </>
-                ) : (
+                )}
+                {tab === 'diag' && (
                     <>
                         <section className={styles.section} aria-label='診斷記錄'>
                             <label className={styles.row}>

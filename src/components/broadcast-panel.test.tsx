@@ -187,6 +187,12 @@ function buttonByText(r: ReactTestRenderer, label: string) {
     return first;
 }
 
+async function openTab(r: ReactTestRenderer, label: string) {
+    await act(async () => {
+        buttonByText(r, label).props.onClick();
+    });
+}
+
 function switchByLabel(r: ReactTestRenderer, label: string) {
     const found = r.root.findAll(
         (n) => n.type === 'button' && n.props.role === 'switch' && n.props['aria-label'] === label,
@@ -213,23 +219,36 @@ beforeEach(() => {
 });
 
 describe('廣播面板版面', () => {
-    it('把可調控制集中在「播報控制」，三類事件各有一個開關', async () => {
+    it('分三個分頁：預設「播報商品設定」；參數控制集中在「參數設定」', async () => {
         const r = await render();
         const body = textOf(r.toJSON());
-        expect(body).toContain('播報控制');
-        // 三個事件類別都在卡片裡（不再散落成獨立區塊）
-        expect(body).toContain('行情狀態');
-        expect(body).toContain('成交／委託');
-        expect(body).toContain('通知／條件單');
-        // 總開關仍在 header，且分成「設定 / 診斷」兩頁
+        // 總開關仍在 header；分頁為「播報商品設定 / 參數設定 / 診斷」
         expect(body).toContain('播報中');
-        expect(body).toContain('設定');
+        expect(body).toContain('播報商品設定');
+        expect(body).toContain('參數設定');
         expect(body).toContain('診斷');
+        expect(buttonByText(r, '播報商品設定').props['aria-selected']).toBe(true);
+        expect(buttonByText(r, '參數設定').props['aria-selected']).toBe(false);
+        expect(buttonByText(r, '診斷').props['aria-selected']).toBe(false);
+        // 預設分頁：商品清單與最近播報；不含參數控制
+        expect(body).toContain('播報商品');
+        expect(body).toContain('最近播報');
+        expect(body).not.toContain('播報控制');
+
+        await openTab(r, '參數設定');
+        const params = textOf(r.toJSON());
+        expect(params).toContain('播報控制');
+        // 三個事件類別都在卡片裡（不再散落成獨立區塊）
+        expect(params).toContain('行情狀態');
+        expect(params).toContain('成交／委託');
+        expect(params).toContain('通知／條件單');
+        expect(params).not.toContain('最近播報');
         r.unmount();
     });
 
     it('事件開關反映目前設定，切換會寫入該類事件', async () => {
         const r = await render();
+        await openTab(r, '參數設定');
         const quoteSwitch = switchByLabel(r, '行情狀態');
         const dealSwitch = switchByLabel(r, '成交／委託');
         expect(quoteSwitch.props['aria-checked']).toBe(true);
@@ -244,6 +263,7 @@ describe('廣播面板版面', () => {
 
     it('語速滑桿直接寫入設定；冷卻只在「一般報價」打開時出現', async () => {
         const r = await render();
+        await openTab(r, '參數設定');
         let sliders = r.root.findAll((n) => n.type === 'input' && n.props.type === 'range');
         // 預設只念狀態詞：沒有冷卻滑桿
         expect(sliders).toHaveLength(1);
@@ -255,6 +275,7 @@ describe('廣播面板版面', () => {
 
         m.settings.quotePlainEnabled = true;
         const r2 = await render();
+        await openTab(r2, '參數設定');
         sliders = r2.root.findAll((n) => n.type === 'input' && n.props.type === 'range');
         expect(sliders).toHaveLength(2);
         const cooldown = sliders.find((n) => n.props['aria-label'] === '冷卻');
@@ -268,6 +289,7 @@ describe('廣播面板版面', () => {
 
     it('一般報價是獨立選項、預設關；行情狀態關著時不能開', async () => {
         const r = await render();
+        await openTab(r, '參數設定');
         const plain = switchByLabel(r, '一般報價');
         expect(plain.props['aria-checked']).toBe(false);
         expect(plain.props.disabled).toBeFalsy();
@@ -279,6 +301,7 @@ describe('廣播面板版面', () => {
 
         m.settings.quoteEnabled = false;
         const r2 = await render();
+        await openTab(r2, '參數設定');
         expect(switchByLabel(r2, '一般報價').props.disabled).toBe(true);
         r2.unmount();
     });
@@ -286,6 +309,7 @@ describe('廣播面板版面', () => {
     it('測試語音不受總開關影響（關閉時仍會發聲）', async () => {
         m.settings.enabled = false;
         const r = await render();
+        await openTab(r, '參數設定');
         await act(async () => {
             buttonByText(r, '測試語音').props.onClick();
         });
@@ -296,6 +320,7 @@ describe('廣播面板版面', () => {
 
     it('音效開關放在播報面板，與設定頁共用同一個 store', async () => {
         const r = await render();
+        await openTab(r, '參數設定');
         const body = textOf(r.toJSON());
         // 音效與播報是兩套機制：同一頁要能看出「音效關了，播報仍會念」
         expect(body).toContain('成交／警示音效');
@@ -311,19 +336,19 @@ describe('廣播面板版面', () => {
 
     it('診斷是選配：預設關，診斷頁只有「診斷記錄」開關，不載入計數', async () => {
         const r = await render();
-        expect(textOf(r.toJSON())).toContain('播報控制');
+        expect(textOf(r.toJSON())).toContain('播報商品');
         expect(textOf(r.toJSON())).not.toContain('冷卻擋');
 
         const diagTab = buttonByText(r, '診斷');
         expect(diagTab.props['aria-selected']).toBe(false);
         // 籤上不得出現計數（tick 數對使用者沒有意義）
         expect(textOf(diagTab.props.children)).toBe('診斷');
-        await act(async () => {
-            diagTab.props.onClick();
-        });
+        await openTab(r, '診斷');
         const body = textOf(r.toJSON());
         expect(body).not.toContain('冷卻擋');
         expect(body).not.toContain('播報控制');
+        expect(body).not.toContain('最近播報');
+        expect(body).not.toContain('加入商品');
         const diagSwitch = switchByLabel(r, '診斷記錄');
         expect(diagSwitch.props['aria-checked']).toBe(false);
         await act(async () => {
@@ -380,6 +405,7 @@ describe('廣播面板版面', () => {
     it('偵測到發聲被瀏覽器擋下時，控制卡顯示「先點一下畫面」的提示（診斷關著也要有）', async () => {
         m.status = { speechBlocked: true, noQuote: [] };
         const r = await render();
+        await openTab(r, '參數設定');
         expect(textOf(r.toJSON())).toContain('瀏覽器尚未允許語音');
         r.unmount();
     });
@@ -407,6 +433,7 @@ describe('廣播面板版面', () => {
 
     it('多個語音時才顯示語音選擇（選項含自動挑選）', async () => {
         const r = await render();
+        await openTab(r, '參數設定');
         const selects = r.root.findAll((n) => n.type === 'select');
         expect(selects).toHaveLength(1);
         // 自動挑選 + 2 個語音

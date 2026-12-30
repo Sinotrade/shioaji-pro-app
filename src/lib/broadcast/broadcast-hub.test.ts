@@ -6,6 +6,13 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../types/contract';
+import type { AppNotice } from '../trade';
+import {
+    normalizeOrderEvent,
+    type DealReport,
+    type OrderEventReport,
+    type OrderReport,
+} from '../order-report';
 
 const mocks = vi.hoisted(() => ({
     listeners: new Map<string, Set<() => void>>(),
@@ -15,8 +22,8 @@ const mocks = vi.hoisted(() => ({
     retained: 0,
     speak: vi.fn(async (_text: string) => {}),
     cancelAll: vi.fn(),
-    orderListeners: new Set<(ev: unknown) => void>(),
-    noticeListeners: new Set<(n: unknown) => void>(),
+    orderListeners: new Set<(ev: OrderEventReport) => void>(),
+    noticeListeners: new Set<(n: AppNotice) => void>(),
     /** 實際合約代碼 → 面板代號（MXFL6 → MXFR1），模擬 stream 的 codeAlias */
     aliases: new Map<string, string>(),
     child: false,
@@ -33,7 +40,7 @@ vi.mock('../account-store', () => ({
 vi.mock('../stream', () => ({
     getAliasFor: (code: string) => mocks.aliases.get(code),
     getQuote: (code: string) => mocks.quotes.get(code),
-    onOrderEvent: (cb: (ev: unknown) => void) => {
+    onOrderEvent: (cb: (ev: OrderEventReport) => void) => {
         mocks.orderListeners.add(cb);
         return () => mocks.orderListeners.delete(cb);
     },
@@ -69,7 +76,7 @@ vi.mock('../quote-ownership', () => ({
 }));
 
 vi.mock('../trade', () => ({
-    onNotice: (cb: (n: unknown) => void) => {
+    onNotice: (cb: (n: AppNotice) => void) => {
         mocks.noticeListeners.add(cb);
         return () => mocks.noticeListeners.delete(cb);
     },
@@ -112,6 +119,108 @@ function fireTick(code: string) {
 
 function setTick(code: string, price: number) {
     mocks.quotes.set(code, { tick: { close: price, high: price, low: price } });
+}
+
+// ---- 回報 fake 的統一入口 ----
+//
+// 這裡的假回報一律經過正式路徑 normalizeOrderEvent()，用生產 wire 形狀
+// （{ state, data: { FuturesOrder | FuturesDeal | ... } }，同 src/lib/fixtures/*.json）
+// 產生 OrderEventReport；不手寫 OrderReport／DealReport。
+//
+// 為什麼（PR #513 審查發現）：手寫物件漏欄位、欄位名打錯（例如多了一個型別上不存在的
+// unitText），而 mock 監聽器收 unknown，TypeScript 完全不會叫；正式環境才會出現的形狀
+// （期貨回報 code 只帶根代碼、raw 包在 data.FuturesOrder 底下）就永遠測不到。
+type OrderWireFake = Partial<Omit<OrderReport, 'kind' | 'raw'>> & {
+    fullCode?: string;
+    account?: { broker_id: string; account_id: string };
+};
+type DealWireFake = Partial<Omit<DealReport, 'kind' | 'raw'>> & {
+    fullCode?: string;
+    brokerId?: string;
+    accountId?: string;
+    exchangeSeq?: string;
+};
+type WireMarket = 'stock' | 'futures' | 'us';
+const WIRE_STATE: Record<WireMarket, { order: string; deal: string }> = {
+    futures: { order: 'FuturesOrder', deal: 'FuturesDeal' },
+    stock: { order: 'StockOrder', deal: 'StockDeal' },
+    us: { order: 'IntlOrder', deal: 'IntlDeal' },
+};
+
+function mustNormalize(payload: unknown): OrderEventReport {
+    const ev = normalizeOrderEvent(payload);
+    if (!ev) throw new Error('測試 fake 不是合法的回報 payload（normalizeOrderEvent 回 null）');
+    return ev;
+}
+
+function orderEvent(market: WireMarket, over: OrderWireFake = {}): OrderEventReport {
+    const state = WIRE_STATE[market].order;
+    const failed = over.failed === true;
+    return mustNormalize({
+        state,
+        data: {
+            [state]: {
+                operation: {
+                    op_type: over.opType ?? 'New',
+                    op_code: failed
+                        ? (over.opCode && over.opCode !== '00' ? over.opCode : '99')
+                        : (over.opCode ?? '00'),
+                    op_msg: over.opMsg ?? '',
+                },
+                order: {
+                    id: over.id ?? '',
+                    seqno: over.seqno ?? '',
+                    ordno: over.ordno ?? '',
+                    ...(over.account ? { account: over.account } : {}),
+                    action: over.action,
+                    price: over.price ?? 0,
+                    quantity: over.quantity ?? 0,
+                    order_type: over.orderType ?? 'ROD',
+                    price_type: over.priceType ?? 'LMT',
+                    oc_type: over.ocType ?? 'Auto',
+                    order_cond: over.orderCond ?? (market === 'stock' ? 'Cash' : ''),
+                    order_lot: over.orderLot ?? (market === 'stock' ? 'Common' : ''),
+                },
+                status: {
+                    order_quantity: over.orderQuantity ?? 0,
+                    cancel_quantity: over.cancelQuantity ?? 0,
+                    modified_price: over.modifiedPrice ?? 0,
+                    exchange_ts: over.ts ?? 0,
+                },
+                contract: {
+                    code: over.code ?? '',
+                    full_code: over.fullCode ?? '',
+                    ...(over.name ? { name: over.name } : {}),
+                },
+                event_id: over.eventId ?? '',
+            },
+        },
+    });
+}
+
+function dealEvent(market: WireMarket, over: DealWireFake = {}): OrderEventReport {
+    const state = WIRE_STATE[market].deal;
+    return mustNormalize({
+        state,
+        data: {
+            [state]: {
+                code: over.code ?? '',
+                action: over.action,
+                price: over.price ?? 0,
+                quantity: over.quantity ?? 0,
+                seqno: over.seqno ?? '',
+                ordno: over.ordno ?? '',
+                trade_id: over.tradeId ?? '',
+                order_lot: over.orderLot ?? (market === 'stock' ? 'Common' : ''),
+                ts: over.ts ?? 0,
+                event_id: over.eventId ?? '',
+                full_code: over.fullCode ?? '',
+                exchange_seq: over.exchangeSeq ?? '',
+                ...(over.brokerId ? { broker_id: over.brokerId } : {}),
+                ...(over.accountId ? { account_id: over.accountId } : {}),
+            },
+        },
+    });
 }
 
 // 佇列的 pump 是「await speak → 下一句」的非同步鏈；兩個 0ms tick 在機器負載高時
@@ -493,15 +602,12 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         mocks.speak.mockClear();
         mocks.cancelAll.mockClear();
 
-        const ev = {
-            kind: 'deal',
-            market: 'futures',
+        const ev = dealEvent('futures', {
             code: 'MXFL6',
             action: 'Sell',
             price: 40530,
             quantity: 1,
-            unitText: '口',
-        };
+        });
         for (const cb of mocks.orderListeners) cb(ev);
         await flush();
 
@@ -525,15 +631,13 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         mocks.speak.mockClear();
 
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'deal',
-                market: 'futures',
+            cb(dealEvent('futures', {
                 code: 'MXFL6',
                 action: 'Buy',
                 price: 40900,
                 quantity: 1,
                 ordno: 'O1',
-            });
+            }));
         await flush();
         const afterDeal = mocks.speak.mock.calls.length;
         expect(afterDeal).toBeGreaterThan(0);
@@ -549,14 +653,13 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
     });
 
     /** 取消回報（兩次實測的實際內容：原始量 5、取消 1 口） */
-    function cancelReport(code: string, ordno: string) {
-        return {
-            kind: 'order',
-            market: 'futures',
+    function cancelReport(code: string, ordno: string, fullCode?: string) {
+        return orderEvent('futures', {
             opType: 'Cancel',
             opCode: '00',
             failed: false,
             code,
+            fullCode,
             action: 'Sell',
             price: 37388,
             quantity: 5,
@@ -564,7 +667,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             modifiedPrice: 0,
             ordno,
             ocType: 'Auto',
-        };
+        });
     }
 
     it('取消回報念過後，「刪單結果」通知不再念（一次取消一句）', async () => {
@@ -729,15 +832,13 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         mocks.aliases.set('MXFL9', 'MXFR9');
 
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'deal',
-                market: 'futures',
+            cb(dealEvent('futures', {
                 code: 'MXFL9',
                 action: 'Sell',
                 price: 40854,
                 quantity: 1,
                 ordno: 'O5',
-            });
+            }));
         await flush();
         const afterDeal = mocks.speak.mock.calls.length;
         expect(afterDeal).toBeGreaterThan(0);
@@ -954,10 +1055,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true, noticeEnabled: true });
         mocks.speak.mockClear();
         for (const cb of mocks.orderListeners)
-            cb({
-                ...cancelReport('QEF', 'Q9'),
-                raw: { contract: { code: 'QEF', full_code: 'QEFI6' }, order: { ordno: 'Q9' } },
-            });
+            cb(cancelReport('QEF', 'Q9', 'QEFI6'));
         await flush();
         const afterCancel = mocks.speak.mock.calls.length;
         for (const cb of mocks.noticeListeners)
@@ -1023,9 +1121,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
             // 33ms 後回報到了
             for (const cb of mocks.orderListeners)
-                cb({
-                    kind: 'order',
-                    market: 'futures',
+                cb(orderEvent('futures', {
                     opType: 'UpdateQty',
                     opCode: '00',
                     failed: false,
@@ -1039,7 +1135,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     ocType: 'Auto',
                     cancelQuantity: 2,
                     modifiedPrice: 0,
-                });
+                }));
             await vi.advanceTimersByTimeAsync(30);
             expect(mocks.speak).toHaveBeenCalledTimes(1);
             // 念的是「回報那一句」，不是等待中的確認句（文案本身由改量／改價各自決定，
@@ -1134,7 +1230,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         } finally {
             // 收到任何回報就恢復等待，避免影響同檔後續測試
             for (const cb of mocks.orderListeners)
-                cb({ kind: 'deal', market: 'futures', code: 'MXFL6', action: 'Sell', price: 1, quantity: 1, unitText: '口' });
+                cb(dealEvent('futures', { code: 'MXFL6', action: 'Sell', price: 1, quantity: 1 }));
             await vi.advanceTimersByTimeAsync(0);
             vi.useRealTimers();
             settings.setBroadcastSettings({ enabled: false });
@@ -1154,9 +1250,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             mocks.speak.mockClear();
 
             for (const cb of mocks.orderListeners)
-                cb({
-                    kind: 'order',
-                    market: 'futures',
+                cb(orderEvent('futures', {
                     opType: 'New',
                     opCode: '00',
                     failed: false,
@@ -1171,7 +1265,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     priceType: 'MKT',
                     cancelQuantity: 0,
                     modifiedPrice: 0,
-                });
+                }));
             await vi.advanceTimersByTimeAsync(0);
             expect(mocks.speak).not.toHaveBeenCalled(); // 委託句被市價規則跳過
 
@@ -1206,9 +1300,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         mocks.speak.mockClear();
 
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'order',
-                market: 'futures',
+            cb(orderEvent('futures', {
                 opType: 'New',
                 opCode: '00',
                 failed: false,
@@ -1220,7 +1312,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 ocType: 'Auto',
                 cancelQuantity: 0,
                 modifiedPrice: 0,
-            });
+            }));
         await flush();
         expect(mocks.speak).toHaveBeenCalledTimes(1);
 
@@ -1233,10 +1325,13 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
         await flush();
         mocks.speak.mockClear();
-        for (const [code, name] of [['2603', '長榮'], ['2330', '']])
+        for (const [code, name] of [['2603', '長榮'], ['2330', '']] as const)
             for (const cb of mocks.orderListeners)
-                cb({ kind: 'order', market: 'stock', opType: 'New', opCode: '00', failed: false, code, name, action: 'Buy',
-                    price: 262, quantity: 1, ordno: '00000', ocType: '', orderLot: 'Common', cancelQuantity: 0, modifiedPrice: 0 });
+                cb(orderEvent('stock', {
+                    opType: 'New', opCode: '00', failed: false, code, name, action: 'Buy',
+                    price: 262, quantity: 1, ordno: '00000', ocType: '', orderLot: 'Common',
+                    cancelQuantity: 0, modifiedPrice: 0,
+                }));
         await flush();
         const said = mocks.speak.mock.calls.map(c => String(c[0]));
         expect(said.filter(s => s.includes('長榮'))).toHaveLength(1);
@@ -1253,9 +1348,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         mocks.speak.mockClear();
 
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'order',
-                market: 'stock',
+            cb(orderEvent('stock', {
                 opType: 'New',
                 opCode: '00',
                 failed: false,
@@ -1269,7 +1362,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 orderLot: 'Common',
                 cancelQuantity: 0,
                 modifiedPrice: 0,
-            });
+            }));
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
             '委託 買進 長榮 1 張 262',
@@ -1278,16 +1371,14 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         mocks.speak.mockClear();
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'deal',
-                market: 'stock',
+            cb(dealEvent('stock', {
                 code: '2603',
                 action: 'Buy',
                 price: 262.5,
                 quantity: 1,
                 ordno: 'S9',
                 orderLot: 'Common',
-            });
+            }));
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
             '買進 長榮 1 張 262.5',
@@ -1297,9 +1388,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         // 期貨即使快取有名字，仍念代號（名稱含年月，念出來太長）
         mocks.speak.mockClear();
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'order',
-                market: 'futures',
+            cb(orderEvent('futures', {
                 opType: 'New',
                 opCode: '00',
                 failed: false,
@@ -1312,7 +1401,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 ocType: 'Auto',
                 cancelQuantity: 0,
                 modifiedPrice: 0,
-            });
+            }));
         await flush();
         expect(mocks.speak).toHaveBeenCalledWith(
             '委託 買進 MXFL6 1 口 39999',
@@ -1333,9 +1422,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         dbg.clearBroadcastTrace();
         try {
             for (const cb of mocks.orderListeners)
-                cb({
-                    kind: 'order',
-                    market: 'stock',
+                cb(orderEvent('stock', {
                     opType: 'New',
                     opCode: '00',
                     failed: false,
@@ -1349,11 +1436,9 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     orderLot: 'Common',
                     cancelQuantity: 0,
                     modifiedPrice: 0,
-                });
+                }));
             for (const cb of mocks.orderListeners)
-                cb({
-                    kind: 'order',
-                    market: 'futures',
+                cb(orderEvent('futures', {
                     opType: 'New',
                     opCode: '00',
                     failed: false,
@@ -1366,18 +1451,16 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     ocType: 'Auto',
                     cancelQuantity: 0,
                     modifiedPrice: 0,
-                });
+                }));
             for (const cb of mocks.orderListeners)
-                cb({
-                    kind: 'deal',
-                    market: 'stock',
+                cb(dealEvent('stock', {
                     code: '2330',
                     action: 'Buy',
                     price: 2190,
                     quantity: 1,
                     ordno: 'S1',
                     orderLot: 'Common',
-                });
+                }));
 
             const lines = dbg
                 .getBroadcastTrace()
@@ -1396,9 +1479,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             // 快取有名字之後（例如使用者開過 2330 的圖或下單面板）→ cache=台積電
             mocks.contracts.set('2330', { code: '2330', name: '台積電' });
             for (const cb of mocks.orderListeners)
-                cb({
-                    kind: 'order',
-                    market: 'stock',
+                cb(orderEvent('stock', {
                     opType: 'New',
                     opCode: '00',
                     failed: false,
@@ -1412,7 +1493,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     orderLot: 'Common',
                     cancelQuantity: 0,
                     modifiedPrice: 0,
-                });
+                }));
             const after = dbg
                 .getBroadcastTrace()
                 .filter((e) => e.kind === 'deal')
@@ -1436,9 +1517,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         dbg.clearBroadcastTrace();
         try {
             for (const cb of mocks.orderListeners)
-                cb({
-                    kind: 'order',
-                    market: 'futures',
+                cb(orderEvent('futures', {
                     opType: 'New',
                     opCode: '00',
                     failed: false,
@@ -1452,11 +1531,9 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     ocType: 'Auto',
                     cancelQuantity: 0,
                     modifiedPrice: 0,
-                });
+                }));
             for (const cb of mocks.orderListeners)
-                cb({
-                    kind: 'order',
-                    market: 'futures',
+                cb(orderEvent('futures', {
                     opType: 'UpdatePrice',
                     opCode: '00',
                     failed: false,
@@ -1470,7 +1547,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     ocType: 'Auto',
                     cancelQuantity: 2,
                     modifiedPrice: 37299,
-                });
+                }));
 
             const lines = dbg
                 .getBroadcastTrace()
@@ -1492,9 +1569,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         mocks.speak.mockClear();
 
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'order',
-                market: 'futures',
+            cb(orderEvent('futures', {
                 opType: 'New',
                 opCode: '00',
                 failed: false,
@@ -1506,18 +1581,16 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 ocType: 'Cover',
                 cancelQuantity: 0,
                 modifiedPrice: 0,
-            });
+            }));
         await flush();
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'deal',
-                market: 'futures',
+            cb(dealEvent('futures', {
                 code: 'MXFL6',
                 action: 'Buy',
                 price: 40900,
                 quantity: 1,
                 ordno: 'O9',
-            });
+            }));
         await flush();
 
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
@@ -1537,9 +1610,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         intent.tagNextReport({ code: 'MXFL7', label: '反手' });
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'order',
-                market: 'futures',
+            cb(orderEvent('futures', {
                 opType: 'New',
                 opCode: '00',
                 failed: false,
@@ -1551,18 +1622,16 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 ocType: 'Auto',
                 cancelQuantity: 0,
                 modifiedPrice: 0,
-            });
+            }));
         await flush();
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'deal',
-                market: 'futures',
+            cb(dealEvent('futures', {
                 code: 'MXFL7',
                 action: 'Buy',
                 price: 40849,
                 quantity: 2,
                 ordno: 'R1',
-            });
+            }));
         await flush();
 
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
@@ -1572,9 +1641,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         // 一次性：下一筆同商品的一般新倉不能再被標成反手
         mocks.speak.mockClear();
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'order',
-                market: 'futures',
+            cb(orderEvent('futures', {
                 opType: 'New',
                 opCode: '00',
                 failed: false,
@@ -1586,7 +1653,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 ocType: 'Auto',
                 cancelQuantity: 0,
                 modifiedPrice: 0,
-            });
+            }));
         await flush();
         const again = mocks.speak.mock.calls.map((c) => String(c[0]));
         expect(again.some((t) => t.startsWith('反手'))).toBe(false);
@@ -1605,16 +1672,19 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         const A = { broker_id: 'F002000', account_id: '1111111' };
         const B = { broker_id: 'F002000', account_id: '2222222' };
         // 回報的原始內容：委託帳戶在 order.account，成交帳戶在最外層
-        const order = (acct: typeof A, ordno: string) => ({
-            kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
-            code: 'MXFL9', action: 'Buy', price: 39999, quantity: 2, ordno, ocType: 'Auto',
-            cancelQuantity: 0, modifiedPrice: 0, eventId: '',
-            raw: { order: { ordno, account: acct } },
-        });
-        const deal = (acct: typeof A, ordno: string, seq: string) => ({
-            kind: 'deal', market: 'futures', code: 'MXFL9', action: 'Buy', price: 40800,
-            quantity: 2, ordno, eventId: '', raw: { ...acct, ordno, exchange_seq: seq },
-        });
+        const order = (acct: typeof A, ordno: string) =>
+            orderEvent('futures', {
+                opType: 'New', opCode: '00', failed: false,
+                code: 'MXFL9', action: 'Buy', price: 39999, quantity: 2, ordno, ocType: 'Auto',
+                cancelQuantity: 0, modifiedPrice: 0, eventId: '',
+                account: acct,
+            });
+        const deal = (acct: typeof A, ordno: string, seq: string) =>
+            dealEvent('futures', {
+                code: 'MXFL9', action: 'Buy', price: 40800,
+                quantity: 2, ordno, eventId: '',
+                brokerId: acct.broker_id, accountId: acct.account_id, exchangeSeq: seq,
+            });
         // 帳戶 A 標了反手，但帳戶 B 同商品的單先回報 → B 不能拿走
         intent.tagNextReport({ code: 'MXFL9', label: '反手', account: A });
         for (const cb of mocks.orderListeners) cb(order(B, 'v000F'));
@@ -1644,12 +1714,11 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         intent.clearIntents();
         intent.tagNextReport({ code: 'QEFI6', label: '反手' });
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
-                code: 'QEF', action: 'Sell', price: 39999, quantity: 2, ordno: 'Q1', ocType: 'Auto',
+            cb(orderEvent('futures', {
+                opType: 'New', opCode: '00', failed: false,
+                code: 'QEF', fullCode: 'QEFI6', action: 'Sell', price: 39999, quantity: 2, ordno: 'Q1', ocType: 'Auto',
                 cancelQuantity: 0, modifiedPrice: 0, eventId: '',
-                raw: { contract: { code: 'QEF', full_code: 'QEFI6' }, order: { ordno: 'Q1' } },
-            });
+            }));
         await flush();
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
         expect(texts.some((t) => t.startsWith('反手委託 賣出'))).toBe(true);
@@ -1663,10 +1732,11 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         const settings = await import('./broadcast-settings');
         settings.setBroadcastSettings({ enabled: true, dealEnabled: true });
         mocks.speak.mockClear();
-        const fill = (eventId: string) => ({
-            kind: 'deal', market: 'futures', code: 'MXFL9', action: 'Sell', price: 40700,
-            quantity: 1, ordno: 'Y1', eventId, raw: {},
-        });
+        const fill = (eventId: string) =>
+            dealEvent('futures', {
+                code: 'MXFL9', action: 'Sell', price: 40700,
+                quantity: 1, ordno: 'Y1', eventId,
+            });
         for (const cb of mocks.orderListeners) cb(fill('e-1'));
         for (const cb of mocks.orderListeners) cb(fill('e-2'));
         // 同一個事件重複處理才去重
@@ -1692,9 +1762,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
             intent.tagNextReport({ code: 'MXFL8', label: '反手' });
             vi.setSystemTime(new Date('2026-12-05T02:10:11+08:00'));
             for (const cb of mocks.orderListeners)
-                cb({
-                    kind: 'order',
-                    market: 'futures',
+                cb(orderEvent('futures', {
                     opType: 'New',
                     opCode: '00',
                     failed: false,
@@ -1706,7 +1774,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                     ocType: 'Auto',
                     cancelQuantity: 0,
                     modifiedPrice: 0,
-                });
+                }));
             await flush();
             const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
             expect(texts.some((t) => t.startsWith('反手委託'))).toBe(true);
@@ -1728,9 +1796,8 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         intent.clearIntents();
         intent.tagNextReport({ code: 'MXFL5', label: '反手' });
 
-        for (const cb of mocks.orderListeners) cb({
-                kind: 'order',
-                market: 'futures',
+        for (const cb of mocks.orderListeners)
+            cb(orderEvent('futures', {
                 opType: 'New',
                 opCode: '00',
                 failed: false,
@@ -1742,7 +1809,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 ocType: 'Auto',
                 cancelQuantity: 0,
                 modifiedPrice: 0,
-            });
+            }));
         await flush();
 
         // 沒有念（開關關著），但標記已被取用
@@ -1764,9 +1831,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         // 同商品的舊單先送來一筆刪單回報 → 不是「這筆新單」，不能消耗標記
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'order',
-                market: 'futures',
+            cb(orderEvent('futures', {
                 opType: 'Cancel',
                 opCode: '00',
                 failed: false,
@@ -1778,7 +1843,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
                 ocType: 'Auto',
                 cancelQuantity: 1,
                 modifiedPrice: 0,
-            });
+            }));
         await flush();
         expect(intent.takeIntent('MXFL5')).toBe('反手'); // 標記還在
 
@@ -1794,7 +1859,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         // 2330 有一筆回報
         for (const cb of mocks.orderListeners)
-            cb({ kind: 'deal', market: 'stock', code: '2330', action: 'Sell', price: 1900, quantity: 1000, ordno: 'S9' });
+            cb(dealEvent('stock', { code: '2330', action: 'Sell', price: 1900, quantity: 1000, ordno: 'S9' }));
         await flush();
         mocks.speak.mockClear();
 
@@ -1816,7 +1881,7 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
         mocks.speak.mockClear();
 
         for (const cb of mocks.orderListeners)
-            cb({ kind: 'deal', market: 'stock', code: '2317', action: 'Sell', price: 100, quantity: 1, ordno: 'T9' });
+            cb(dealEvent('stock', { code: '2317', action: 'Sell', price: 100, quantity: 1, ordno: 'T9' }));
         await flush();
         mocks.speak.mockClear();
 
@@ -1836,17 +1901,25 @@ describe('speakableNoticeText', TEST_TIMEOUT, () => {
 
         // 期貨的平倉委託（ordno 'Z1'）
         for (const cb of mocks.orderListeners)
-            cb({
-                kind: 'order', market: 'futures', opType: 'New', opCode: '00', failed: false,
-                code: 'MXFL4', action: 'Buy', price: 39999, quantity: 1, ordno: 'Z1',
-                ocType: 'Cover', cancelQuantity: 0, modifiedPrice: 0,
-            });
+            cb(orderEvent('futures', {
+                opType: 'New',
+                opCode: '00',
+                failed: false,
+                code: 'MXFL4',
+                action: 'Buy',
+                price: 39999,
+                quantity: 1,
+                ordno: 'Z1',
+                ocType: 'Cover',
+                cancelQuantity: 0,
+                modifiedPrice: 0,
+            }));
         await flush();
         mocks.speak.mockClear();
 
         // 美股成交回報剛好同一個書號 → 不該被念成「平倉」
         for (const cb of mocks.orderListeners)
-            cb({ kind: 'deal', market: 'us', code: 'AAPL', action: 'Buy', price: 190, quantity: 1, ordno: 'Z1' });
+            cb(dealEvent('us', { code: 'AAPL', action: 'Buy', price: 190, quantity: 1, ordno: 'Z1' }));
         await flush();
         const texts = mocks.speak.mock.calls.map((c) => String(c[0]));
         expect(texts.some((t) => t.includes('平倉'))).toBe(false);
@@ -1877,23 +1950,23 @@ describe('市價新委託不念委託句', TEST_TIMEOUT, () => {
         mocks.child = false;
     });
 
-    const marketNew = {
-        kind: 'order' as const,
-        market: 'futures' as const,
-        opType: 'New',
-        opCode: '00',
-        failed: false,
-        code: 'MXFL6',
-        name: '',
-        action: 'Buy' as const,
-        price: 0,
-        quantity: 1,
-        ordno: 'M1',
-        ocType: 'Auto',
-        priceType: 'MKT',
-        cancelQuantity: 0,
-        modifiedPrice: 0,
-    };
+    const marketNew = (over: OrderWireFake = {}) =>
+        orderEvent('futures', {
+            opType: 'New',
+            opCode: '00',
+            failed: false,
+            code: 'MXFL6',
+            name: '',
+            action: 'Buy',
+            price: 0,
+            quantity: 1,
+            ordno: 'M1',
+            ocType: 'Auto',
+            priceType: 'MKT',
+            cancelQuantity: 0,
+            modifiedPrice: 0,
+            ...over,
+        });
 
     it('市價新委託不發聲，trace 記下「不念（市價新委託…）」與 ptype=MKT', async () => {
         const diag = await import('./broadcast-diagnostics');
@@ -1906,7 +1979,7 @@ describe('市價新委託不念委託句', TEST_TIMEOUT, () => {
         await flush();
         mocks.speak.mockClear();
 
-        for (const cb of mocks.orderListeners) cb({ ...marketNew });
+        for (const cb of mocks.orderListeners) cb(marketNew());
         await flush();
 
         expect(mocks.speak).not.toHaveBeenCalled();
@@ -1938,7 +2011,7 @@ describe('市價新委託不念委託句', TEST_TIMEOUT, () => {
         mocks.speak.mockClear();
 
         for (const cb of mocks.orderListeners)
-            cb({ ...marketNew, ordno: 'M2', price: 38888, priceType: 'LMT' });
+            cb(marketNew({ ordno: 'M2', price: 38888, priceType: 'LMT' }));
         await flush();
 
         expect(mocks.speak).toHaveBeenCalledWith(
