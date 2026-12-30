@@ -320,6 +320,13 @@ export const SECTOR_LABELS: Record<string, string> = {
     '29': '電子通路',
     '30': '資訊服務',
     '31': '其他電子',
+    '32': '文化創意',
+    '33': '農業科技',
+    '35': '綠能環保',
+    '36': '數位雲端',
+    '37': '運動休閒',
+    '38': '居家生活',
+    '91': '存託憑證',
     '01': '水泥',
     '02': '食品',
     '03': '塑膠',
@@ -342,12 +349,9 @@ export const SECTOR_LABELS: Record<string, string> = {
     '23': '油電燃氣',
 };
 
-export function sectorLabel(category: string): string {
-    return (
-        SECTOR_LABELS[category] ??
-        SECTOR_LABELS[category.padStart(2, '0')] ??
-        category
-    );
+/** 產業代碼的名稱；沒有名稱的代碼（例：ETF 的 00）回 undefined，畫面不放標籤 */
+export function sectorLabel(category: string): string | undefined {
+    return SECTOR_LABELS[category.padStart(2, '0')];
 }
 
 // TWSE industry index master code → the stock category it drills into, so the

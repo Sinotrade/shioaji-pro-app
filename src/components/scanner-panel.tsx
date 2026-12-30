@@ -129,7 +129,8 @@ export function ScannerPanel({
         const m = new Map<string, string>();
         for (const it of items) {
             const c = index ? categoryOf(index, it.code) : null;
-            if (c) m.set(it.code, c);
+            // 沒有名稱的代碼（例：ETF 的 00）不放標籤，和報價板一致
+            if (c && sectorLabel(c)) m.set(it.code, c);
         }
         return m;
     }, [items, index]);
