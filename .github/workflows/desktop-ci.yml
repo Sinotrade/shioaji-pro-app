@@ -1,7 +1,8 @@
 # 桌面合成驗證 — 兩個觸發源，守同一條不變量「私有 main 永遠可被
 # release 拉去 build」（docs/DEV.md）：
 # 1. 私有 repo（shioaji-pro-desktop）的 PR 透過 repository_dispatch 送來
-#    指定 SHA，驗完以 commit status 回報到私有 PR。
+#    指定 SHA，驗完以 commit status 回報到私有 PR。payload 可另帶
+#    publicPr（本 repo 的 PR 編號）：改用那個 PR 的 head 合成；沒帶就用 main。
 # 2. 本 repo main 有 push 時，對私有 main HEAD 重驗 — public 側的變更
 #    也可能打破相容性，不能只在私有側變動時才驗。
 # 檢查內容：前端 build＋vitest、cargo check、clippy（all targets）、cargo test。
@@ -19,12 +20,14 @@ concurrency:
   group: desktop-ci-${{ github.event.client_payload.pr || 'main' }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
   verify:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-
       # dispatch 模式：payload 必須帶 sha（發送端契約），缺了 fail-fast；
       # push 模式：對私有 main HEAD 解析
       - name: Resolve target desktop sha
@@ -55,24 +58,103 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
+      # 決定用哪個公開 commit。只接受 PR 編號（純數字），SHA 由 GitHub API 取得，
+      # 所以 payload 的文字不會進到 checkout 或 shell。只收本 repo 分支開的 PR，
+      # fork 一律拒絕：後面的步驟會有 secrets。不符就失敗，不默默改用 main。
+      # label 只由固定文字、數字與 hex 組成，會寫進 status 的 description。
+      - name: Resolve public commit
+        id: public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MAIN_SHA: ${{ github.sha }}
+          PUBLIC_PR: ${{ github.event.client_payload.publicPr }}
+        run: |
+          set -euo pipefail
+          use() {
+            echo "Public commit: $2 ($1)" | tee -a "$GITHUB_STEP_SUMMARY"
+            { echo "label=$1 @ ${2:0:8}"; echo "sha=$2"; echo "paired=$3"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          reject() {
+            echo "label=$1" >> "$GITHUB_OUTPUT"
+            echo "::error::$1"
+            exit 1
+          }
+          if [[ -z "$PUBLIC_PR" ]]; then
+            use "public main" "$MAIN_SHA" false
+          fi
+          if [[ ! "$PUBLIC_PR" =~ ^[1-9][0-9]{0,6}$ ]]; then
+            reject "publicPr is not a PR number"
+          fi
+          name="public #$PUBLIC_PR"
+          pr=$(gh api "repos/$REPO/pulls/$PUBLIC_PR") || reject "$name could not be read"
+          field() { jq -r "$1" <<<"$pr"; }
+          if [[ "$(field '.head.repo.full_name // ""')" != "$REPO" ]]; then
+            reject "$name is not from a branch of this repo"
+          fi
+          if [[ "$(field .merged)" == "true" ]]; then
+            if [[ "$(field .base.ref)" != "main" ]]; then
+              reject "$name was merged into a branch other than main"
+            fi
+            use "public main ($name merged)" "$MAIN_SHA" false
+          fi
+          if [[ "$(field .state)" != "open" ]]; then
+            reject "$name is closed"
+          fi
+          sha=$(field .head.sha)
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            reject "$name has no valid head commit"
+          fi
+          use "$name" "$sha" true
+
       - name: Report pending status
         if: github.event_name == 'repository_dispatch'
         env:
           BRIDGE_TOKEN: ${{ secrets.CI_BRIDGE_TOKEN }}
           SHA: ${{ steps.target.outputs.sha }}
+          PUBLIC: ${{ steps.public.outputs.label }}
         run: |
           curl -sf -X POST \
             -H "Authorization: Bearer $BRIDGE_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/Yvictor/shioaji-pro-desktop/statuses/$SHA" \
-            -d "{\"state\":\"pending\",\"context\":\"desktop-ci\",\"description\":\"composite verify running\",\"target_url\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
+            -d "{\"state\":\"pending\",\"context\":\"desktop-ci\",\"description\":\"composite verify running: $PUBLIC\",\"target_url\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
             > /dev/null || echo "::warning::pending status report failed"
 
+      - name: Checkout public code under test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.public.outputs.sha }}
+          persist-credentials: false
+
+      - name: Reject reserved path in code under test
+        run: |
+          if [[ -e .ci-trusted || -L .ci-trusted ]]; then
+            echo "'.ci-trusted' is reserved for CI tooling; remove it from the PR" >&2
+            exit 1
+          fi
+
+      # overlay action 會拿到 deploy key，一律用 main 的版本，不用配對 PR 裡的
+      # （與 desktop-agent-build 相同做法）
+      - name: Checkout trusted CI tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-trusted
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/
+          sparse-checkout-cone-mode: false
+
       - name: Overlay private modules
-        uses: ./.github/actions/desktop-overlay
+        uses: ./.ci-trusted/.github/actions/desktop-overlay
         with:
           ssh-key: ${{ secrets.AGENT_SSH_KEY }}
           sha: ${{ steps.target.outputs.sha }}
+
+      - name: Remove trusted CI tooling
+        run: rm -rf .ci-trusted
 
       # externalBin：tauri_build 的 build script 要求 sidecar 檔案實際存在，
       # cargo check 也會跑 build script — 與 release 同源下載（linux 一套即可）
@@ -98,7 +180,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
+          # setup-node 沒有「只讀不存」的選項，所以配對的執行整個不用 pnpm cache，
+          # main 的 cache 才不會存進還沒合併的內容（rust-cache 由 save-if 擋）
+          cache: ${{ steps.public.outputs.paired != 'true' && 'pnpm' || '' }}
 
       - name: Install Linux dependencies
         run: |
@@ -154,10 +238,11 @@ jobs:
           BRIDGE_TOKEN: ${{ secrets.CI_BRIDGE_TOKEN }}
           SHA: ${{ steps.target.outputs.sha }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          PUBLIC: ${{ steps.public.outputs.label }}
         run: |
           curl -sf -X POST \
             -H "Authorization: Bearer $BRIDGE_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/Yvictor/shioaji-pro-desktop/statuses/$SHA" \
-            -d "{\"state\":\"$STATE\",\"context\":\"desktop-ci\",\"description\":\"composite verify $STATE\",\"target_url\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
+            -d "{\"state\":\"$STATE\",\"context\":\"desktop-ci\",\"description\":\"composite verify $STATE: $PUBLIC\",\"target_url\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
             > /dev/null
