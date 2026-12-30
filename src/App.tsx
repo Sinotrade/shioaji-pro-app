@@ -16,6 +16,7 @@ import * as styles from './App.css';
 import { BottomDock } from './components/bottom-dock';
 import { AsyncStatus, type AsyncPhase } from './components/async-status';
 import { BroadcastPanel } from './components/broadcast-panel';
+import { OptAlertPanel, OptAlertWatcher } from './components/opt-alert';
 import { LiveCandleChart } from './components/live-candle-chart';
 import { ChainMap } from './components/chain-map';
 import { PortfolioSectorPanel } from './components/portfolio-sector-panel';
@@ -536,6 +537,8 @@ function BlockBody({
             );
         case 'notices':
             return <NoticeCenter />;
+        case 'optalert':
+            return <OptAlertPanel />;
         case 'broadcast':
             return (
                 <BroadcastPanel
@@ -1966,6 +1969,8 @@ function MainApp() {
                     .map((i) => i.contract.code)}
             />
 <EventToasts />
+            {/* 選擇權提醒：只在主視窗盯盤與跳通知（面板關掉照樣會提醒） */}
+            <OptAlertWatcher />
             <ShortcutHelpHost />
             <OrderConfirmHost />
             <UsRepriceHost />

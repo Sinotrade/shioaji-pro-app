@@ -44,6 +44,9 @@ export interface AppNotice {
     kind: 'ok' | 'err' | 'warn' | 'info';
     title: string;
     body: string;
+    /** 右上角的通知停留多久（毫秒）：不給＝一般 6 秒、錯誤與警示 9 秒；給了就照它，0＝不會自己消失。
+     * 給了的通知右上角有關閉鈕（例：選擇權提醒，停留時間由使用者在面板設定） */
+    ttlMs?: number;
 }
 
 const noticeListeners = new Set<(n: AppNotice) => void>();

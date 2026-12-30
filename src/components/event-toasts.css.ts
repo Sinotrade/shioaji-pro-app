@@ -82,6 +82,12 @@ export const icon = styleVariants({
     ],
 });
 
+// 關閉鈕（notify 給了 ttlMs 的通知才有）：靠右上；整疊通知不接滑鼠，只有這顆接
+export const close = style({
+    marginLeft: 'auto',
+    pointerEvents: 'auto',
+});
+
 export const content = style({
     minWidth: 0,
     display: 'flex',

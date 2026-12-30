@@ -807,4 +807,15 @@ export const PANEL_PREVIEWS: Record<BlockType, ReactNode> = {
             <Ln x={62} y={56} w={36} />
         </Frame>
     ),
+    optalert: (
+        <Frame>
+            <rect x='4' y='4' width='112' height='10' rx='2' fill={up} fillOpacity='0.35' />
+            <Ln x={10} y={8} w={70} />
+            <Ln x={8} y={24} w={40} />
+            <rect x='8' y='31' width='14' height='7' rx='1.5' fill={muted} fillOpacity='0.3' />
+            <rect x='25' y='31' width='14' height='7' rx='1.5' fill={muted} fillOpacity='0.3' />
+            <rect x='8' y='44' width='104' height='12' rx='2' fill={down} fillOpacity='0.18' />
+            <rect x='8' y='60' width='104' height='12' rx='2' fill={up} fillOpacity='0.18' />
+        </Frame>
+    ),
 };
