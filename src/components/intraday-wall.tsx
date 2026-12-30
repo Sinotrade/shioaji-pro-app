@@ -46,6 +46,7 @@ import {
 } from '../lib/shioaji';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
 import type { ContractInfo, SecurityType } from '../lib/types/contract';
+import { createLateBatch } from '../lib/late-batch';
 import { orWarrant, splitWarrant } from '../lib/watchlist-member-type';
 import { onListRenamed, withListRenamed, type ListRenamed } from '../lib/watchlist-sync';
 import type { KBars, Snapshot } from '../lib/types/market';
@@ -1063,6 +1064,8 @@ export function IntradayWallPanel({
         [],
     );
 
+    /** 這一頁的商品；換頁或換清單才清掉表頭的快照，清單只是改名就留著 */
+    const pageCodes = useRef('');
     // resolve + subscribe the current page's contracts
     useEffect(() => {
         if (!list) return;
@@ -1071,6 +1074,7 @@ export function IntradayWallPanel({
             safePage * pageSize + pageSize,
         );
         let cancelled = false;
+        let late: ReturnType<typeof createLateBatch<number>> | undefined;
         (async () => {
             const found = new Map<number, ContractInfo>();
             const waiting = new Set<number>();
@@ -1102,13 +1106,14 @@ export function IntradayWallPanel({
             // keep the list's order
             const show = () => setCells(slice.flatMap((c, i) => found.get(i) ?? (waiting.has(i) ? c.code : [])));
             // 表頭的 snapshot 退路 — 失敗就算了（有 tick 就用不到）
-            const loadSnaps = (out: ContractInfo[], keep: boolean) => fetchSnapshots(out)
+            // 一律合併：權證那批可能比第一批先回來
+            const loadSnaps = (out: ContractInfo[]) => out.length > 0 && void fetchSnapshots(out)
                 .then((list) => {
                     if (cancelled) return;
                     const byCode = new Map(list.map((s) => [s.code, s]));
                     setSnaps((prev) =>
                         new Map([
-                            ...(keep ? prev : []),
+                            ...prev,
                             ...out.flatMap((c) => {
                                 const s =
                                     byCode.get(c.code) ??
@@ -1124,19 +1129,21 @@ export function IntradayWallPanel({
             // 權證還在查的先留一格，不擋其他商品；查到再換上，查不到就拿掉
             await Promise.allSettled(jobs.map(({ early }) => early));
             if (cancelled) return;
+            const codes = slice.map((c) => c.code).join();
+            if (pageCodes.current !== codes) setSnaps(new Map());
+            pageCodes.current = codes;
             show();
-            void loadSnaps([...found.values()], false);
-            for (const i of waiting) {
-                void jobs[i]!.full.catch(() => undefined).then(() => {
-                    if (cancelled) return;
-                    show();
-                    const late = found.get(i);
-                    if (late) void loadSnaps([late], true);
-                });
-            }
+            loadSnaps([...found.values()]);
+            // 顯示和查快照同一批：格子先掛上的話，每一格會自己查一次
+            const batch = late = createLateBatch<number>(waiting.size, (batch) => {
+                show();
+                loadSnaps(batch.flatMap((i) => found.get(i) ?? []));
+            });
+            for (const i of waiting) void jobs[i]!.full.catch(() => undefined).then(() => batch.push(i));
         })();
         return () => {
             cancelled = true;
+            late?.cancel();
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [list?.id, safePage, pageSize, lists]);

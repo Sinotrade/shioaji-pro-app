@@ -32,6 +32,7 @@ import { isWarrantContract } from '../lib/contract-market';
 import { onContractEvent } from '../lib/stream';
 import { notify } from '../lib/trade';
 import { emitListRenamed, onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
+import { createLateBatch } from '../lib/late-batch';
 import { expiredMembers, failedLookups, isExpiredMember, isWaitingMember, waitingMembers } from '../lib/watchlist-expired';
 import { relocateView } from '../lib/watchlist-prefs';
 import { sameMember, sameMembers, watchlistDoubt, watchlistErrorNotice, WatchlistWriteError } from '../lib/watchlist-confirm';
@@ -172,6 +173,7 @@ const primeMember = (contract: ContractInfo) => {
 export function resolveWatchlistContract(
     base: ServerWatchlistContract,
     onWarrant?: () => void,
+    warrantsLoaded = hasWarrants,
 ): Promise<ContractInfo> {
     if (isUsMember(base)) return restoreUsMember(base);
     // The watchlist already contains a Base contract. Fetch only the typed
@@ -191,7 +193,7 @@ export function resolveWatchlistContract(
         const gone = () => placeholder(base, '已到期或下市');
         if (!isWarrantContract({ security_type: base.security_type ?? undefined, code: base.code })) return gone();
         // 權證資料還沒有內容時，每一檔都是 404：不能當成下市
-        return hasWarrants().then((loaded) => {
+        return warrantsLoaded().then((loaded) => {
             if (!loaded) throw new Error('權證資料尚未載入');
             return gone();
         });
@@ -202,6 +204,12 @@ let warrantCheck: Promise<boolean> | null = null;
 /** 伺服器的權證資料有沒有內容；同時查的共用一次 */
 function hasWarrants(): Promise<boolean> {
     return warrantCheck ??= fetchContracts('WRT', 1, 1).then(({ total }) => total > 0).finally(() => { warrantCheck = null; });
+}
+
+/** 載入一份清單時共用：到期的權證分散回來，也只確認一次 */
+function warrantsCheckedOnce(): () => Promise<boolean> {
+    let check: Promise<boolean> | undefined;
+    return () => check ??= hasWarrants();
 }
 
 /** 查不到商品資料的成員：伺服器存的欄位原樣留著，整份清單存回時才不會弄丟或改掉它 */
@@ -225,8 +233,8 @@ function placeholder(base: ServerWatchlistContract, reason: string): ContractInf
 }
 
 /** 一檔查不到不能讓整份清單失敗：沿用先前查到的商品資料（known），沒有就留一列標出原因 */
-async function resolveMember(base: ServerWatchlistContract, known?: ContractInfo, onWarrant?: () => void): Promise<ContractInfo> {
-    return noteStored(await lookupMember(base, known, onWarrant), base);
+async function resolveMember(base: ServerWatchlistContract, known?: ContractInfo, onWarrant?: () => void, warrantsLoaded?: () => Promise<boolean>): Promise<ContractInfo> {
+    return noteStored(await lookupMember(base, known, onWarrant, warrantsLoaded), base);
 }
 
 function noteStored(contract: ContractInfo, base: ServerWatchlistContract): ContractInfo {
@@ -239,9 +247,9 @@ function noteStored(contract: ContractInfo, base: ServerWatchlistContract): Cont
  * 載入一個成員，權證還在查時不用等：`early` 回來後，`shown()` 是目前能放進清單的列
  * （查到的、先前的商品資料、或只有代碼的替代列），`settled()` 是不是最後結果，`full` 是最後的結果。
  */
-function loadMember(base: ServerWatchlistContract, known?: ContractInfo) {
+function loadMember(base: ServerWatchlistContract, known?: ContractInfo, warrantsLoaded?: () => Promise<boolean>) {
     let done: ContractInfo | undefined;
-    const lookup = (onWarrant?: () => void) => resolveMember(base, known, onWarrant).then((contract) => (done = contract));
+    const lookup = (onWarrant?: () => void) => resolveMember(base, known, onWarrant, warrantsLoaded).then((contract) => (done = contract));
     const { early, full } = isWarrantContract({ security_type: base.security_type ?? undefined, code: base.code })
         ? splitWarrant(lookup)
         : ((all) => ({ early: all, full: all }))(lookup());
@@ -254,6 +262,9 @@ function loadMember(base: ServerWatchlistContract, known?: ContractInfo) {
     return { early, full, shown, settled: () => !!done };
 }
 
+/** 晚回來的成員：清單裡現在放的列，和查到的商品資料 */
+type LateMember = { shown: ContractInfo; contract: ContractInfo };
+
 /** 換上新查到的商品資料：參考價沒變才沿用畫面上的快照，否則漲跌會算錯 */
 const refreshedItem = (contract: ContractInfo, shown?: WatchItem): WatchItem => ({
     contract,
@@ -261,9 +272,9 @@ const refreshedItem = (contract: ContractInfo, shown?: WatchItem): WatchItem => 
     usSnapshot: shown?.usSnapshot,
 });
 
-async function lookupMember(base: ServerWatchlistContract, known?: ContractInfo, onWarrant?: () => void): Promise<ContractInfo> {
+async function lookupMember(base: ServerWatchlistContract, known?: ContractInfo, onWarrant?: () => void, warrantsLoaded?: () => Promise<boolean>): Promise<ContractInfo> {
     try {
-        const contract = await resolveWatchlistContract(base, onWarrant);
+        const contract = await resolveWatchlistContract(base, onWarrant, warrantsLoaded);
         failedLookups.delete(contract);
         return contract;
     } catch (error) {
@@ -761,20 +772,33 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
         [enqueueMutation, patchLocalContracts, applyLocalLists, reconcileFailedMembership, refreshLists, readForWrite],
     );
 
-    /** 晚回來的權證補進清單。已切換清單、重新載入或移除那一檔時，結果不用 */
-    const showLate = useCallback((seq: number, shown: ContractInfo, contract: ContractInfo) => {
+    const lateBatch = useRef<ReturnType<typeof createLateBatch<LateMember>>>(undefined);
+    const mounted = useRef(false);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; lateBatch.current?.cancel(); };
+    }, []);
+    /** 晚回來的權證一批補進清單。已切換清單、重新載入或移除那一檔時，結果不用 */
+    const showLate = useCallback((seq: number, batch: LateMember[]) => {
         if (loadSeq.current !== seq) return;
-        const held = [...desiredContracts.current].find(([, contracts]) => contracts.includes(shown));
-        if (!held) return;
-        desiredContracts.current.set(held[0], held[1].map((c) => c === shown ? contract : c));
-        primeMember(contract);
-        setItems((prev) => prev.map((item) => item.contract === shown ? refreshedItem(contract, item) : item));
-        attachSnapshots([contract]);
+        const found = new Map(batch.map(({ shown, contract }) => [shown, contract]));
+        // 等待期間清單改名會換 id：用列本身找
+        const [id, held] = [...desiredContracts.current].find(([, contracts]) => contracts.some((c) => found.has(c))) ?? [];
+        if (!id || !held) return;
+        const late = new Map(held.flatMap((c) => found.has(c) ? [[c, found.get(c)!] as const] : []));
+        desiredContracts.current.set(id, held.map((c) => late.get(c) ?? c));
+        late.forEach(primeMember);
+        setItems((prev) => prev.map((item) => {
+            const contract = late.get(item.contract);
+            return contract ? refreshedItem(contract, item) : item;
+        }));
+        attachSnapshots([...late.values()]);
     }, [attachSnapshots]);
 
     const loadList = useCallback(
         async (list: ServerWatchlist, preserveVisible = false, retried = false): Promise<void> => {
             const seq = ++loadSeq.current;
+            lateBatch.current?.cancel();
             canReplaceList.current = false;
             setLoading(true);
             setLoadError(false);
@@ -784,7 +808,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             ].filter((contract) => !isExpiredMember(contract)).map((contract) => [membershipKey(contract), contract]));
             if (!preserveVisible) setItems([]);
             try {
-                const loads = list.contracts.map((base) => loadMember(base, known.get(membershipKey(base))));
+                const warrantsLoaded = warrantsCheckedOnce();
+                const loads = list.contracts.map((base) => loadMember(base, known.get(membershipKey(base)), warrantsLoaded));
                 // The linked panels only need one symbol to stop showing
                 // "等待商品…". Let the first available one render immediately;
                 // the full list can keep loading without holding the workspace.
@@ -850,7 +875,9 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 }
                 if (loadSeq.current === seq) {
                     canReplaceList.current = true;
-                    late.forEach(({ full, shown }) => void full.then((contract) => showLate(seq, shown, contract)));
+                    if (!late.length || !mounted.current) return;
+                    const batch = lateBatch.current = createLateBatch<LateMember>(late.length, (members) => showLate(seq, members));
+                    late.forEach(({ full, shown }) => void full.then((contract) => batch.push({ shown, contract })));
                 }
             } catch {
                 if (loadSeq.current === seq) setLoadError(true);
