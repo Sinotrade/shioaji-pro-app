@@ -38,6 +38,10 @@ it('尺寸容器的字級是「字寬 ÷ 0.6」：備用字型時 0.6em 仍等�
     expect(css).toMatch(/\.fit-vol_fit__\w+ > span \{\s*font-size: calc\(2em - 1ch \/ 0?\.6\)/);
 });
 
+it('盒子不撐高所在的列：字級 150% 時字高 23.6px、五檔列高 22px，撐高會讓整列往下移', () => {
+    expect(css).toMatch(/\.fit-vol_box__\w+ \{[^}]*min-height: 0;/);
+});
+
 // 舊版 WebView2 的 >= 容許 1/64px 誤差、< 不容許：兩個條件不是同一個比較時，門檻前 1/64px 內會一起收起來、量變空白
 it.each([-2, -1, -0.5, 0, 0.5, 1, 2])('欄寬比門檻多 %d/64 px：剛好顯示一個寫法，而且放得下', d => {
     const hidden = (kind: 'fitMin' | 'fitMax', ch: number, em: number) => {

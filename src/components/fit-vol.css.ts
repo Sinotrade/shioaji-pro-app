@@ -10,6 +10,8 @@ const box = style({
     display: 'block',
     flex: '1 1 0',
     minWidth: 0,
+    // 字比列高還高時（字級 150%）不撐高所在的格線列，整列不會往下移
+    minHeight: 0,
     // 疊在量條上面（同 flash-order 的 cellText）
     position: 'relative',
     zIndex: 1,
