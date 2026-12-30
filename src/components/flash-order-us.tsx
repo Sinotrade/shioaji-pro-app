@@ -16,6 +16,7 @@ import { pickUsReference, useUsSnapshot } from '../hooks/use-us-snapshot';
 import { selectAccount, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
+import { useFlashFocusLock } from '../lib/flash-focus';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
@@ -52,12 +53,13 @@ interface Working { buy: string; sell: string; buyRows: AccountedUsTrade[]; sell
 export interface UsFlashOrderProps {
     contract: ContractInfo;
     linkKey?: string;
+    focusWin?: string | null;
     symbolExtra?: ReactNode;
     settingsRows?: ReactNode;
     paused?: string;
 }
 
-export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: UsFlashOrderProps) {
+export function UsFlashOrder({ contract, linkKey = '', focusWin, symbolExtra, paused }: UsFlashOrderProps) {
     const live = useTradingLive();
     const priv = usePrivacyMode();
     const accountState = useAccounts();
@@ -87,6 +89,13 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     const armKey = `${linkKey}|${key}|${accountKey}`;
     const [armedFor, setArmedFor] = useState<string | null>(null);
     const armed = armedFor === armKey && !paused;
+    // 和台股相同，回覆主視窗前先擋住舊的點價處理函式，委託量仍可點擊刪單。
+    const armedRef = useRef(armed);
+    armedRef.current = armed;
+    useFlashFocusLock(focusWin, () => {
+        armedRef.current = false;
+        setArmedFor(null);
+    });
     const captureContext = useOrderContext(contract, armKey);
     const qtyNowRef = useRef(qty);
     qtyNowRef.current = qty;
@@ -198,7 +207,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     const inflightRef = useRef(new Set<string>());
     const hold = useOrderPanelHold();
     const send = useCallback(async (action: Action, price: string) => {
-        if (!armed || blockReason || !account) return;
+        if (!armed || !armedRef.current || blockReason || !account) return;
         const flightKey = `${action}:${price}`;
         if (inflightRef.current.has(flightKey)) return;
         inflightRef.current.add(flightKey);

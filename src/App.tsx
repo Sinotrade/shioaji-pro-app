@@ -100,7 +100,7 @@ import {
     broadcastSelectCode,
     onBroadcastSelectCode,
 } from './lib/option-pick';
-import { flashFocusFromUrl, onDepthFlashRequest, openDepthFlash, pickDepthPrice, useFlashFocus, useFlashFocusLock, type FlashFocus } from './lib/flash-focus';
+import { flashFocusFromUrl, onDepthFlashRequest, openDepthFlash, pickDepthPrice, useFlashFocus, type FlashFocus } from './lib/flash-focus';
 import { OrderPanelHoldContext } from './lib/order-panel-hold';
 import { popoutUrlWithCode } from './lib/flash-pick';
 import { reportDailyPnl } from './lib/risk';
@@ -108,7 +108,8 @@ import {
     fetchSnapshots,
     isUsContract,
 } from './lib/shioaji';
-import { isTauri, openPopout } from './lib/tauri';
+import { flashTileTitle, isTauri, openPopout } from './lib/tauri';
+import { currentWindowLabel } from './lib/window-role';
 import { notify } from './lib/trade';
 import { tradingActionObserved, useTradingState } from './lib/trading-state';
 import { quickOrderBlockMessage } from './lib/quick-order-support';
@@ -892,8 +893,8 @@ function PopoutView({
     // 閃電下單的彈出視窗不跟主視窗連動，在視窗裡用「換商品」自己換（components/flash-product-picker.tsx）
     const flashWin = type === 'flash' ? POPOUT_WINDOW_ID : null;
     const flashFocus = useFlashFocus(flashWin);
-    const [{ code, turn, focus }, setProduct] = useState(() => ({
-        code: flashFocus?.code ?? initialCode, turn: 0, focus: flashFocus ?? POPOUT_FOCUS,
+    const [{ code, turn, focus, applied }, setProduct] = useState(() => ({
+        code: flashFocus?.code ?? initialCode, turn: 0, focus: flashFocus ?? POPOUT_FOCUS, applied: flashFocus,
     }));
     const contract = useContract(code);
     const popoutNameInBody = type === 'flash' || type === 'oddspread';
@@ -923,33 +924,37 @@ function PopoutView({
     const [flashOrder, setFlashOrder] = useState(() => loadPopoutFlashOrder(POPOUT_WINDOW_ID));
     // 查合約和顯示新面板分開計時，查詢超過防連點時間也要保護剛出現的按鈕。
     const { hold, locked, canSwitch, settling } = useOrderPanelGuard(contract ? turn : -turn);
-    const panelRef = useRef<HTMLElement>(null);
-    // 重用視窗先擋住連點再回 ack，美股與載入中的面板也一樣。換完由 settling 解除。
-    useFlashFocusLock(flashWin, () => {
-        if (panelRef.current) panelRef.current.inert = true;
-    });
     const switchCode = useCallback((key: string, nextFocus?: FlashFocus) => {
         if (!canSwitch()) return;
-        setProduct(prev => ({ code: key, turn: prev.turn + 1, focus: nextFocus }));
+        setProduct(prev => ({ code: key, turn: prev.turn + 1, focus: nextFocus, applied: nextFocus ?? prev.applied }));
         rememberPopoutCode(key);
     }, [canSwitch]);
-    // 只保留最後一筆跨窗要求。平倉或全刪完成前不可卸載原面板，手動選取後也不重播舊價。
-    const applied = useRef(flashFocus);
+    // 跨窗要求已由梯子同步鎖住送單。同檔只移價，保留輸入和刪單；異檔等原操作完成，只取最新一筆。
+    const pending = flashFocus === applied ? null : flashFocus;
     useLayoutEffect(() => {
-        if (!flashFocus || flashFocus === applied.current || locked || !canSwitch()) return;
-        applied.current = flashFocus;
-        switchCode(flashFocus.code, flashFocus);
-    }, [flashFocus, locked, canSwitch, switchCode]);
+        if (!pending) return;
+        if (pending.code === code) {
+            setProduct(prev => ({ ...prev, focus: pending, applied: pending }));
+            rememberPopoutCode(code);
+        } else if (!locked) switchCode(pending.code, pending);
+    }, [pending, code, locked, switchCode]);
+    // 原生視窗建立時已設定標題。只有換檔才需設定權限，同一視窗失敗只提醒一次。
+    const titleCode = useRef(code);
+    const titleWarned = useRef(false);
     useEffect(() => {
-        if (type !== 'flash' || !code) return;
-        const title = `Shioaji Pro — ${BLOCK_META.flash.label} · ${code}`;
+        if (type !== 'flash' || !code || titleCode.current === code) return;
+        titleCode.current = code;
+        const tile = isTauri ? currentWindowLabel()?.startsWith('popout-flashtile-') : window.name.startsWith('sj-flash-tile-');
+        const title = tile ? flashTileTitle(code) : `Shioaji Pro — ${BLOCK_META.flash.label} · ${code}`;
         document.title = title;
         if (!isTauri) return;
         let current = true;
         void import('@tauri-apps/api/window')
             .then(({ getCurrentWindow }) => { if (current) return getCurrentWindow().setTitle(title); })
             .catch(() => {
-                if (current) notify({ kind: 'warn', title: '無法更新視窗標題', body: '請以閃電下單面板的商品為準' });
+                if (!current || titleWarned.current) return;
+                titleWarned.current = true;
+                notify({ kind: 'warn', title: '無法更新視窗標題', body: '請以閃電下單面板的商品為準' });
             });
         return () => { current = false; };
     }, [type, code]);
@@ -1052,7 +1057,7 @@ function PopoutView({
                 flashPickerInBody = true;
                 body = (
                     <LiveFlashOrder
-                        // 同檔重選也重建、鎖定點價下單；數量依這個視窗的「記住數量」設定帶回
+                        // 從選單主動重選同檔也重建、鎖定；跨窗同檔點價或重開則沿用原面板
                         key={turn}
                         contract={contract}
                         symbolExtra={flashPicker}
@@ -1135,7 +1140,7 @@ function PopoutView({
             <UsRepriceHost />
             <PendingTriggers compact />
             <PendingConfirmPanel compact />
-            <section ref={panelRef} inert={settling} className={panel.panel} style={{ flex: 1, margin: 6 }}>
+            <section inert={settling} className={panel.panel} style={{ flex: 1, margin: 6 }}>
                 <PanelChrome
                     title={meta.label}
                     symbolCode={contract?.code}
@@ -1149,6 +1154,9 @@ function PopoutView({
                 <PanelErrorBoundary label={meta.label}>
                     {type === 'flash' ? <OrderPanelHoldContext.Provider value={hold}>{body}</OrderPanelHoldContext.Provider> : body}
                 </PanelErrorBoundary>
+                {locked && pending && pending.code !== code && (
+                    <AsyncStatus phase="loading" text={`委託處理中，完成後切換至 ${pending.code}`} />
+                )}
             </section>
         </div>
     );

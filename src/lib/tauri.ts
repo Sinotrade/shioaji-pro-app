@@ -1536,6 +1536,8 @@ export interface FlashTileLayout {
     region: 'full' | 'right' | 'bottom';
 }
 
+export const flashTileTitle = (code: string) => `⚡ ${code}`;
+
 export async function openFlashTiles(
     codes: string[],
     layout: FlashTileLayout = { cols: 3, rows: 3, region: 'full' },
@@ -1601,7 +1603,7 @@ export async function openFlashTiles(
         new WebviewWindow(label, {
             url: `index.html?${qs}`,
             dragDropEnabled: false,
-            title: `⚡ ${code}`,
+            title: flashTileTitle(code),
             x,
             y,
             width: w,
