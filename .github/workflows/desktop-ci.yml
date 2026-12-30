@@ -4,6 +4,7 @@
 #    指定 SHA，驗完以 commit status 回報到私有 PR。
 # 2. 本 repo main 有 push 時，對私有 main HEAD 重驗 — public 側的變更
 #    也可能打破相容性，不能只在私有側變動時才驗。
+# 檢查內容：前端 build＋vitest、cargo check、clippy（all targets）、cargo test。
 # Secrets：AGENT_SSH_KEY（唯讀 deploy key）＋ CI_BRIDGE_TOKEN（回報
 # status 用；權限見私有 repo docs/DEV.md 的 token 矩陣）。
 name: Desktop CI
@@ -121,6 +122,9 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # key 完全命中時 rust-cache 不會更新內容；換 key 才會重存一份含
+          # cargo test 依賴的 cache，否則要等 Cargo.lock 變動，每次都重編依賴
+          key: with-tests
 
       - name: Cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml
@@ -130,6 +134,12 @@ jobs:
       # 函式（dead_code）會漏到私有 main（#178 → 公開 #346 的教訓）
       - name: Cargo clippy (all targets, deny warnings)
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      # 與 desktop-agent-build（ubuntu-22.04）的「Rust runtime and capability
+      # tests」同一條指令、同樣用預設執行緒數，兩邊結果才能互相對照。
+      # 測試失敗 → job 失敗 → 下面的 final status 對私有 PR 回報 failure
+      - name: Rust runtime and capability tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
       # cancelled 不回報（留給接手的 run），其餘 success/failure 誠實打回；
       # 回報失敗讓 step 紅 — CI_BRIDGE_TOKEN 過期絕不允許靜默（review A4）
