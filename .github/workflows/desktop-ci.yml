@@ -125,6 +125,9 @@ jobs:
           # key 完全命中時 rust-cache 不會更新內容；換 key 才會重存一份含
           # cargo test 依賴的 cache，否則要等 Cargo.lock 變動，每次都重編依賴
           key: with-tests
+          # 只有 main push 存 cache；repository_dispatch 只讀，避免各 PR 各存
+          # 一份，擠掉 repo 的 cache 上限（10 GB）
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml
@@ -138,7 +141,9 @@ jobs:
       # 與 desktop-agent-build（ubuntu-22.04）的「Rust runtime and capability
       # tests」同一條指令、同樣用預設執行緒數，兩邊結果才能互相對照。
       # 測試失敗 → job 失敗 → 下面的 final status 對私有 PR 回報 failure
+      # 逾時同樣算失敗，不讓卡住的測試使 status 一直停在 pending
       - name: Rust runtime and capability tests
+        timeout-minutes: 20
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       # cancelled 不回報（留給接手的 run），其餘 success/failure 誠實打回；
