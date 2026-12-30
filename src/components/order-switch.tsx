@@ -28,7 +28,8 @@ export interface OrderSwitchState {
     hold: OrderPanelHold;
 }
 
-export function useOrderSwitch(view: OrderView, onChange: (next: OrderView) => void): OrderSwitchState {
+/** 同一格切換下單方式、獨立視窗換商品共用。每次重建都要防連點，即使選回同一檔。 */
+export function useOrderPanelGuard(view: OrderView | number) {
     const holds = useRef(0);
     const [held, setHeld] = useState(false);
     const hold = useCallback<OrderPanelHold>(() => {
@@ -53,12 +54,18 @@ export function useOrderSwitch(view: OrderView, onChange: (next: OrderView) => v
         const timer = setTimeout(() => setSettled(turn.count), ORDER_SWITCH_SETTLE_MS);
         return () => clearTimeout(timer);
     }, [settling, turn.count]);
+    // 送單可能在這次 render 之後才開始：以當下的登記為準
+    const canSwitch = useCallback(() => holds.current === 0 && !confirmOpen(), []);
+    return { locked: held || confirming, settling, hold, canSwitch };
+}
+
+export function useOrderSwitch(view: OrderView, onChange: (next: OrderView) => void): OrderSwitchState {
+    const { locked, settling, hold, canSwitch } = useOrderPanelGuard(view);
     const change = (next: OrderView) => {
-        // 送單可能在這次 render 之後才開始：以當下的登記為準
-        if (next === view || holds.current > 0 || confirmOpen()) return;
+        if (next === view || !canSwitch()) return;
         onChange(next);
     };
-    return { view, locked: held || confirming, settling, change, hold };
+    return { view, locked, settling, change, hold };
 }
 
 const OPTIONS: { value: OrderView; label: string }[] = [{ value: 'ticket', label: '一般' }, { value: 'flash', label: '閃電' }];

@@ -5,7 +5,7 @@
 // 選好才換；換商品＝閃電面板以新的商品重新建立，點價下單與確認中的那筆一起解除（App.tsx 的 PopoutView）。
 
 import { ArrowLeftRight } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useProductSearch } from '../hooks/use-product-search';
 import { ensureContract, getCachedContract, primeContract } from '../lib/contracts-cache';
 import {
@@ -47,25 +47,37 @@ interface PickRow {
 export function FlashProductPicker({
     currentKey,
     onPick,
+    disabled = false,
 }: {
     /** 目前商品的連動 key */
     currentKey: string | null;
     /** 換成這個 key（合約已在快取） */
     onPick: (key: string) => void;
+    disabled?: boolean;
 }) {
     const [open, setOpen] = useState(false);
+    const pending = useRef<{ key: string } | null>(null);
+    const close = () => {
+        pending.current = null;
+        setOpen(false);
+    };
+    useLayoutEffect(() => {
+        if (disabled) close();
+        return () => { pending.current = null; };
+    }, [disabled]);
     return (
         <>
-            <button type='button' className={`${c.button({ tone: 'ghost', size: 'sm' })} ${s.trigger}`} aria-haspopup='dialog' onClick={() => setOpen(true)}>
+            <button type='button' className={`${c.button({ tone: 'ghost', size: 'sm' })} ${s.trigger}`} aria-haspopup='dialog' disabled={disabled} onClick={() => setOpen(true)}>
                 <ArrowLeftRight className={c.icon.sm} aria-hidden />
                 換商品
             </button>
-            <Dialog open={open} onClose={() => setOpen(false)} title='換商品'>
+            <Dialog open={open} onClose={close} title='換商品'>
                 {open && (
                     <PickerBody
                         currentKey={currentKey}
+                        pending={pending}
                         onPick={(key) => {
-                            setOpen(false);
+                            close();
                             onPick(key);
                         }}
                     />
@@ -108,14 +120,14 @@ function useMemberNames(members: WatchMember[]) {
     return (key: string) => getCachedContract(key)?.name;
 }
 
-function PickerBody({ currentKey, onPick }: { currentKey: string | null; onPick: (key: string) => void }) {
+function PickerBody({ currentKey, onPick, pending }: { currentKey: string | null; onPick: (key: string) => void; pending: React.RefObject<{ key: string } | null> }) {
     const current = currentKey ? getCachedContract(currentKey) : undefined;
     // 打開時停在目前商品那一類：美股、期貨（含選擇權）各自一類，股票從自選開始
     const [tab, setTab] = useState<PickTab>(() =>
         !current ? 'watch' : current.region === 'US' ? 'us' : current.security_type === 'FUT' || current.security_type === 'OPT' ? 'futures' : 'watch',
     );
     const [value, setValue] = useState('');
-    const [busy, setBusy] = useState(false);
+    const [busy, setBusy] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [active, setActive] = useState(0);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -159,9 +171,17 @@ function PickerBody({ currentKey, onPick }: { currentKey: string | null; onPick:
         return () => cancelAnimationFrame(id);
     }, [tab]);
 
+    const resetChoice = () => {
+        pending.current = null;
+        setBusy(null);
+        setError(null);
+    };
     const choose = async (row: PickRow | undefined) => {
-        if (!row || busy) return;
-        setBusy(true);
+        if (!row || pending.current?.key === row.key) return;
+        // 每次選取都用新物件，A → B → A 也不接受第一筆 A 的結果。
+        const request = { key: row.key };
+        pending.current = request;
+        setBusy(row.key);
         setError(null);
         try {
             const x = row.suggestion;
@@ -169,15 +189,19 @@ function PickerBody({ currentKey, onPick }: { currentKey: string | null; onPick:
             if (x?.contract && (x.region !== 'US' || x.contract.us_reference)) primeContract(x.contract);
             const us = row.us || x?.region === 'US' || row.key.startsWith('US:');
             const contract = await ensureContract(row.key, us ? undefined : (x?.security_type ?? row.securityType ?? undefined));
+            if (pending.current !== request) return;
             if (contract.security_type === 'IND') {
                 setError('指數不能下單，請選別的商品');
                 return;
             }
             onPick(row.key);
         } catch {
-            setError(`找不到 ${row.code}，請換一個`);
+            if (pending.current === request) setError(`找不到 ${row.code}，請換一個`);
         } finally {
-            setBusy(false);
+            if (pending.current === request) {
+                pending.current = null;
+                setBusy(null);
+            }
         }
     };
 
@@ -211,7 +235,7 @@ function PickerBody({ currentKey, onPick }: { currentKey: string | null; onPick:
             onChange={(t) => {
                 setTab(t);
                 setValue('');
-                setError(null);
+                resetChoice();
                 search.clear();
             }}
             items={PICK_TABS}
@@ -236,7 +260,7 @@ function PickerBody({ currentKey, onPick }: { currentKey: string | null; onPick:
                     aria-controls={listId}
                     aria-activedescendant={rows[active] ? optionId(listId, rows[active]!.id) : undefined}
                     value={value}
-                    onCompositionStart={() => search.startComposition()}
+                    onCompositionStart={() => { resetChoice(); search.startComposition(); }}
                     onCompositionEnd={(e) => {
                         search.endComposition();
                         setValue(e.currentTarget.value);
@@ -244,7 +268,7 @@ function PickerBody({ currentKey, onPick }: { currentKey: string | null; onPick:
                     onChange={(e) => {
                         if (searchTab) search.change(e.target.value);
                         setValue(e.target.value);
-                        setError(null);
+                        resetChoice();
                     }}
                     onKeyDown={(e) => {
                         if (search.isComposing() || e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -263,7 +287,7 @@ function PickerBody({ currentKey, onPick }: { currentKey: string | null; onPick:
                     }}
                 />
                 {tab === 'watch' && lists.lists.length > 1 && (
-                    <select className={`${c.select} ${s.listSelect}`} aria-label='自選清單' value={list?.id ?? ''} onChange={(e) => setListId(e.target.value)}>
+                    <select className={`${c.select} ${s.listSelect}`} aria-label='自選清單' value={list?.id ?? ''} onChange={(e) => { resetChoice(); setListId(e.target.value); }}>
                         {lists.lists.map((l) => (
                             <option key={l.id} value={l.id}>
                                 {l.name}
@@ -281,7 +305,7 @@ function PickerBody({ currentKey, onPick }: { currentKey: string | null; onPick:
                             id={optionId(listId, row.id)}
                             active={i === active}
                             className={s.row}
-                            disabled={busy}
+                            disabled={busy === row.key}
                             onMouseMove={() => setActive(i)}
                             onSelect={() => choose(row)}
                         />
@@ -291,7 +315,7 @@ function PickerBody({ currentKey, onPick }: { currentKey: string | null; onPick:
                             id={optionId(listId, row.id)}
                             active={i === active}
                             className={s.row}
-                            disabled={busy}
+                            disabled={busy === row.key}
                             onMouseMove={() => setActive(i)}
                             onSelect={() => choose(row)}
                             title={[row.name, row.code].filter(Boolean).join(' · ')}

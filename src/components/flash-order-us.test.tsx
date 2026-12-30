@@ -162,6 +162,19 @@ it('clicking a buy cell sends an H-account LMT DAY order at the row price, witho
     expect(mocks.observe).toHaveBeenCalledWith(expect.objectContaining({ order: { id: 'new' } }), H);
 });
 
+it('卸載美股面板後才核准的確認不能送出', async () => {
+    mocks.confirmManual = true;
+    let approve!: (approved: boolean) => void;
+    mocks.confirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve; }));
+    await render();
+    await arm();
+    await act(async () => { cell('187.52', 'buy').props.onClick(); });
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    await act(async () => view.unmount());
+    await act(async () => { approve(true); });
+    expect(mocks.place).not.toHaveBeenCalled();
+});
+
 it('does nothing until armed, and asks for confirmation when manual confirm is on', async () => {
     await render();
     await act(async () => { cell('187.5', 'sell').props.onClick(); });

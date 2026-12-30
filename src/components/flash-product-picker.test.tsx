@@ -20,7 +20,7 @@ vi.mock('../lib/contracts-cache', () => ({
     getCachedContract: (key: string) => m.contracts[key],
     primeContract: () => undefined,
     ensureContract: async (key: string, type?: string) => {
-        m.ensure(key, type);
+        await m.ensure(key, type);
         const hit = m.contracts[key];
         if (!hit) throw new Error('not found');
         return hit;
@@ -107,6 +107,19 @@ afterEach(() => {
 });
 
 describe('獨立視窗閃電下單的換商品', () => {
+    it.each(['關閉', '重開改選', '直接改選'])('%s 後，第一筆較晚查到也不套用', async (mode) => {
+        const { r, onPick } = await render('2330');
+        let finish!: () => void;
+        m.ensure.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+        await click(options(r)[1]!);
+        expect(m.ensure).toHaveBeenCalledWith('2317', 'STK');
+        if (mode !== '直接改選') await click(r.root.findByProps({ 'aria-label': '關閉' }));
+        if (mode === '重開改選') await click(button(r, '換商品'));
+        if (mode !== '關閉') await click(options(r)[0]!);
+        await act(async () => { finish(); });
+        expect(onPick.mock.calls).toEqual(mode === '關閉' ? [] : [['2330']]);
+    });
+
     it('自選：列出主視窗目前那份清單（指數不列）、標出目前商品；點一檔才換，對話框關掉', async () => {
         localStorage.setItem('sj-pro-active-watchlist', 'a');
         const { r, onPick } = await render('2330');

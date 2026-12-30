@@ -1458,6 +1458,13 @@ export async function importEnvCandidate(selection: EnvSelection, fileName: stri
 
 let popoutCounter = 0;
 
+// 五檔已送過帶價的通知，不可再用無價通知蓋掉。一般重開也先等鎖定再拉到前景。
+async function prepareFlashReuse(code: string | null, extra: Record<string, string>) {
+    if (!code || !extra.win || extra.price !== undefined) return true;
+    const { reopenFlash } = await import('./flash-focus');
+    return reopenFlash(extra.win, code);
+}
+
 export async function openPopout(
     type: string,
     code: string | null,
@@ -1470,7 +1477,7 @@ export async function openPopout(
     const qs = new URLSearchParams({ popout: type, code: code ?? '', ...extra });
     if (!isTauri) {
         const name = `sj-popout-${type}-${code ?? 'x'}${extra.win ? `-${extra.win}` : ''}`;
-        if (!onCreated) {
+        if (!onCreated && !(type === 'flash' && extra.win)) {
             window.open(`${window.location.pathname}?${qs}`, name, 'width=900,height=620,menubar=no,toolbar=no');
             return;
         }
@@ -1485,8 +1492,8 @@ export async function openPopout(
         if (opened?.location.href === 'about:blank') {
             onCreated?.();
             opened.location.replace(`${window.location.pathname}?${qs}`);
-        } else if (raiseExisting) {
-            opened?.focus();
+        } else if (opened && raiseExisting && (type !== 'flash' || await prepareFlashReuse(code, extra))) {
+            opened.focus();
         }
         return;
     }
@@ -1500,6 +1507,7 @@ export async function openPopout(
     const existing = await WebviewWindow.getByLabel(label);
     if (existing) {
         if (!raiseExisting) return;
+        if (type === 'flash' && !await prepareFlashReuse(code, extra)) return;
         await existing.show();
         await existing.setFocus();
         return;
@@ -1558,7 +1566,7 @@ export async function openFlashTiles(
         y: originY + Math.floor(i / layout.cols) * h,
     });
     if (!isTauri) {
-        use.forEach((code, i) => {
+        await Promise.all(use.map(async (code, i) => {
             const { x, y } = posOf(i);
             const extra = tileParams(code);
             const qs = new URLSearchParams({ popout: 'flash', code, ...extra });
@@ -1570,10 +1578,10 @@ export async function openFlashTiles(
             if (opened?.location.href === 'about:blank') {
                 onTileCreated?.(code, extra);
                 opened.location.replace(`${window.location.pathname}?${qs}`);
-            } else {
-                opened?.focus();
+            } else if (opened && await prepareFlashReuse(code, extra)) {
+                opened.focus();
             }
-        });
+        }));
         return;
     }
     const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
@@ -1584,6 +1592,7 @@ export async function openFlashTiles(
         const label = extra.win ? `popout-flashtile-${extra.win}` : `popout-flashtile-${++popoutCounter}`;
         const existing = await WebviewWindow.getByLabel(label);
         if (existing) {
+            if (!await prepareFlashReuse(code, extra)) continue;
             await existing.show();
             await existing.setFocus();
             continue;
