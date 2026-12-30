@@ -1,7 +1,8 @@
 // src/components/us-ticket.css.ts — 下單面板的美股分支（樣式取自原美股下單面板）
 
-import { style, styleVariants } from '@vanilla-extract/css';
+import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { fieldLabel, fieldRow, numInput, ticketBox } from './order-ticket.css';
 
 export const header = style({
     display: 'flex',
@@ -95,6 +96,18 @@ export const smallBtn = style({
     ':hover': { borderColor: vars.color.borderBright },
     ':disabled': { opacity: 0.4, cursor: 'not-allowed' },
 });
+
+// 價格、數量（列尾有單位）：價格最多 4 位小數，一列放不下 8 個字（123.4567）加帶入鈕與單位時，
+// 標題和單位移到上面一行；帶入鈕在輸入框旁邊還放不下再換行，靠右
+const NARROW = `${ticketBox} (max-width: calc(14.45rem + 32px))`;
+globalStyle(`${fieldRow}:has(> ${unit})`, { '@container': { [NARROW]: { position: 'relative', flexWrap: 'wrap', justifyContent: 'flex-end' } } });
+globalStyle(`${fieldLabel}:has(~ ${unit})`, { '@container': { [NARROW]: { width: '100%' } } });
+globalStyle(`${fieldLabel} ~ ${unit}`, { '@container': { [NARROW]: { position: 'absolute', top: 0, right: 0 } } });
+globalStyle(`${fieldLabel} + ${numInput}`, { '@container': { [NARROW]: { flexBasis: 'calc(8ch + 10px)' } } });
+// 還沒輸入時的提示字（市價 219.92）比數字長，縮小才放得下
+globalStyle(`${fieldLabel} + ${numInput}::placeholder`, { '@container': { [NARROW]: { fontSize: vars.fontSize[1] } } });
+// 帳戶：帳號留在標題右邊折行，不整段換到下一列
+globalStyle(`${fieldRow} > ${infoMeta}`, { flex: 1 });
 
 // ---- 委託／庫存區段（底部 dock） ----
 
