@@ -76,6 +76,7 @@ import {
 import { fmtPrice } from '../lib/utils/format';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import * as panel from './panel.css';
+import { TicketSubmitBar } from './ticket-submit-bar';
 import * as styles from './order-ticket.css';
 import { hasOrderNo, orderNumber, orderStatusWithNumber } from '../lib/order-status-label';
 import { orderRowStatusLabel } from '../lib/working-order-quantity';
@@ -163,9 +164,9 @@ export function OrderTicket({
         );
     }
     if (isUsContract(contract)) {
-        return <UsTicketBody key={contractLinkKey(contract)} contract={contract} onPlaced={onPlaced} />;
+        return <div className={styles.frame}><UsTicketBody key={contractLinkKey(contract)} contract={contract} onPlaced={onPlaced} /></div>;
     }
-    return <TwOrderTicket contract={contract} onPlaced={onPlaced} draft={draft} onLotChange={onLotChange} />;
+    return <div className={styles.frame}><TwOrderTicket contract={contract} onPlaced={onPlaced} draft={draft} onLotChange={onLotChange} /></div>;
 }
 
 function TwOrderTicket({
@@ -1625,6 +1626,17 @@ function TwOrderTicket({
                     daytrade={!isFutures && daytradeShort}
                 />
 
+                <TicketSubmitBar
+                    message={feedback && (
+                        <span
+                            className={`${styles.feedback} ${
+                                panel.statusText[(placedStatus ?? feedback).kind]
+                            }`}
+                        >
+                            {reveal((placedStatus ?? feedback).text)}
+                        </span>
+                    )}
+                >
                 {splitOpen ? (
                     <button
                         className={
@@ -1674,16 +1686,7 @@ function TwOrderTicket({
                                   : '賣出下單'}
                     </button>
                 )}
-
-            {feedback && (
-                <span
-                    className={`${styles.feedback} ${
-                        panel.statusText[(placedStatus ?? feedback).kind]
-                    }`}
-                >
-                    {reveal((placedStatus ?? feedback).text)}
-                </span>
-            )}
+                </TicketSubmitBar>
             {/* after the submit button: ended / handed-over cards never push
                 下單 below the fold (TXF QA 2026-10-12) */}
             <BracketStatusList code={contract.code} />
