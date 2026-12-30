@@ -10,6 +10,24 @@ export const shell = style({
     background: vars.color.background,
 });
 
+// 借用閃電彈窗標題列的剩餘空間。窄窗提示換行也不參與列高計算，以免游標下的梯價改變。
+export const flashSwitchNotice = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    flex: '1 1 auto',
+    minWidth: 0,
+    height: 0,
+    pointerEvents: 'none',
+    fontSize: '0.62rem', // 與閃電下單的固定提示列相同
+    fontFamily: vars.font.mono,
+    wordBreak: 'keep-all',
+    letterSpacing: 'normal',
+    lineHeight: 1.1,
+    textAlign: 'center',
+    color: vars.color.foreground,
+});
+
 export const blockPlaceholder = style({
     flex: 1,
     display: 'flex',

@@ -1,6 +1,6 @@
 // src/lib/flash-focus.ts：五檔點價開這檔的閃電下單彈出視窗，價格梯對準點的價。
 // 每檔一個視窗（來源 depth:代碼，重開沿用同一個視窗 id）。新開的價格帶在網址
-// （price）；已開的視窗 openPopout 只會聚焦，改用 BroadcastChannel 通知移價，
+// （price）；已開的視窗用 BroadcastChannel 通知移價，從面板或閃電全開重開則只帶商品，
 // 訊息帶視窗 id（win），只有那個視窗套用。點價不送任何委託。
 //
 // 原生版的彈出視窗（例：彈出的五檔）不自己建立視窗：子視窗的 capability 不在
@@ -20,7 +20,7 @@ import { isTauri } from './runtime';
 import { openPopout } from './tauri';
 import { isChildWindow } from './window-role';
 
-export interface FlashFocus { code: string; price: number; seq: number }
+export interface FlashFocus { code: string; price?: number; seq: number }
 
 let seq = 0;
 // 視窗 id → 最近一次要對準的價
@@ -43,7 +43,7 @@ const isCode = (v: unknown): v is string => typeof v === 'string' && v !== '';
 const isPrice = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
 /** 先同步鎖定這個視窗的閃電下單，再通知移價；回傳有沒有面板鎖定 */
-function apply(win: string, code: string, price: number): boolean {
+function apply(win: string, code: string, price?: number): boolean {
     const winLocks = locks.get(win);
     winLocks?.forEach((lock) => lock());
     latest.set(win, { code, price, seq: ++seq });
@@ -52,12 +52,13 @@ function apply(win: string, code: string, price: number): boolean {
 }
 
 focusChannel?.addEventListener('message', (e) => {
-    const { win, code, price, id, ack } = (e.data ?? {}) as Record<string, unknown>;
+    const { win, code, price, id, ack, reopen } = (e.data ?? {}) as Record<string, unknown>;
     if (isCode(ack)) {
         pendingAcks.get(ack)?.(true);
         return;
     }
-    if (!isCode(win) || !isCode(code) || !isPrice(price)) return;
+    if (!isCode(win) || !isCode(code)) return;
+    if (!isPrice(price) && !(reopen === true && price === undefined)) return;
     // 鎖定之後才回 ack：開啟端收到才拉視窗
     if (apply(win, code, price) && isCode(id)) focusChannel.postMessage({ ack: id });
 });
@@ -74,6 +75,15 @@ export function flashFocusFromUrl(code: string | null, price: string | null): Fl
  * 沒有面板回 ack（新視窗還沒載入、沒有面板）時 FLASH_FOCUS_ACK_MS 後以 false 結束
  */
 export function focusFlashPrice({ win, code, price }: { win: string; code: string; price: number }): Promise<boolean> {
+    return requestFocus(win, code, price);
+}
+
+/** 重用面板或閃電全開視窗，不沿用上一次的點價。 */
+export function reopenFlash(win: string, code: string): Promise<boolean> {
+    return requestFocus(win, code);
+}
+
+function requestFocus(win: string, code: string, price?: number): Promise<boolean> {
     const lockedHere = apply(win, code, price);
     if (!focusChannel) return Promise.resolve(lockedHere);
     const id = `${ackPrefix}:${++ackSeq}`;
@@ -85,7 +95,7 @@ export function focusFlashPrice({ win, code, price }: { win: string; code: strin
         };
         const timer = setTimeout(() => done(lockedHere), FLASH_FOCUS_ACK_MS);
         pendingAcks.set(id, done);
-        focusChannel.postMessage({ win, code, price, id });
+        focusChannel.postMessage(price === undefined ? { win, code, reopen: true, id } : { win, code, price, id });
         if (lockedHere) done(true);
     });
 }

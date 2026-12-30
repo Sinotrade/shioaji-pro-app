@@ -181,6 +181,22 @@ it('鎖定時序：接收端在 listener 裡同步鎖定並回 ack，開啟端�
     expect(m.raised).toEqual([win]);
 });
 
+it('重開只通知指定視窗，清掉舊價並在鎖定後回覆', async () => {
+    const main = await openWindow();
+    const child = await openWindow();
+    const lock = vi.fn();
+    function Panel() { child.useFlashFocusLock('target', lock); return null; }
+    act(() => { roots.push(create(createElement(Panel))); });
+    const seen = watch(child, 'target');
+    const other = watch(child, 'other');
+    await act(async () => { await main.focusFlashPrice({ win: 'target', code: '2317', price: 100 }); });
+    await act(async () => { expect(await main.reopenFlash('target', '2330')).toBe(true); });
+    expect(lock).toHaveBeenCalledTimes(2);
+    expect(seen.at(-1)?.code).toBe('2330');
+    expect(seen.at(-1)?.price).toBeUndefined();
+    expect(other).toEqual([null]);
+});
+
 it('同一個視窗裡的面板：直接同步鎖定，不等 ack', async () => {
     const one = await openWindow();
     const lock = vi.fn();

@@ -8,6 +8,7 @@
 // - 風控只看 Kill Switch（checkUsOrderAllowed），送單前與送出前一刻各查一次。
 
 import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
+import { useOrderContext } from '../hooks/use-order-context';
 import { ChevronDown, Locate, LocateFixed, Zap } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
@@ -15,6 +16,7 @@ import { pickUsReference, useUsSnapshot } from '../hooks/use-us-snapshot';
 import { selectAccount, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
+import { useFlashFocusLock } from '../lib/flash-focus';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import { useOrderPanelHold } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
@@ -52,12 +54,13 @@ interface Working { buy: string; sell: string; buyRows: AccountedUsTrade[]; sell
 export interface UsFlashOrderProps {
     contract: ContractInfo;
     linkKey?: string;
+    focusWin?: string | null;
     symbolExtra?: ReactNode;
     settingsRows?: ReactNode;
     paused?: string;
 }
 
-export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: UsFlashOrderProps) {
+export function UsFlashOrder({ contract, linkKey = '', focusWin, symbolExtra, paused }: UsFlashOrderProps) {
     const live = useTradingLive();
     const priv = usePrivacyMode();
     const accountState = useAccounts();
@@ -87,8 +90,14 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     const armKey = `${linkKey}|${key}|${accountKey}`;
     const [armedFor, setArmedFor] = useState<string | null>(null);
     const armed = armedFor === armKey && !paused;
-    const armKeyRef = useRef(armKey);
-    armKeyRef.current = armKey;
+    // 和台股相同，回覆主視窗前先擋住舊的點價處理函式，委託量仍可點擊刪單。
+    const armedRef = useRef(armed);
+    armedRef.current = armed;
+    useFlashFocusLock(focusWin, () => {
+        armedRef.current = false;
+        setArmedFor(null);
+    });
+    const captureContext = useOrderContext(contract, armKey);
     const qtyNowRef = useRef(qty);
     qtyNowRef.current = qty;
     // 換商品、換帳戶、換連動或交易連線中斷：一律重新上鎖（之後換回來也不會自動恢復）
@@ -199,24 +208,24 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
     const inflightRef = useRef(new Set<string>());
     const hold = useOrderPanelHold();
     const send = useCallback(async (action: Action, price: string) => {
-        if (!armed || blockReason || !account) return;
+        if (!armed || !armedRef.current || blockReason || !account) return;
         const flightKey = `${action}:${price}`;
         if (inflightRef.current.has(flightKey)) return;
         inflightRef.current.add(flightKey);
         const release = hold();
         try { await sendOnce(action, price); } finally { release(); inflightRef.current.delete(flightKey); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [armed, blockReason, account, qty, contract.code, contract.name, contract.exchange, hold]);
+    }, [armed, blockReason, account, qty, contract.code, contract.name, contract.exchange, hold, captureContext]);
 
     const sendOnce = async (action: Action, price: string) => {
         if (!account) return;
-        const startKey = armKeyRef.current;
+        const isCurrent = captureContext();
         const sameServerMode = captureServerMode();
         const orderAccount = account;
         const side = action === 'Buy' ? '買' : '賣';
         try {
             await ensureServerMode(sameServerMode, { dialog: true });
-            if (armKeyRef.current !== startKey || qtyNowRef.current !== qty) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
+            if (!isCurrent() || qtyNowRef.current !== qty) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
             const locked = checkUsOrderAllowed();
             if (locked) throw new Error(locked);
             const draft = { action, quantity: qty, priceType: 'LMT' as const, timeInForce: 'DAY' as const, price };
@@ -238,7 +247,7 @@ export function UsFlashOrder({ contract, linkKey = '', symbolExtra, paused }: Us
                 if (!approved) return;
             }
             const gate = () => {
-                if (armKeyRef.current !== startKey) throw Object.assign(new Error('連動、商品或帳戶已變更，這筆沒有送出'), { tradingGateRejected: true });
+                if (!isCurrent()) throw Object.assign(new Error('連動、商品或帳戶已變更，這筆沒有送出'), { tradingGateRejected: true });
                 if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
                 // 確認視窗期間可能啟動了 Kill Switch：送出前一刻再查一次
                 const lockedNow = checkUsOrderAllowed();

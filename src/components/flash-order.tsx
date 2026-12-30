@@ -444,7 +444,7 @@ export function FlashOrder(props: FlashOrderProps) {
     if (props.contract.region === 'US') {
         return (
             <Suspense fallback={<div className={styles.waiting}>載入美股閃電…</div>}>
-                <UsFlashOrder contract={props.contract} linkKey={props.linkKey} symbolExtra={props.symbolExtra}
+                <UsFlashOrder contract={props.contract} linkKey={props.linkKey} symbolExtra={props.symbolExtra} focusWin={props.focusWin}
                     settingsRows={props.settingsRows} paused={props.paused} />
             </Suspense>
         );

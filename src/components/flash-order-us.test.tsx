@@ -163,6 +163,38 @@ it('clicking a buy cell sends an H-account LMT DAY order at the row price, witho
     expect(mocks.observe).toHaveBeenCalledWith(expect.objectContaining({ order: { id: 'new' } }), H);
 });
 
+it('美股同檔重開在回覆前鎖住舊點擊，仍可按委託量刪單', async () => {
+    const { reopenFlash } = await import('../lib/flash-focus');
+    mocks.trades = [working('existing', 'Buy', '187.52')];
+    mocks.cancel.mockResolvedValueOnce({ confirmed: true, cancelled: '5' });
+    await render(aapl, { focusWin: 'us-reuse' });
+    await arm();
+    const staleClick = cell('187.52', 'buy').props.onClick;
+    await act(async () => {
+        const ack = reopenFlash('us-reuse', 'US:AAPL');
+        staleClick();
+        expect.soft(await ack).toBe(true);
+    });
+    expect.soft(mocks.place).not.toHaveBeenCalled();
+    expect.soft(button('啟用閃電下單')).toBeDefined();
+    const chip = row('187.52').find(n => n.props['data-testid'] === 'flash-us-chip-buy');
+    await act(async () => { chip.props.onClick(); });
+    expect(mocks.cancel).toHaveBeenCalledOnce();
+});
+
+it('卸載美股面板後才核准的確認不能送出', async () => {
+    mocks.confirmManual = true;
+    let approve!: (approved: boolean) => void;
+    mocks.confirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve; }));
+    await render();
+    await arm();
+    await act(async () => { cell('187.52', 'buy').props.onClick(); });
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    await act(async () => view.unmount());
+    await act(async () => { approve(true); });
+    expect(mocks.place).not.toHaveBeenCalled();
+});
+
 it('does nothing until armed, and asks for confirmation when manual confirm is on', async () => {
     await render();
     await act(async () => { cell('187.5', 'sell').props.onClick(); });

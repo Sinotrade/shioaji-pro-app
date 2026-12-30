@@ -33,6 +33,7 @@ import { ConditionalPanel, OPEN_CONDITIONAL_PANEL_EVENT } from './components/con
 import { PendingConfirmPanel } from './components/pending-confirm';
 import { FeatureGate } from './components/feature-gate';
 import { FlashOrder } from './components/flash-order';
+import { FlashProductPicker } from './components/flash-product-picker';
 import { GridTicket } from './components/grid-ticket';
 import { OddSpread } from './components/odd-spread';
 import { hasLiveSpreadExecution } from './lib/odd-spread-service';
@@ -100,13 +101,16 @@ import {
     broadcastSelectCode,
     onBroadcastSelectCode,
 } from './lib/option-pick';
-import { flashFocusFromUrl, onDepthFlashRequest, openDepthFlash, pickDepthPrice, useFlashFocus } from './lib/flash-focus';
+import { flashFocusFromUrl, onDepthFlashRequest, openDepthFlash, pickDepthPrice, useFlashFocus, type FlashFocus } from './lib/flash-focus';
+import { OrderPanelHoldContext } from './lib/order-panel-hold';
+import { popoutUrlWithCode } from './lib/flash-pick';
 import { reportDailyPnl } from './lib/risk';
 import {
     fetchSnapshots,
     isUsContract,
 } from './lib/shioaji';
-import { isTauri, openPopout } from './lib/tauri';
+import { flashTileTitle, isTauri, openPopout } from './lib/tauri';
+import { currentWindowLabel } from './lib/window-role';
 import { notify } from './lib/trade';
 import { tradingActionObserved, useTradingState } from './lib/trading-state';
 import { quickOrderBlockMessage } from './lib/quick-order-support';
@@ -153,7 +157,7 @@ import {
     standardWorkspace,
 } from './lib/workspace';
 import { isLinkGroup, LINK_GROUPS, normalizeFlashLink, type FlashLink, type LinkGroupId } from './lib/flash-link';
-import { OrderSwitchBar, OrderSwitchBody, useOrderSwitch } from './components/order-switch';
+import { OrderSwitchBar, OrderSwitchBody, useOrderPanelGuard, useOrderSwitch } from './components/order-switch';
 import { FlashLinkHost } from './components/flash-link-host';
 import { SettingsInfoRow } from './components/chart-order-popover';
 import { mainFlashSelection } from './lib/order-account';
@@ -869,9 +873,18 @@ const POPOUT_WINDOW_ID = popoutQuery.get('win') || null;
 // 五檔點價新開的閃電視窗：網址帶點的價（price），價格梯對準它
 const POPOUT_FOCUS = flashFocusFromUrl(POPOUT_CODE, popoutQuery.get('price'));
 
+// 彈出視窗換了商品：網址的 code 跟著換，重新整理還是這一檔
+function rememberPopoutCode(key: string) {
+    try {
+        window.history.replaceState(window.history.state, '', popoutUrlWithCode(window.location.href, key));
+    } catch {
+        // 網址換不了只影響重新整理後的商品，這次照常切換
+    }
+}
+
 function PopoutView({
     type,
-    code,
+    code: initialCode,
 }: {
     type: BlockType;
     code: string | null;
@@ -879,11 +892,19 @@ function PopoutView({
     // Some panels (notably the tick tape) subscribe to raw events without
     // useQuote; every popout must join the shared stream on its own.
     useEffect(ensureStream, []);
+    // 閃電下單的彈出視窗不跟主視窗連動，在視窗裡用「換商品」自己換（components/flash-product-picker.tsx）
+    const flashWin = type === 'flash' ? POPOUT_WINDOW_ID : null;
+    const flashFocus = useFlashFocus(flashWin);
+    const [{ code, turn, focus, applied }, setProduct] = useState(() => ({
+        code: flashFocus?.code ?? initialCode, turn: 0, focus: flashFocus ?? POPOUT_FOCUS, applied: flashFocus,
+    }));
     const contract = useContract(code);
     const popoutNameInBody = type === 'flash' || type === 'oddspread';
     const popoutTags = useFuturesTitleTag(contract, { month: !popoutNameInBody });
+    // 查不到的商品（例：網址裡的合約已到期）：記下來，閃電下單的「換商品」才知道要改放標題列
+    const [missingCode, setMissingCode] = useState<string | null>(null);
     useEffect(() => {
-        if (code) ensureContract(code).catch(() => undefined);
+        if (code) ensureContract(code).catch(() => setMissingCode(code));
     }, [code]);
     const trading = useTradingState();
     // Tiles have no HUD header to fetch /info before the first confirmation.
@@ -903,8 +924,42 @@ function PopoutView({
     // 信用條件也依視窗 id 存（開啟端預先寫入面板的條件），重新整理後保留
     const [flashCredit, setFlashCredit] = useState(() => loadPopoutFlashCredit(POPOUT_WINDOW_ID));
     const [flashOrder, setFlashOrder] = useState(() => loadPopoutFlashOrder(POPOUT_WINDOW_ID));
-    // 五檔點價：已開的視窗由 flash-focus 通知移價，新開的用網址的價
-    const flashFocus = useFlashFocus(type === 'flash' ? POPOUT_WINDOW_ID : null) ?? POPOUT_FOCUS;
+    // 查合約和顯示新面板分開計時，查詢超過防連點時間也要保護剛出現的按鈕。
+    const { hold, locked, canSwitch, settling } = useOrderPanelGuard(contract ? turn : -turn);
+    const switchCode = useCallback((key: string, nextFocus?: FlashFocus) => {
+        if (!canSwitch()) return;
+        setProduct(prev => ({ code: key, turn: prev.turn + 1, focus: nextFocus, applied: nextFocus ?? prev.applied }));
+        rememberPopoutCode(key);
+    }, [canSwitch]);
+    // 跨窗要求已由梯子同步鎖住送單。同檔只移價，保留輸入和刪單；異檔等原操作完成，只取最新一筆。
+    const pending = flashFocus === applied ? null : flashFocus;
+    useLayoutEffect(() => {
+        if (!pending) return;
+        if (pending.code === code) {
+            setProduct(prev => ({ ...prev, focus: pending, applied: pending }));
+            rememberPopoutCode(code);
+        } else if (!locked) switchCode(pending.code, pending);
+    }, [pending, code, locked, switchCode]);
+    // 原生視窗建立時已設定標題。只有換檔才需設定權限，同一視窗失敗只提醒一次。
+    const titleCode = useRef(code);
+    const titleWarned = useRef(false);
+    useEffect(() => {
+        if (type !== 'flash' || !code || titleCode.current === code) return;
+        titleCode.current = code;
+        const tile = isTauri ? currentWindowLabel()?.startsWith('popout-flashtile-') : window.name.startsWith('sj-flash-tile-');
+        const title = tile ? flashTileTitle(code) : `Shioaji Pro — ${BLOCK_META.flash.label} · ${code}`;
+        document.title = title;
+        if (!isTauri) return;
+        let current = true;
+        void import('@tauri-apps/api/window')
+            .then(({ getCurrentWindow }) => { if (current) return getCurrentWindow().setTitle(title); })
+            .catch(() => {
+                if (!current || titleWarned.current) return;
+                titleWarned.current = true;
+                notify({ kind: 'warn', title: '無法更新視窗標題', body: '請以閃電下單面板的商品為準' });
+            });
+        return () => { current = false; };
+    }, [type, code]);
     // K 線的全盤／僅日盤放在這裡，報價欄的開高低才能跟著切（只在這個視窗內，不寫回面板）
     const [chartSession, setChartSession] = useState(popoutChartSession);
     const [holdingForm, setHoldingForm] = useState(popoutSession.holdingForm);
@@ -917,6 +972,9 @@ function PopoutView({
     }, [type]);
     const meta = BLOCK_META[type];
     const quickOrderMessage = quickOrderBlockMessage(contract?.security_type, type);
+    // 閃電下單的「換商品」平常放在面板的商品列；面板沒畫出來（商品載入失敗、這類商品不能用閃電）時改放標題列，才換得走
+    const flashPicker = type === 'flash' ? <FlashProductPicker key={turn} currentKey={code} onPick={switchCode} disabled={locked} /> : null;
+    let flashPickerInBody = false;
 
     let body: React.ReactNode = <BlockPlaceholder />;
     // 美股：和主視窗 BlockBody 同一套分流與「美股暫不支援」防護
@@ -998,10 +1056,14 @@ function PopoutView({
                 body = <TickTape contract={contract} />;
                 break;
             case 'flash':
+                flashPickerInBody = true;
                 body = (
                     <LiveFlashOrder
+                        // 從選單主動重選同檔也重建、鎖定；跨窗同檔點價或重開則沿用原面板
+                        key={turn}
                         contract={contract}
-                        focusedPrice={flashFocus}
+                        symbolExtra={flashPicker}
+                        focusedPrice={focus}
                         focusWin={POPOUT_WINDOW_ID}
                         trades={tradesState.data ?? []}
                         positions={popoutPositionsState.data ?? []}
@@ -1035,7 +1097,7 @@ function PopoutView({
                             setFlashOrder(order);
                             savePopoutFlashOrder(POPOUT_WINDOW_ID, order);
                         }}
-                        settingsRows={<SettingsInfoRow label='連動' text='彈出視窗固定此商品，不支援群組' />}
+                        settingsRows={<SettingsInfoRow label='連動' text='彈出視窗不跟主視窗連動，用商品列的「換商品」切換；不支援群組' />}
                     />
                 );
                 break;
@@ -1080,16 +1142,25 @@ function PopoutView({
             <UsRepriceHost />
             <PendingTriggers compact />
             <PendingConfirmPanel compact />
-            <section className={panel.panel} style={{ flex: 1, margin: 6 }}>
+            <section inert={settling} className={panel.panel} style={{ flex: 1, margin: 6 }}>
                 <PanelChrome
                     title={meta.label}
                     symbolCode={contract?.code}
                     symbolName={popoutNameInBody ? undefined : contract?.name}
                     symbolTags={popoutTags}
-                    actions={type === 'tape' && contract?.region === 'US' ? <UsTickDetailToggle /> : undefined}
-                />
+                    actions={type === 'tape' && contract?.region === 'US'
+                        ? <UsTickDetailToggle />
+                        // 商品還在載入時兩處都不放，免得按鈕在標題列出現又跳回商品列
+                        : flashPicker && !flashPickerInBody && (contract || !code || missingCode === code) ? flashPicker : undefined}
+                >
+                    {locked && pending && pending.code !== code && (
+                        <span className={styles.flashSwitchNotice}>
+                            <AsyncStatus phase="loading" size={10} text={`處理中 → ${pending.code}`} />
+                        </span>
+                    )}
+                </PanelChrome>
                 <PanelErrorBoundary label={meta.label}>
-                    {body}
+                    {type === 'flash' ? <OrderPanelHoldContext.Provider value={hold}>{body}</OrderPanelHoldContext.Provider> : body}
                 </PanelErrorBoundary>
             </section>
         </div>
