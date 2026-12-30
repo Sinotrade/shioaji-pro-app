@@ -120,6 +120,12 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 編輯模式或移除確認開著、焦點仍掉到 `<body>` 時（按鈕停用、卸載，或 macOS 的 WKWebView 點按鈕不給焦點），最後一次操作（點選、按鍵、滾輪；程式還原的焦點不算）還在自選清單（含它的選單、對話框）就照樣由面板處理這下 Esc；最後一次操作在別處就不處理，照常解除閃電、算進雙擊 Esc。
 〈Esc 對照驗收〉結果（模擬，開啟雙擊 Esc 全部刪單，headless Chromium）：滑鼠停在自選清單按鈕上、提示框開著，連按兩下 Esc：提示框收起、照常刪單（main 用原生 `title`，結果相同）；搜尋列開著但焦點在別處，連按兩下 Esc：照常刪單、搜尋列不關；焦點在搜尋框按 Esc：搜尋列關閉、焦點回「加入商品」、不跳提示。編輯清單按「移除」後連按兩下 Esc：先取消移除確認、再離開編輯模式，都不跳提示、不刪單。
 
+下單面板亮起的確認鈕（台股的一般與分倉、美股）也是面板裡常駐的狀態，不會自己逾時收起：Esc 只在這一下是給下單面板時取消確認（[`usePanelEsc`](../../src/hooks/use-panel-esc.ts)：焦點在下單面板裡；或焦點掉到 `<body>`，而且最後一次操作（點選、取得焦點、滾輪）在下單面板裡），處理了就 `preventDefault`，不算進雙擊 Esc 全部刪單；
+沒有登記 `useEscClose`，理由和自選清單相同。最後一次操作在別的面板時按 Esc，和確認鈕沒亮時相同（照常解除閃電、算進雙擊 Esc），確認鈕維持亮著。帳戶選單開著時，一下 Esc 只關選單（`useEscClose`），再一下才取消確認。
+
+當日走勢的顯示設定與時段選單也用 `usePanelEsc`（面板是走勢圖的外層）：它們點別的面板不會關（背景層只蓋住走勢圖那一格），留在畫面上時就是常駐的狀態。最後一次操作在走勢圖時，Esc 關閉浮層，處理了就 `preventDefault`，不算進雙擊 Esc 全部刪單；
+最後一次操作在別的面板時按 Esc，和浮層沒開時相同（照常解除閃電、算進雙擊 Esc），浮層維持開著。沒有登記 `useEscClose`，所以浮層開著時有 ＊ 的快捷鍵照常作用，和 main 相同。下單面板的確認鈕也亮著時，一下 Esc 只處理最後一次操作的那個面板。
+
 ---
 
 ## 鍵盤與快捷鍵
@@ -130,7 +136,7 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 | --- | --- | --- |
 | Esc 連按兩下（0.6 秒內） | 台股證券與期貨帳戶的未成交委託全部刪單（不刪美股複委託；第一下先跳提示；設定開啟才有，預設關閉） | 主視窗，焦點不在輸入框時 |
 | B／S | 主視窗的台股下單面板與組合單切成買／賣（美股下單面板不切換；按著 Ctrl、⌘ 或 Alt 時不切換，例：Ctrl／⌘＋S 不會切成賣；按著 Shift 時照樣切換） | 主視窗，焦點不在輸入框時 |
-| Esc | 關掉最上層、取消拖曳、解除點價或閃電；圖表上取消畫圖工具、清除量測、取消選取的畫圖物件 | 依當下開著的東西 |
+| Esc | 關掉最上層、取消拖曳、取消下單面板亮起的確認、關掉當日走勢的顯示設定與時段選單、解除點價或閃電；圖表上取消畫圖工具、清除量測、取消選取的畫圖物件 | 依當下開著的東西 |
 | Ctrl／⌘＋K ＊ | 開指令面板（找商品、新增面板） | 主視窗，打字時也可以 |
 | Ctrl／⌘＋/ ＊ | 開、關快捷鍵一覽 | 任何視窗，打字時也可以 |
 | Ctrl／⌘＋, ＊ | 開設定 | 主視窗，打字時也可以 |
@@ -155,7 +161,7 @@ Esc 在本 App 的作用是取消目前的動作或關掉最上層，和作業�
 
 Esc 連按兩下的設定有兩個開關，名稱不同：設定視窗是「雙擊 Esc 全部刪單」（`settings-dialog.tsx`），條件單設定是「Esc 連按兩下取消全部委託」（`conditional-dialogs.tsx`）；兩個都改 `src/lib/risk.ts` 的 `escCancelAll`。
 
-程式位置：`src/hooks/use-hotkeys.ts`（Esc 連按兩下、B／S、Ctrl／⌘＋K）、`src/hooks/use-shortcut-keys.ts`（其他隨時可用的動作）、`src/hooks/use-panel-shortcuts.ts`（切面板與分頁）、`src/hooks/use-chart-shortcuts.ts`（週期、隱藏畫圖）、`src/hooks/use-chart-drawings.ts`（畫圖快捷鍵）、`src/components/candle-chart.tsx`（Ctrl／⌘＋L、取消拖曳委託線）、`src/hooks/use-esc-close.ts`（關掉最上層），以及各元件自己登記的 `keydown` 監聽（多半在 `window`；`market-pulse-panel.tsx`、`quote-board-settings.tsx` 在 `document`，`server-settings-dialog.tsx` 在對話框元素上）。
+程式位置：`src/hooks/use-hotkeys.ts`（Esc 連按兩下、B／S、Ctrl／⌘＋K）、`src/hooks/use-shortcut-keys.ts`（其他隨時可用的動作）、`src/hooks/use-panel-shortcuts.ts`（切面板與分頁）、`src/hooks/use-chart-shortcuts.ts`（週期、隱藏畫圖）、`src/hooks/use-chart-drawings.ts`（畫圖快捷鍵）、`src/components/candle-chart.tsx`（Ctrl／⌘＋L、取消拖曳委託線）、`src/hooks/use-esc-close.ts`（關掉最上層）、`src/hooks/use-panel-esc.ts`（取消下單面板亮起的確認、關掉當日走勢的顯示設定與時段選單），以及各元件自己登記的 `keydown` 監聽（多半在 `window`；`market-pulse-panel.tsx`、`quote-board-settings.tsx` 在 `document`，`server-settings-dialog.tsx` 在對話框元素上）。
 
 ---
 

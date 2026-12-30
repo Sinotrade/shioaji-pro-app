@@ -26,6 +26,7 @@ import {
 } from 'lightweight-charts';
 import { Settings2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { usePanelEsc } from '../hooks/use-panel-esc';
 import { useQuote } from '../hooks/use-stream';
 import { useUsSnapshot } from '../hooks/use-us-snapshot';
 import { contractLinkKey } from '../lib/contract-key';
@@ -312,6 +313,8 @@ export function IntradayChart({
     sessionMode?: IntradaySessionMode;
     onSessionModeChange?: (mode: IntradaySessionMode) => void;
 }) {
+    // 元件最外層：時段選單與顯示設定的 Esc 用它判斷最後一次操作是不是在這張圖（usePanelEsc）
+    const wrapRef = useRef<HTMLDivElement>(null);
     const hostRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
     const priceSeriesRef = useRef<ISeriesApi<'Baseline'> | null>(null);
@@ -404,6 +407,10 @@ export function IntradayChart({
     // 一份歷史（商品|美股盤別|日期範圍）→ 目前用的 revision、送出時的成交筆數、查詢失敗
     const historyMemoRef = useRef(new Map<string, { rev: number; seen: TradeCount; failed?: boolean }>());
     const [sessionPopOpen, setSessionPopOpen] = useState(false);
+    // Esc 關時段選單，這一下不算進雙擊 Esc 全部刪單（UX-KEY-1）。
+    // 點別的面板選單不會關（背景層只蓋住這一格），所以不登記 useEscClose：
+    // 最後一次操作在別的面板時不收這下 Esc，和選單沒開時相同
+    usePanelEsc(wrapRef, sessionPopOpen, () => setSessionPopOpen(false));
     const pickSessionMode = (m: IntradaySessionMode) => {
         setLocalSessionMode(m);
         onSessionModeChange?.(m);
@@ -484,6 +491,8 @@ export function IntradayChart({
         }
     };
     const [settingsOpen, setSettingsOpen] = useState(false);
+    // Esc 關顯示設定，判斷和時段選單相同
+    usePanelEsc(wrapRef, settingsOpen, () => setSettingsOpen(false));
     const [legendItems, setLegendItems] =
         useState<LegendItems>(loadLegendItems);
     const toggleLegendItem = (k: keyof LegendItems) => {
@@ -1886,7 +1895,7 @@ export function IntradayChart({
         : limitStateOf(contract, shownPrice);
 
     return (
-        <div className={styles.wrap}>
+        <div className={styles.wrap} ref={wrapRef}>
             <div className={styles.legend}>
                 {/* 時段控制放在 stats 外 — stats 會裁切溢出，選單冒不出來 */}
                 {canPickSession ? (
