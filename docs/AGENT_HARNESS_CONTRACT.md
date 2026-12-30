@@ -115,7 +115,56 @@ and rejects every other Agent mutation before an approval is shown.
 
 Controlled auto is available in simulation and in production after the user
 grants the native scope above. It is never restored from persisted settings.
-Account/environment changes, renderer reload and runtime stop revoke authority.
+The user's choice and whether it can be used now are separate.
+
+**Choice.** Auto is remembered per mode (simulation or production) and selected
+stock and futures accounts, for as long as the App runs, including page reloads.
+Only the user changes it; a side never chosen is per-order confirmation, and so
+is every side after the App starts again. Choosing confirmation turns off the
+side on screen; choosing analysis only turns off every side. Moving to another
+mode or account changes no choice, and the user is told what applies there.
+
+**Accounts.** An order goes to the account selected on screen; if that account
+is not in the current list, the order is refused as not sent and no other
+account is used. Auto covers only orders and cancels of the selected accounts:
+cancelling an order that belongs to another account asks for confirmation, with
+`agentAuto` false. The order's own account is compared again before dispatch.
+
+**Pause.** Auto pauses while the stream is down, the mode is unknown, the
+server reports that its broker connection is lost or its login is no longer
+valid, or it fails to answer two health checks in a row. Nothing is sent on Auto
+then: orders and cancels are refused as not sent, never turned into a
+confirmation, and native grants are revoked. It resumes only on an `/info`
+requested after the stream came back that reports the same mode and accounts,
+also when the server process is another one. Production Auto that is not ready
+blocks the same way. Every Agent cancel needs the same live connection as an
+order. An order being checked across a pause is not sent.
+
+**Interrupted turns.** If the connection was lost or Auto paused at any time
+since the user sent the message, or since the task was due, the remaining orders
+and cancels of that turn need the user's confirmation, also after the connection
+is back, and the card says why. The next message or task run is on Auto again.
+
+**Authority of one Agent.** Every runtime stop or exit revokes that runtime's
+own authority; the App sends no more orders for it, also not one the user
+approves on a card that was still open. An Agent failing, a task
+passing its time limit or a termination that could not be confirmed costs no
+other Agent anything and leaves the choice as it is. The host reports the reason
+with `runtime_stopped`; a missing or unknown reason counts as a failure. An
+Agent already running never gains an Auto chosen later and never follows the
+user to another mode or account, nor back; a conversation takes the current
+Auto over with the user's next message. An order or cancel that started on Auto
+is not sent if Auto, the mode or the accounts changed before dispatch. In
+production each new runtime (so each background run), and each runtime after a
+pause, still needs the native window for its first mutation.
+
+**Tasks.** A scheduled or triggered `auto` task does not start while Auto is
+off or paused, and is not made up for. The user stopping a running task, or the
+Agent it runs on, also disables that task; a failure or time limit does not.
+Deleting a task only stops it. However it was stopped, its Agent may not trade
+from then on, later tasks do not wait for it, and one that has not ended after
+15 seconds has its process stopped.
+
 Risk rules still apply and may reject or require confirmation. Raw CLI trading
 remains unavailable in production; semantic App Tools are the execution path.
 

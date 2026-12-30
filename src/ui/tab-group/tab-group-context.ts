@@ -13,6 +13,8 @@ export interface TabGroupLayoutContextValue {
     activeDragTabId: string | null;
     hoveredTabInsertion: HoveredTabInsertion | null;
     onFocusGroup: (groupId: string) => void;
+    /** 結束進行中的分頁拖曳（含按下還沒開始拖的），照一般取消還原 */
+    cancelTabDrag: () => void;
 }
 
 export const TabGroupLayoutContext = createContext<TabGroupLayoutContextValue | null>(null);

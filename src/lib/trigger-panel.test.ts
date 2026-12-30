@@ -20,6 +20,7 @@ const m = vi.hoisted(() => ({
     lockGranted: true,
     queued: null as ((lock: object | null) => unknown) | null,
     accounts: [] as Account[],
+    unselected: false,
     env: 'http://sim.invalid|simulation' as string | null,
     place: vi.fn(),
     notify: vi.fn(),
@@ -37,13 +38,13 @@ vi.mock('./stream', () => ({
     onStreamEvent: (name: string, cb: () => void) => { if (name === 'heartbeat') m.heartbeat = cb; return () => undefined; },
 }));
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts,
-    selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null, selectedStock: null }) }));
+    selectedFutures: m.unselected ? null : m.accounts.find(a => a.account_type === 'F') ?? null, selectedStock: null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ positions: [],
     queries: { positions: { updatedAt: null, needsReconcile: false, error: null } } }) }));
-vi.mock('./shioaji', () => ({ fetchTrades: async () => (m as unknown as { trades?: unknown[] }).trades ?? [] }));
+vi.mock('./shioaji', () => ({ fetchTrades: vi.fn(async () => (m as unknown as { trades?: unknown[] }).trades ?? []) }));
 vi.mock('./protection-env', () => {
     const envBase = (env: string) => env.slice(0, env.lastIndexOf('|'));
     return {
@@ -98,6 +99,7 @@ async function restoredStop(over: Record<string, unknown> = {}) {
 beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('BroadcastChannel', undefined);
+    m.unselected = false;
     m.status = 'live'; m.accounts = [F1]; m.env = SIM; m.lockGranted = true;
     for (const f of [m.place, m.notify, m.ensure]) f.mockReset();
     m.ensure.mockResolvedValue(TXF);
@@ -232,6 +234,23 @@ describe('二擇一 group commands (#226)', () => {
         await engine.setTriggerGroup(ids, 'remove');
         expect(engine.getTriggers()).toHaveLength(0);
     });
+});
+
+it.each([true, false])('uses only the bound trigger account with no global selection (available=%s, #762)', async available => {
+    await boot();
+    await entry();
+    await tick(48300);
+    m.unselected = true;
+    const other = { ...F1, account_id: 'other' };
+    m.accounts = available ? [other, F1] : [other];
+    await tick(47900);
+    if (available) {
+        expect(m.place).toHaveBeenCalledOnce();
+        expect(placeOpts().account).toBe(F1);
+    } else {
+        expect(m.place).not.toHaveBeenCalled();
+        expect(engine.getExits()[0]?.detail).toContain('建立時的帳戶已不可用');
+    }
 });
 
 describe('entries and the finished list (#226)', () => {
@@ -446,6 +465,18 @@ describe('二擇一 (#226)', () => {
         expect(only().ocoLock).toBeUndefined();
     });
 
+    it('an exit filled in part and then ended does not read 全部成交, though it is listed as Filled', async () => {
+        await boot();
+        await pair('fill', 2);
+        await tick(48200);
+        await tick(48400);
+        const rec = engine.getExits()[0]!;
+        engine.applyExitTrade({ order: { id: rec.orderId, account: null, quantity: 2 }, status: { status: 'Filled', deal_quantity: 1, cancel_quantity: 1,
+            deals: [{ seq: 's1', quantity: 1, price: 48400, ts: 1 }] } } as never);
+        expect(engine.getExits()[0]).toMatchObject({ status: 'incomplete', filled: 1 });
+        expect(engine.getExits()[0]!.detail).toContain('出場委託成交 1／2，其餘已取消，剩餘 1 待確認');
+    });
+
     it('成交後刪對應口數: fully filled removes the other side', async () => {
         await boot();
         await pair('fill', 2);
@@ -523,6 +554,18 @@ describe('the server gave no answer in time: the order may stand', () => {
         expect(engine.getExits()[0]!.status).toBe('filled');
         expect(engine.getTriggers()).toHaveLength(0);
         expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('the list is read once at each look, never right after the send', async () => {
+        const reads = vi.mocked((await import('./shioaji')).fetchTrades);
+        await pairWithoutId();
+        const before = reads.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(engine.UNKNOWN_LOOKUP_MS[0]! - 10);
+        expect(reads.mock.calls.length).toBe(before);
+        list(late('new-id'));
+        await vi.advanceTimersByTimeAsync(20);
+        expect(reads.mock.calls.length).toBe(before + 1);
+        expect(engine.getExits()[0]).toMatchObject({ orderId: 'new-id', status: 'filled' });
     });
 
     it('no id in the answer: the one listed order with the same content settles it', async () => {
@@ -932,4 +975,11 @@ describe('二擇一 lock safety (#226)', () => {
         expect(only().ocoLock).toBeUndefined();
         expect(only().quantity).toBe(1);
     });
+});
+
+it('prompts for a selection before creating an unbound trigger (#762)', async () => {
+    await boot();
+    m.unselected = true;
+    expect(await entry()).toBeNull();
+    expect(m.notify).toHaveBeenCalledWith({ kind: 'err', title: '觸價單未建立', body: '請選擇帳戶' });
 });

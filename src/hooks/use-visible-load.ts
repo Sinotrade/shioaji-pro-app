@@ -39,19 +39,23 @@ export function useOnScreen(ref: RefObject<Element | null>) {
     return visible;
 }
 
-const waiting = new Set<() => Promise<void>>();
-let pending = 0;
-function drain() {
-    while (pending < 4 && waiting.size) {
-        const start = waiting.values().next().value!;
-        waiting.delete(start);
-        pending++;
-        void start().finally(() => { pending--; drain(); });
+// 台股與美股各排各的：美股歷史慢或逾時，不佔台股的名額
+const lanes = {
+    TW: { max: 4, pending: 0, waiting: new Set<() => Promise<void>>() },
+    US: { max: 2, pending: 0, waiting: new Set<() => Promise<void>>() },
+};
+function drain(lane: (typeof lanes)['TW']) {
+    while (lane.pending < lane.max && lane.waiting.size) {
+        const start = lane.waiting.values().next().value!;
+        lane.waiting.delete(start);
+        lane.pending++;
+        void start().finally(() => { lane.pending--; drain(lane); });
     }
 }
 
-/** 停留一下才排進去（快速捲過的不查），同時最多 4 筆；傳回取消，還在排隊的就不發出請求 */
-export function queueVisibleLoad(load: () => Promise<void>) {
-    const timer = setTimeout(() => { waiting.add(load); drain(); }, 150);
-    return () => { clearTimeout(timer); waiting.delete(load); };
+/** 停留一下才排進去（快速捲過的不查），同時最多台股 4 筆、美股 2 筆；傳回取消，還在排隊的就不發出請求 */
+export function queueVisibleLoad(load: () => Promise<void>, region?: string) {
+    const lane = lanes[region === 'US' ? 'US' : 'TW'];
+    const timer = setTimeout(() => { lane.waiting.add(load); drain(lane); }, 150);
+    return () => { clearTimeout(timer); lane.waiting.delete(load); };
 }

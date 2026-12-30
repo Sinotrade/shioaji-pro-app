@@ -79,26 +79,35 @@ export function sameGridGeometry(left: Layout, right: Layout): boolean {
     });
 }
 
-/** Preserve stored precision when RGL only acknowledges a rounded render. */
+/**
+ * Preserve stored precision when RGL only acknowledges a rounded render.
+ *
+ * 有變動的面板存成目前視窗的格線，沒變動的鄰居保留較細的原值。兩者在畫面上共用一條邊時，
+ * 存檔的邊要讓到鄰居的原值，否則存檔會重疊，換到較寬的視窗時鄰居就被往下推。
+ * 讓開的量不到半格，在目前視窗畫出來的位置不變。
+ */
 export function storeGridLayout(current: Layout, next: Layout, density: number): LayoutItem[] | undefined {
     const fromRender = GRID_LEGACY_SCALE / density;
     const previous = new Map(current.map(item => [item.i, item]));
-    let changed = false;
-    const stored = next.map(item => {
+    /** 沒變動的面板：畫面上的位置與存檔原值 */
+    const kept = new Map<string, { rendered: LayoutItem; prior: LayoutItem }>();
+    for (const item of next) {
         const prior = previous.get(item.i);
-        if (prior) {
-            const rendered = toRenderGeom(prior, density);
-            if (rendered.x === item.x && rendered.w === item.w && prior.y === item.y && prior.h === item.h) return prior;
+        if (!prior) continue;
+        const rendered = toRenderGeom(prior, density);
+        if (rendered.x === item.x && rendered.w === item.w && prior.y === item.y && prior.h === item.h) kept.set(item.i, { rendered: item, prior });
+    }
+    if (kept.size === next.length && next.length === current.length) return undefined;
+    return next.map(item => {
+        const same = kept.get(item.i);
+        if (same) return same.prior;
+        let left = Math.round(item.x * fromRender);
+        let right = Math.round((item.x + item.w) * fromRender);
+        for (const { rendered, prior } of kept.values()) {
+            if (rendered.y >= item.y + item.h || item.y >= rendered.y + rendered.h) continue;
+            if (rendered.x + rendered.w === item.x) left = Math.max(left, prior.x + prior.w);
+            if (rendered.x === item.x + item.w) right = Math.min(right, prior.x);
         }
-        changed = true;
-        return {
-            ...(prior ?? {}),
-            i: item.i,
-            x: Math.round(item.x * fromRender),
-            y: item.y,
-            w: Math.max(1, Math.round(item.w * fromRender)),
-            h: item.h,
-        };
+        return { ...(previous.get(item.i) ?? {}), i: item.i, x: left, y: item.y, w: Math.max(1, right - left), h: item.h };
     });
-    return !changed && stored.length === current.length ? undefined : stored;
 }

@@ -261,7 +261,8 @@ it('each side keeps its own account and shows it; switching changes neither', as
     await click(button('市價買'));
     const flashAccount = m.quick.mock.calls[0]![4].account;
     expect(flashAccount.account_id).toBe('DEMOS2');
-    expect(shown()).toContain('S:BR:DEMOS2');
+    expect(shown()).toContain('DEMOS2');
+    expect(view.root.findByProps({ 'aria-label': '閃電下單帳戶' }).props.value).toBe('1');
     await go('一般');
     expect(shown()).toContain('DEMOS1');
     await click(button('買進下單'));

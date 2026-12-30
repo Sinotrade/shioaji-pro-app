@@ -175,6 +175,24 @@ export class WorkspaceUndoHistory {
         return { ok: true, entry: top };
     }
 
+    /**
+     * 不是使用者改版面、只是內容跟著換（例：清單改名後 id 變了）：每一步都照樣換過，
+     * 原本能復原的仍能復原，復原回來的版面也不帶舊值。`map` 沒有要改時須回傳原物件。
+     */
+    rewrite(current: Workspace, map: (w: Workspace) => Workspace) {
+        let shown = current;
+        for (const entry of [...this.entries].reverse()) {
+            const { before } = entry;
+            if (entry.afterRevision === workspaceContentRevision(shown)) {
+                entry.afterRevision = workspaceContentRevision(map(shown));
+            }
+            entry.afterBlocks = map({ blocks: entry.afterBlocks, layout: [] }).blocks;
+            entry.before = map(before);
+            shown = before;
+        }
+        this.emit();
+    }
+
     subscribe = (listener: () => void): (() => void) => {
         this.listeners.add(listener);
         return () => {

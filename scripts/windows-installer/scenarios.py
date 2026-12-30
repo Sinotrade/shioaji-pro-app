@@ -23,13 +23,15 @@ ZH = {
     "me": "只有我", "all": "所有人", "install": "安裝", "update": "更新", "cancel": "取消", "retry": "重試",
     "desktop": "建立桌面捷徑", "login": "登入 Windows 時啟動", "open": "裝完後開啟", "open_up": "更新後開啟",
     "default": "用預設位置", "change": "變更", "close_app": "幫我關閉 App", "finished": "安裝完成", "running": "還在執行",
-    "still": "還沒關閉", "working": "正在", "now": "目前版本", "close": "關閉", "bad": "無法寫入", "path": "完整的資料夾",
+    "still": "還沒關閉", "working": "正在", "now": "目前版本", "close": "關閉", "remove": "解除安裝", "removing": "正在解除安裝", "removed": "已解除安裝", "not_removed": "解除安裝沒有完成",
+    "data": "一併刪除設定和版面", "bad": "無法寫入", "path": "完整的資料夾",
 }
 EN = {
     "me": "Only me", "all": "All users", "install": "Install", "update": "Update", "cancel": "Cancel", "retry": "Retry",
     "desktop": "Desktop shortcut", "login": "Start when I sign in", "open": "Open when finished", "open_up": "Open when finished",
     "default": "Use default", "change": "Change", "close_app": "Close it for me", "finished": "Installed", "running": "still running",
-    "still": "still open", "working": "ing", "now": "New version", "close": "Close", "bad": "Can't write", "path": "full folder path",
+    "still": "still open", "working": "ing", "now": "New version", "close": "Close", "remove": "Uninstall", "removing": "Uninstalling", "removed": "Uninstalled", "not_removed": "Uninstall did not finish",
+    "data": "Also delete settings and layouts", "bad": "Can't write", "path": "full folder path",
 }
 
 
@@ -174,6 +176,9 @@ def pages(lang, percent):
                 setups()[0].grab(f"{n}-05-progress-{i}")
             except Exception as e:
                 say(f"  progress screenshot: {e}")
+            if i == 0:
+                buttons = [text(h) for w in setups() if w.has(L["working"]) for h in w.controls() if cls(h) == "Button"]
+                check(not buttons, f"no button on the progress page, none could be pressed there (found {buttons})")
             time.sleep(0.6)
     w = window(L["finished"], 120)
     w.shot(f"{n}-06-finish")
@@ -218,6 +223,7 @@ def pages(lang, percent):
     time.sleep(3)
     stop_apps()
     expect_one(snapshot(who), NEW_VERSION, "me", me_dir(who))
+    uninstall_pages(who, lang, percent)
 
 
 # ---- the in-app updater ----------------------------------------------------
@@ -387,7 +393,6 @@ def silent():
     run(Me(), f'"{PF}\\uninstall.exe" /S')
     gone(who, "administrator")
     same_folder_again(who, r"C:\sjapps\My App")
-    uninstall_box(who)
 
 
 def same_folder_again(who, folder):
@@ -404,69 +409,97 @@ def same_folder_again(who, folder):
         check(not Path(folder).exists(), "folder removed")
 
 
-def uninstall_box(who):
+def uninstall_pages(who, lang, percent):
     """The pages of the uninstaller, and what its check box really deletes."""
-    home = rf"C:\Users\{who.name}"
+    L, n, tick = ZH if lang == "zh" else EN, f"{lang}-{percent}", percent != 100
+    folder, home = me_dir(who), rf"C:\Users\{who.name}"
+    # These computers have an English Windows: without the switch it is English.
+    remove = f'"{folder}\\uninstall.exe"' + (" /SJLANG=1028" if lang == "zh" else "")
     data = [Path(rf"{home}\AppData\{x}\com.sinotrade.shioaji-pro\installer-test-marker.txt") for x in ("Roaming", "Local")]
     agent = Path(rf"{home}\.shioaji-pro\keep.txt")
     who.ps(f"New-Item -ItemType Directory -Force '{agent.parent}' | Out-Null; Set-Content '{agent}' keep", "agent")
 
-    def with_box():
-        for w in setups():
-            for h in w.controls():
-                if cls(h) == "Button" and u.GetWindowLongW(h, -16) & 0xF in (2, 3):
-                    return w, h
-    def close_button():
-        for w in setups():
-            for h in w.controls():
-                if cls(h) == "Button" and text(h).replace("&", "") == "Close" and u.IsWindowEnabled(h):
-                    return w, h
-    esc_closes = {}
-    for state, file, tick in (("published", release_file(OLD_VERSION), False), ("off", NEW, False), ("on", NEW, True)):
-        say(f"-- uninstall: {state}")
-        marker(who)
-        # Both installers go back to the folder of the /D= test above; the published one even with /D=.
-        check(run(who, f"{file} /S") == 0, "installed")
-        folder = snapshot(who)["apps"][0]["location"].strip('"')
-        who.start(f'"{folder}\\uninstall.exe"')
-        found = wait_for("uninstaller", with_box, 30)
-        if not check(bool(found), "the uninstaller asks"):
-            dump()
-            return
-        w, box = found
-        check(send(box, 0xF0) == 0, f"the box {text(box)!r} is off at first")
-        if tick:
-            w.press_button(box)
-            check(send(box, 0xF0) == 1, "the box can be ticked")
-        w.shot(f"uninstall-1-box-{state}")
-        go = next((h for h in w.controls() if cls(h) == "Button" and text(h).replace("&", "").split("(")[0] in ("Uninstall", "Remove", "解除安裝", "移除")), None)
-        if not check(bool(go), f"button to go on, texts {w.texts()}"):
-            return
-        w.press_button(go)
-        for i in range(2):
-            if setups():
-                setups()[0].grab(f"uninstall-2-progress-{state}-{i}")
-            time.sleep(1)
-        wait_for("App gone", lambda: not Path(folder, APP).exists(), 40)
-        time.sleep(3)
-        found = wait_for("Close button", close_button, 30)
-        if not check(bool(found), "the last page has a Close button that works"):
-            dump()
-            return
-        w, close = found
-        w.shot(f"uninstall-3-end-{state}")
+    say("-- uninstall: cancel")
+    who.start(remove)
+    w = window(L["data"])
+    check(not w.checked(L["data"]), "the box is off at first")
+    check(w.has(folder) and w.has(L["me"]), "folder and account are shown")
+    w.shot(f"{n}-40-uninstall")
+    inside(w, L["remove"])
+    order = []
+    w.front()
+    press(TAB, 2)
+    for _ in range(3):
+        order.append(w.focus())
+        press(TAB)
+    check(order == [L["data"], L["remove"], L["cancel"]], f"Tab order {order}")
+    w.grab(f"{n}-41-uninstall-focus")
+    press(ESC)
+    time.sleep(2)
+    check(not setups() and Path(folder, APP).exists(), "Esc closes it, nothing was removed")
+
+    if percent == 100:
+        say("-- uninstall: the App is open and stays open")
+        who.start(f'"{folder}\\{APP}"')
+        app_opened(who)
+        time.sleep(5)
+        who.start(remove)
+        window(L["data"]).click(L["remove"])
+        ask = wait_for("question about the App", lambda: next(((w, h) for w in setups() for h in w.controls()
+                       if cls(h) == "Button" and text(h).replace("&", "") == "Cancel" and not w.has(L["data"])), None), 30)
+        if check(bool(ask), "asks before it closes the App"):
+            ask[0].press_button(ask[1])
+            w = window(L["not_removed"])
+            if check(bool(w), "the window says that it did not finish"):
+                w.shot(f"{n}-42-uninstall-failed")
+                w.click(L["close"])
+                time.sleep(2)
+            check(not setups() and Path(folder, APP).exists() and bool(apps()), "Close ends it, the App is untouched")
+        stop_apps()
+
+    say(f"-- uninstall: {'with' if tick else 'without'} the data")
+    who.start(remove)
+    w = window(L["data"])
+    if tick:
+        w.click(L["data"])
+        check(w.checked(L["data"]), "the box can be ticked")
+        w.shot(f"{n}-43-uninstall-ticked")
+    w.front()
+    u.PostMessageW(w.find(L["remove"], "Button"), 0xF5, 0, 0)  # BM_CLICK: the next page is only there for a moment
+    end, seen = time.time() + 5, False
+    while time.time() < end and not seen:
+        seen = any(x.has(L["removing"]) for x in setups())
+        if seen:
+            w.grab(f"{n}-44-uninstall-progress")
+    say(f"  progress page seen: {seen}")
+    w = window(L["removed"], 60)
+    if not check(bool(w), "last page"):
+        return
+    check(w.has(folder) and not w.has("還有檔案") and not w.has("Some files"), f"says where it was removed {w.texts()}")
+    w.shot(f"{n}-45-uninstalled")
+    inside(w, L["close"])
+    if tick:
         press(ESC)
-        time.sleep(3)
-        esc_closes[state] = not setups()
-        if setups():
-            w.press_button(close)
-            time.sleep(3)
-        check(not setups(), "Close ends the uninstaller")
-        check(esc_closes[state] == esc_closes["published"], f"Esc does the same as in the published uninstaller (closes it: {esc_closes[state]})")
-        s = snapshot(who)
-        check(not s["apps"] and not s["exes"] and not s["links"] and not Path(folder).exists(), "entry, files and shortcuts are gone")
-        check([x.exists() for x in data] == [not tick] * 2, f"data folders are {'deleted' if tick else 'kept'} {[str(x) for x in data if x.exists()]}")
-        check(agent.exists(), ".shioaji-pro is kept")
+    else:
+        w.click(L["close"])
+    time.sleep(3)
+    check(not setups(), f"{'Esc' if tick else 'Close'} ends the uninstaller")
+    s = snapshot(who)
+    check(not s["apps"] and not s["exes"] and not s["links"] and not Path(folder).exists(), "entry, files and shortcuts are gone")
+    check([x.exists() for x in data] == [not tick] * 2, f"data folders are {'deleted' if tick else 'kept'} {[str(x) for x in data if x.exists()]}")
+    check(agent.exists(), ".shioaji-pro is kept")
+
+
+def inactive(w, name):
+    """For the record: the colour of the title bar while another window is in use."""
+    w.front()
+    u.keybd_event(0x87, 0, 0, 0)
+    u.keybd_event(0x87, 0, 2, 0)
+    u.SetForegroundWindow(u.GetShellWindow())
+    time.sleep(1)
+    w.grab(name)
+    with Image.open(OUT / f"{name}.png") as picture:
+        say(f"  in front: {u.GetForegroundWindow() == w.h}, title bar {picture.getpixel((picture.width // 2, 12))}")
 
 
 # ---- an .msi install is replaced ------------------------------------------
@@ -499,12 +532,20 @@ def from_msi():
     check(code not in (0, None), f"stops with an error (exit {code})")
     expect_one(snapshot(who), OLD_VERSION, "all", PF)
     say("-- silent, but the disk is full")
-    filler = Path(r"C:\sjfiller")
-    size = shutil.disk_usage("C:\\").free - 30 * 2**20
-    subprocess.run(["fsutil", "file", "createnew", str(filler), str(size)], stdout=subprocess.DEVNULL, check=True)
-    say(f"  free: {shutil.disk_usage('C:' + chr(92)).free // 2**20} MB")
+    # Windows may free space of its own when the disk gets full: fill that as well, until it stays full.
+    free, fillers, calm = lambda: shutil.disk_usage("C:\\").free // 2**20, [], 0
+    while calm < 5 and len(fillers) < 20:
+        if free() > 40:
+            fillers.append(Path(rf"C:\sjfiller{len(fillers)}"))
+            subprocess.run(["fsutil", "file", "createnew", str(fillers[-1]), str((free() - 30) * 2**20)], stdout=subprocess.DEVNULL, check=True)
+            calm = 0
+        time.sleep(2)
+        calm += 1
+    before = free()
     code = run(Me(), f"{NEW} /S")
-    filler.unlink()
+    say(f"  free before: {before} MB, after: {free()} MB, files to fill the disk: {len(fillers)}")
+    for filler in fillers:
+        filler.unlink()
     check(code not in (0, None), f"stops before the .msi copy is removed (exit {code})")
     expect_one(snapshot(who), OLD_VERSION, "all", PF)
     say("-- silent, as administrator")
@@ -530,7 +571,7 @@ def two_copies():
     check(len(after["apps"]) == len(s["apps"]) and len(after["exes"]) == len(s["exes"]), f"no further copy (exit {code})")
 
 
-# ---- looks: high contrast, no dark button theme ----------------------------
+# ---- looks: high contrast, other display scales ----------------------------
 def inside(w, label):
     """The button `label` can be seen completely."""
     h = next(h for h in w.controls() if cls(h) == "Button" and text(h) == label)
@@ -544,20 +585,6 @@ def inside(w, label):
 def looks():
     who = User("sjtest", admin=False)
     marker(who)
-    nodark = f'"{T}\\no-dark-theme-setup.exe"'
-    p = who.start(f"{nodark} /SJLANG=1028")
-    w = window(ZH["me"])
-    w.shot("zh-100-15-no-dark-theme")
-    w.click(ZH["open"])
-    w.click(ZH["install"])
-    if check(window(ZH["finished"], 60), "installs without the dark button theme"):
-        setups()[-1].shot("zh-100-19-no-dark-theme-finish")
-    press(ESC)
-    p.wait(10)
-    trace = Path(rf"C:\Users\{who.name}\AppData\Local\Temp\sj-trace.txt")
-    say(trace.read_text(errors="replace") if trace.exists() else "no trace")
-    run(who, f'"{me_dir(who)}\\uninstall.exe" /S')
-    time.sleep(5)
     p = who.start(f"{NEW} /SJLANG=2052")
     check(window(ZH["me"]), "Simplified Chinese Windows gets Chinese")
     press(ESC)
@@ -629,7 +656,34 @@ def looks():
         setups()[-1].shot("zh-100-30-high-contrast-finish")
     press(ESC)
     p.wait(10)
+    folder = rf"{os.environ['LOCALAPPDATA']}\Programs\{PRODUCT}"
+    me.start(f'"{folder}\\uninstall.exe" /SJLANG=1028')
+    w = window(ZH["data"])
+    w.shot("zh-100-46-high-contrast-uninstall")
+    w.click(ZH["remove"])
+    if check(window(ZH["removed"], 60), "uninstalls in high contrast"):
+        setups()[-1].shot("zh-100-47-high-contrast-uninstalled")
+    press(ESC)
+    time.sleep(2)
     high_contrast(False)
+    say("-- the uninstaller at the other display scales")
+    run(me, f"{NEW} /S /CurrentUser")
+    set_resolution(1920, 1080)
+    for percent in (100, 125, 175):
+        check(set_scale(percent), f"display scale is {percent}%")
+        for lang, L, lcid in (("zh", ZH, 1028), ("en", EN, 1033)):
+            me.start(f'"{folder}\\uninstall.exe" /SJLANG={lcid}')
+            w = window(L["data"])
+            inside(w, L["remove"])
+            if percent == 100:
+                inactive(w, f"{lang}-100-48-another-window-in-use")
+            else:
+                w.shot(f"{lang}-{percent}-40-uninstall")
+            w.click(L["cancel"])
+            time.sleep(2)
+            check(not setups(), "closed")
+    set_scale(100)
+    run(me, f'"{folder}\\uninstall.exe" /S')
 
 
 # ---- all users in an own folder: nobody else may change the App -------------
@@ -764,7 +818,7 @@ def msi_restart():
         else:
             holder = lock(f"{PF}\\mkcert.exe")
         trace.unlink(missing_ok=True)
-        result = run(Me(), f'"{T}\\no-dark-theme-setup.exe" /S')
+        result = run(Me(), f'"{T}\\trace-setup.exe" /S')
         lines = trace.read_text(errors="replace").splitlines() if trace.exists() else []
         removal = next((x for x in lines if x.startswith("msiexec")), "msiexec not run")
         say(f"  {removal}, holder still running: {holder.poll() is None}")
@@ -818,7 +872,7 @@ def msi_restart():
             continue
         holder = lock(file)
         trace.unlink(missing_ok=True)
-        code = run(Me(), f'"{T}\\no-dark-theme-setup.exe" /S')
+        code = run(Me(), f'"{T}\\trace-setup.exe" /S')
         lines = trace.read_text(errors="replace").splitlines() if trace.exists() else []
         removal = next((x for x in lines if x.startswith("msiexec")), "msiexec not run")
         doomed = [x for x in pending_list() if PF.lower() in x.lower()]
@@ -923,7 +977,8 @@ def locked_file():
             x = window("安裝沒有完成", 10)
             if check(bool(x), "the window says that it did not finish"):
                 x.shot("zh-100-27-failed")
-            press(ESC)
+                check(x.has("無法寫入 mkcert.exe"), f"and names the file {x.texts()}")
+                x.click("關閉")
             check(p.wait(15) not in (0, None), "can be closed, ends with an error")
             holder.terminate()
             holder.wait()
@@ -935,8 +990,18 @@ def locked_file():
     wait_for("App opened", apps, 20)
     stop_apps()
     check(ps(rf"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{PRODUCT}').DisplayVersion") == NEW_VERSION, "new version is registered")
-    run(me, f'"{folder}\\uninstall.exe" /S')
-    time.sleep(6)
+    say("-- uninstall: a file is locked")
+    holder = lock(rf"{folder}\mkcert.exe")
+    me.start(f'"{folder}\\uninstall.exe" /SJLANG=1028')
+    window(ZH["data"]).click(ZH["remove"])
+    w = window(ZH["removed"], 60)
+    if check(bool(w), "last page"):
+        check(Path(folder, "mkcert.exe").exists() and w.has(f"還有檔案留在 {folder}"), f"says that files are left {w.texts()}")
+        w.shot("zh-100-49-uninstall-files-left")
+        w.click(ZH["close"])
+    holder.terminate()
+    holder.wait()
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def msi_folder():

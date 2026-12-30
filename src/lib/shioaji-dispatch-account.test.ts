@@ -3,8 +3,8 @@ import type { Account } from './types/portfolio';
 import type { Trade } from './types/order';
 import type { ContractBase } from './types/contract';
 
-const m = vi.hoisted(() => ({ accounts: [] as Account[], trades: [] as Trade[], baseline: vi.fn() }));
-vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts }), accountFor: () => m.accounts[0] }));
+const m = vi.hoisted(() => ({ unselected: false, accounts: [] as Account[], trades: [] as Trade[], baseline: vi.fn() }));
+vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts }), accountFor: () => m.unselected ? undefined : m.accounts[0] }));
 vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.trades }), hasOrdersBaseline: m.baseline, cancelCacheTrusted: vi.fn(), locallyCancelled: vi.fn() }));
 // 改價前的價格檢查另有測試（reprice-check.test.ts）；這裡查不到商品，不檢查也不多發請求
 vi.mock('./contracts-cache', () => ({ ensureContract: async () => { throw new Error('unknown'); } }));
@@ -17,6 +17,7 @@ const order = { action: 'Buy' as const, price: 100, quantity: 1, price_type: 'LM
 const fetchMock = vi.fn();
 beforeEach(() => {
     vi.clearAllMocks();
+    m.unselected = false;
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('BroadcastChannel', undefined);
     vi.stubGlobal('navigator', { locks: { request: (_name: string, _options: unknown, callback: (lock: object) => unknown) => callback({}) } });
@@ -199,5 +200,16 @@ it.each([
 it.each([undefined, '', '00000', '000000 ', '0000000'])('期貨序號 %s 不阻擋改價', async seqno => {
     Object.assign(m.trades[0]!.order, { seqno });
     await updateOrderPrice('id', 123);
+    expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it('checks the combo order’s own futures account even with no selection (#762)', async () => {
+    m.unselected = true;
+    const order = { id: 'id', seqno: '123456', account: m.accounts[0]! };
+    await cancelComboOrder(order);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    m.unselected = false;
+    m.accounts = [{ ...order.account, account_id: 'other' }];
+    await expect(cancelComboOrder(order)).rejects.toMatchObject({ mutationNotStarted: true });
     expect(fetchMock).toHaveBeenCalledOnce();
 });

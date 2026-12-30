@@ -303,6 +303,98 @@ describe('mutation without an authoritative baseline on this sidecar', () => {
         expect(m.post.mock.calls.filter(c => c[0] === '/api/v1/order/cancel_order')).toHaveLength(1);
         expect(m.post.mock.calls[m.post.mock.calls.findIndex(c => c[0] === '/api/v1/order/cancel_order')]![1].trade_id).toBe('new-id');
     });
+    it('a reserved order (00000) is found by its seqno, not by the 00000 other orders have too', async () => {
+        m.baseline = false;
+        m.rows = [{ ...row(), order: { ...row().order, ordno: '00000' } }];
+        const others = [restarted('x', { seqno: 'seq-2', ordno: '00000' }), restarted('y', { seqno: 'seq-3', ordno: '00000' })];
+        for (const ordno of ['00000', 'ord']) {
+            m.base = `fixture-${Math.random()}`;
+            m.post.mockClear();
+            m.post.mockImplementation(async (p: string) => p === '/api/v1/order/trades' ? [...others, restarted('new-id', { ordno })] : row());
+            await updateOrderQty('fixture', 1);
+            expect(m.post.mock.calls.at(-1)![1].trade_id).toBe('new-id');
+        }
+    });
+    describe('another order with the same seqno', () => {
+        const T = Date.UTC(2026, 10, 10, 2) / 1000; // Tue 10:00 Taipei
+        const mine = (ordno: string, order_ts = T) => { m.rows = [{ ...row(), order: { ...row().order, ordno }, status: { ...row().status, order_ts } }]; };
+        const reads = (...rows: unknown[]) => m.post.mockImplementation(async (p: string) => p === '/api/v1/order/trades' ? rows : row());
+        const refused = async () => {
+            await expect(updateOrderQty('fixture', 1)).rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('更新委託') });
+            await expect(cancelOrder('fixture')).rejects.toMatchObject({ mutationNotStarted: true });
+            expect(m.post.mock.calls.every(c => c[0] === '/api/v1/order/trades')).toBe(true);
+        };
+        const sentTo = async (id: string) => { await updateOrderQty('fixture', 1); expect(m.post.mock.calls.at(-1)![1].trade_id).toBe(id); };
+        beforeEach(() => { m.baseline = false; vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime((T + 600) * 1000); });
+        afterEach(() => { vi.useRealTimers(); });
+
+        it.each(['00000', '', 'new-id'])('ours has a number, the listed one has none (%j): refused', async ordno => {
+            mine('ord'); reads(restarted('new-id', { ordno }, { order_ts: T }));
+            await refused();
+        });
+        it.each([
+            ['original quantity', { quantity: 2 }, { order_ts: T, order_quantity: 2 }],
+            ['time', {}, { order_ts: T + 300 }],
+            ['trading day', {}, { order_ts: T - 86400 }],
+            ['unknown time', {}, { order_ts: undefined }],
+            ['price type', { price_type: 'MKT' }, { order_ts: T }],
+        ] as const)('ours has none yet and the %s differs: refused', async (_n, order, status) => {
+            for (const ordno of ['00000', 'ord-2']) { mine('00000'); reads(restarted('new-id', { ordno, ...order }, status)); await refused(); }
+        });
+        it('ours has none yet and everything agrees: found, with or without its number', async () => {
+            for (const ordno of ['00000', 'ord-2']) { m.base = `fixture-${Math.random()}`; mine('00000'); reads(restarted('new-id', { ordno }, { order_ts: T + 2 })); await sentTo('new-id'); }
+        });
+        it('the row with our own id is taken first, and still has to agree', async () => {
+            mine('00000');
+            reads(restarted('other', { ordno: 'ord-2' }, { order_ts: T }), restarted('fixture', { ordno: 'ord-3' }, { order_ts: T }));
+            await sentTo('fixture');
+            m.base = `fixture-${Math.random()}`; m.post.mockClear();
+            reads(restarted('other', { ordno: 'ord-2' }, { order_ts: T }), restarted('fixture', { ordno: 'ord-3', quantity: 2 }, { order_ts: T }));
+            await refused();
+            m.base = `fixture-${Math.random()}`; m.post.mockClear();
+            reads(restarted('fixture', { ordno: 'ord-3' }, { order_ts: undefined }));
+            await refused(); // the id is made of the seqno: it proves nothing without the time
+        });
+        it('a futures night order listed after 08:00 with a date one day late is the same order; one of the day before is not', async () => {
+            const night = Date.UTC(2026, 10, 10, 12) / 1000; // Tue 20:00
+            vi.setSystemTime((night + 13 * 3600) * 1000); // Wed 09:00
+            mine('00000', night); reads(restarted('new-id', { ordno: 'ord-2' }, { order_ts: night + 86400 }));
+            await sentTo('new-id');
+            m.base = `fixture-${Math.random()}`; m.post.mockClear();
+            mine('00000', night - 86400);
+            await refused();
+            // the weekend: a Friday night order read on Monday
+            const friday = Date.UTC(2026, 10, 13, 12) / 1000;
+            m.base = `fixture-${Math.random()}`; m.post.mockClear();
+            vi.setSystemTime((friday + 61 * 3600) * 1000);
+            mine('00000', friday); reads(restarted('new-id', { ordno: 'ord-2' }, { order_ts: friday + 3 * 86400 }));
+            await sentTo('new-id');
+        });
+        it('a stock order of another lot type is refused, and no date is moved', async () => {
+            const stock = { ...account, account_type: 'S' }; m.accounts = [stock];
+            const contract = { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null };
+            const own = (order: object, order_ts: number) => ({ ...restarted('new-id', { account: stock, ...order }, { order_ts }), account: stock, contract });
+            const local = { ...own({ id: 'fixture', ordno: '00000', order_lot: 'Common' }, T) } as unknown as AccountedTrade;
+            m.rows = [local];
+            reads(own({ ordno: 'ord-2', order_lot: 'IntradayOdd' }, T));
+            await refused();
+            m.base = `fixture-${Math.random()}`; m.post.mockClear();
+            reads(own({ ordno: 'ord-2', order_lot: 'Common', order_cond: 'MarginTrading' }, T));
+            await refused();
+            m.base = `fixture-${Math.random()}`; m.post.mockClear();
+            reads(own({ ordno: 'ord-2', order_lot: 'Common' }, T + 86400));
+            await refused();
+            m.base = `fixture-${Math.random()}`; m.post.mockClear();
+            reads(own({ ordno: 'ord-2', order_lot: 'Common' }, T));
+            await sentTo('new-id');
+        });
+        it('a stock seqno of zeros is no number to look for', async () => {
+            const stock = { ...account, account_type: 'S' }; m.accounts = [stock];
+            m.rows = [{ ...row(), account: stock, contract: { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null }, order: { ...row().order, account: stock, seqno: '000000', ordno: '00000' } } as AccountedTrade];
+            await expect(cancelOrder('fixture')).rejects.toMatchObject({ mutationNotStarted: true });
+            expect(m.post).not.toHaveBeenCalled();
+        });
+    });
     it('keeps the local identity checks before any query', async () => {
         m.baseline = false; m.accounts = [{ ...account, signed: false }];
         await expect(cancelOrder('fixture')).rejects.toMatchObject({ mutationNotStarted: true });

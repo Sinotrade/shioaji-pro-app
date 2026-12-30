@@ -202,13 +202,15 @@ describe('CandleChart 全盤/日盤 ', () => {
         expect(btn(r, '日盤')[0]!.props['aria-pressed']).toBe(false);
     });
 
-    it('long day-session products (FX, underlying E) get no toggle and keep all bars', async () => {
+    it('long day-session products (FX, underlying E): 日盤 keeps the afternoon up to 16:15', async () => {
         setNow('2026-09-25T20:00:30');
-        fetchMock.mockResolvedValue(DATA);
-        const r = mount({ contract: { ...fut, code: 'RTFR1', underlying_kind: 'E' }, sessionMode: 'day', onSessionModeChange: () => {} });
+        fetchMock.mockResolvedValue(kbars([['2026-09-25T08:45:00', '2026-09-25T16:15:00', () => 100], ['2026-09-25T17:25:00', '2026-09-25T20:00:00', () => 200]]));
+        const r = mount({ contract: { ...fut, code: 'RTFR1', underlying_kind: 'E' }, interval: '1m', sessionMode: 'day', onSessionModeChange: () => {} });
         await flush();
-        expect(btn(r, '日盤')).toHaveLength(0);
-        expect((candles().last as any[]).some((b) => b.close === 200)).toBe(true);
+        expect(btn(r, '日盤')[0]!.props.title).toContain('08:45–16:15');
+        const shown = candles().last as any[];
+        expect(shown.some((b) => b.close === 200)).toBe(false);
+        expect(new Date(shown.at(-1).time * 1000).toISOString().slice(11, 16)).toBe('16:15');
     });
 
     it('popout: inherited 日盤 is the initial value, then local', async () => {

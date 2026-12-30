@@ -47,7 +47,7 @@ const EXIT: Record<string, string> = {
     filled: '出場已成交',
     incomplete: '出場未完全成交',
     'not-sent': '出場未送出',
-    unknown: '出場結果未知（不會自動重送）',
+    unknown: '出場結果未知：部位可能沒有保護，請立刻核對委託與持倉（不會自動重送）',
 };
 
 function Row({ plan, envNow, feedMissing, executing, stale }: {

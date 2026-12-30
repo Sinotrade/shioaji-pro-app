@@ -171,3 +171,22 @@ it('a stock send without an id is found by its content', async () => {
         expect(ordersLike(sent, [listed(over)])).toHaveLength(0);
     expect(ordersLike(sent, [listed({}, sent.at / 1000 - 60)])).toHaveLength(0);
 });
+
+it('futures: a 鋪單 send counts as one like a 觸價單 send, production lists no tag', async () => {
+    const tagged = () => placeFuturesOrder(future, { ...order, custom_field: 'grid' }, F1);
+    answers(answer({}, ''));
+    const grid = sentOrderOf(await failure(tagged()))!;
+    const trigger = sentOrderOf(await failure(SENDS.futures()))!;
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)).futures_order.custom_field).toBe('grid'); // still sent
+    // one order listed, without the tag: it can be either, so it is not bound
+    const row = { order: { id: 'new', action: order.action, price: order.price, quantity: order.quantity, price_type: order.price_type, custom_field: '' },
+        status: { status: 'Submitted', order_ts: trigger.at / 1000 + 1 } };
+    expect(ordersLike(trigger, [row])).toHaveLength(1);
+    expect(ordersLike(grid, [row])).toHaveLength(1);
+    const open = openSendsLike(trigger, [row]);
+    expect(open).toBeGreaterThanOrEqual(2);
+    expect(openSendsLike(grid, [row])).toBe(open);
+    closeSend(grid);
+    expect(openSendsLike(trigger, [row])).toBe(open - 1);
+    closeSend(trigger);
+});

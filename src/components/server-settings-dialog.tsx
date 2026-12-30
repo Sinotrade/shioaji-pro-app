@@ -54,7 +54,7 @@ export function ServerSettingsDialog({ settings, status, busy, pendingApply = fa
                 <CredentialProfiles settings={settings} busy={busy || !!switching} running={!!status?.running} applyOnSwitch={applyOnSwitch} initialEditId={initialEditId} onOpenGuide={onOpenGuide} onSave={onSave} onAction={onProfileAction} onImported={onImported} onBusyChange={setCredentialBusy} onEditingChange={setEditingProfile} />
                 {!editingProfile && <fieldset className={s.fields} disabled={locked || !!switching}>{children}</fieldset>}
             </div>
-            <footer className={s.footer}><p className={s.footerHint}>重啟會停止本 App 的 Agent、撤銷本次 Auto 授權，並暫時中斷行情；既有委託不會因此撤銷。</p><button className={s.button} disabled={locked} onClick={onClose}>關閉</button></footer>
+            <footer className={s.footer}><p className={s.footerHint}>重啟會停止本 App 的 Agent，並暫時中斷行情；你選的 Auto 會保留，既有委託不會因此撤銷。</p><button className={s.button} disabled={locked} onClick={onClose}>關閉</button></footer>
         </div>
     </>;
 }

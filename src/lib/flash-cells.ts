@@ -7,7 +7,7 @@
 //   精簡：只顯示未成交；這個價位沒有未成交才顯示實心成交數
 // 分段只有左右並排一種排法；面板寬度 < splitMinWidth（版面與字級換算）時整個面板改用精簡。
 // 只看面板寬度、不看數字位數：同樣寬度一定同樣排法，成交量變大不會讓面板跳版。
-import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from './shared-order';
+import { isSharedOrder, orderRowId, SHARED_ORDER_REASON, shownOrderNo } from './shared-order';
 import { fmtCompactInt } from './utils/format';
 import type { Trade } from './types/order';
 
@@ -110,7 +110,7 @@ export function ladderCells(trades: readonly Trade[], opts: {
         const key = orderRowId(t);
         let o = byId.get(key);
         if (!o) {
-            o = { id: t.order.id, ordno: t.order.ordno || t.order.seqno || '', working: 0, filled: 0 };
+            o = { id: t.order.id, ordno: shownOrderNo(t.order), working: 0, filled: 0 };
             byId.set(key, o);
             c.detail.push(o);
         }

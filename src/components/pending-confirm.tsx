@@ -12,7 +12,7 @@ import { useState } from 'react';
 import { requestOpenOrdersTab } from '../lib/dock-events';
 import { refreshPendingConfirm, resolvePendingConfirm, usePendingConfirm } from '../lib/execution/pending-confirm';
 import { useBackgroundSetting } from '../lib/execution/background';
-import { canMarkHandled, canRearm, UNIT_LABEL, type PendingConfirmItem, type PendingResolution } from '../lib/execution/pending-confirm-contract';
+import { canMarkHandled, canRearm, pendingRisk, UNIT_LABEL, type PendingConfirmItem, type PendingResolution } from '../lib/execution/pending-confirm-contract';
 import { checkRearmQuantity, fetchAccountPositions, rearmPlan, type PositionView, type RearmPlan } from '../lib/execution/rearm';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { currentProtectionEnv, protectionEnvLabel } from '../lib/protection-env';
@@ -161,6 +161,7 @@ function ConfirmCard({ item, envNow, handled }: { item: PendingConfirmItem; envN
                     <CircleHelp size={13} aria-hidden />
                 </button>
             </div>
+            <div className={styles.note.err}>{pendingRisk(item)}</div>
             {why && (
                 <div className={styles.note.muted}>
                     {`背景執行送出這筆委託後沒有收到券商回應，也沒有委託編號；之後完整查詢委託清單 ${item.listingChecks} 次都沒有找到它（自訂欄位 ${item.tag}）。`}

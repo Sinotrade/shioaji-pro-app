@@ -7,7 +7,7 @@ import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { getApiBase } from './runtime';
 import { voiceIntentSend } from './broadcast/broadcast-intent';
 import { isSharedOrder, isUnidentified, orderRowId } from './shared-order';
-import { CANCEL_ALL_WAITING_NOTICE, cancelEligible, cancellationSummary } from './trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, cancelEligible, cancellationOutcome, cancellationSummary } from './trade-mutations';
 // src/lib/trade.ts — one-shot order helper + in-app notification channel
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
@@ -438,6 +438,8 @@ export async function placeStockExitByShares(
          * （實測審查發現：平倉 1500 股只會念出零股那筆，還少了「平倉」）。
          */
         voiceLabel?: string;
+        /** 確認之後、送出第一筆之前的非同步最後檢查；丟出錯誤就一筆都不送 */
+        afterConfirm?: () => Promise<void>;
         /** 按下當下記好的伺服器模式閘門；缺省為現在 */
         serverMode?: ServerModeGuard;
     },
@@ -483,6 +485,13 @@ export async function placeStockExitByShares(
         undefined,
         serverMode,
     );
+    if (opts?.afterConfirm) {
+        try {
+            await opts.afterConfirm();
+        } catch (e) {
+            throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
+        }
+    }
     assertTradingLive();
     if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
     if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
@@ -589,7 +598,7 @@ export async function cancelAllOrders(): Promise<number> {
     );
     const results = await cancelEligible(working, ids => cancelOrders(ids, undefined, undefined, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE)));
     const summary = cancellationSummary(results, all.some(isSharedOrder));
-    const ok = results.filter(r => r.status === 'fulfilled' && r.value.status.status === 'Cancelled').length;
+    const ok = results.filter(r => r.status === 'fulfilled' && cancellationOutcome(r.value) === 'confirmed').length;
     notify({
         kind: failedAccounts ? 'err' : summary.kind,
         title: '全部刪單',

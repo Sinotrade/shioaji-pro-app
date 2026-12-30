@@ -17,6 +17,7 @@
 // 視窗寫的紀錄），storage 事件時丟掉快取。只保留股票的今日（台北時間當日
 // 00:00 起），讀與寫時都修剪，常駐視窗跨日也不會用到昨天的紀錄。
 import { useSyncExternalStore } from 'react';
+import { bookNo } from './shared-order';
 import { taipeiInstant, taipeiParts } from './conditional/session';
 import type { Account } from './types/portfolio';
 
@@ -25,11 +26,12 @@ export interface StockOrderConditions {
     cond: string;
     daytradeShort: boolean;
 }
-interface Entry extends StockOrderConditions { at: number; ordno?: string }
+/** `id`：送出時的委託 id，還沒有書號時用它認這一筆 */
+interface Entry extends StockOrderConditions { at: number; ordno?: string; id?: string }
 type Entries = Record<string, Entry>;
 type AccountRef = Pick<Account, 'broker_id' | 'account_id'> | undefined;
-/** 券商識別：seqno 必要，ordno 有就核對 */
-export interface BrokerOrderRef { seqno?: string; ordno?: string }
+/** 券商識別：seqno 必要但不唯一；ordno 有就核對，還沒有就核對 id */
+export interface BrokerOrderRef { id?: string; seqno?: string; ordno?: string }
 
 const KEY = 'sj-pro-stock-order-conds';
 const keyOf = (account: AccountRef, seqno: string) => `${account?.broker_id ?? ''}:${account?.account_id ?? ''}:${seqno}`;
@@ -47,7 +49,7 @@ const listeners = new Set<() => void>();
 function valid(v: unknown): v is Entry {
     const e = v as Partial<Entry> | null;
     return !!e && typeof e.cond === 'string' && typeof e.daytradeShort === 'boolean' && typeof e.at === 'number'
-        && (e.ordno === undefined || typeof e.ordno === 'string');
+        && (e.ordno === undefined || typeof e.ordno === 'string') && (e.id === undefined || typeof e.id === 'string');
 }
 
 /** 只留今日、格式正確的紀錄 */
@@ -55,7 +57,7 @@ function prune(raw: unknown, since: number): Entries {
     const out: Entries = {};
     if (raw && typeof raw === 'object') {
         for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-            if (valid(v) && v.at >= since) out[k] = { cond: v.cond, daytradeShort: v.daytradeShort, at: v.at, ...(v.ordno ? { ordno: v.ordno } : {}) };
+            if (valid(v) && v.at >= since) out[k] = { cond: v.cond, daytradeShort: v.daytradeShort, at: v.at, ...(v.ordno ? { ordno: v.ordno } : {}), ...(v.id ? { id: v.id } : {}) };
         }
     }
     return out;
@@ -89,7 +91,8 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 export function noteStockOrderConditions(account: Account | undefined, ref: BrokerOrderRef, order: { order_cond?: string; daytrade_short?: boolean }, nowMs = Date.now()) {
     if (!ref.seqno) return;
     const since = stockDayStart(nowMs);
-    const entry: Entry = { cond: order.order_cond ?? 'Cash', daytradeShort: order.daytrade_short === true, at: nowMs / 1000, ...(ref.ordno ? { ordno: ref.ordno } : {}) };
+    const ordno = bookNo(ref);
+    const entry: Entry = { cond: order.order_cond ?? 'Cash', daytradeShort: order.daytrade_short === true, at: nowMs / 1000, ...(ordno ? { ordno } : {}), ...(ref.id ? { id: ref.id } : {}) };
     const key = keyOf(account, ref.seqno);
     // merge-on-write：以 storage 現況（其他視窗剛寫的）為底，加上這個視窗的與這一筆
     const stored = readStorage(since);
@@ -98,12 +101,14 @@ export function noteStockOrderConditions(account: Account | undefined, ref: Brok
     changed();
 }
 
-/** 本 App 送出時記下的條件；查不到、不是今日、或 ordno 對不上＝undefined（條件未知） */
+/** 本 App 送出時記下的條件；查不到、不是今日、或不能確定是同一筆＝undefined（條件未知） */
 export function stockOrderConditions(account: AccountRef, ref: BrokerOrderRef, nowMs = Date.now()): StockOrderConditions | undefined {
     if (!ref.seqno) return undefined;
     const e = current(stockDayStart(nowMs))[keyOf(account, ref.seqno)];
     if (!e) return undefined;
-    if (e.ordno && ref.ordno && e.ordno !== ref.ordno) return undefined;
+    // 序號會重複。兩邊都有書號就比書號；有一邊還沒有（預約單）就比 id，記錄沒有書號時 id 一定要相同
+    const mine = bookNo(e), other = bookNo(ref);
+    if (mine && other ? mine !== other : mine && !(e.id && ref.id) ? false : !e.id || e.id !== ref.id) return undefined;
     return { cond: e.cond, daytradeShort: e.daytradeShort };
 }
 

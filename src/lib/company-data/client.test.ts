@@ -276,9 +276,17 @@ describe('logo indexes', () => {
         clock += MANIFEST_TTL_MS;
         expect((await errorOf(c.getDataset('us/logos'))).code).toBe('integrity');
     });
+    it.each(['indexes', 'derivatives'] as const)('reads the %s index from its own path', async (group) => {
+        list(`${group}/logos`, `${LOGO_BASE_URL}${group}/index.json`);
+        const c = createCompanyDataClient({ baseUrl: BASE, store, now: () => clock, fetch: (async (input, init) =>
+            String(input).startsWith(LOGO_BASE_URL) ? new Response(text) : host.fetch(input, init)) as typeof fetch });
+        expect((await c.getDataset(`${group}/logos`)).data[0]!.png).toBe('a'.repeat(64));
+    });
     it.each([
         ['tw/logos', 'https://example.com/tw/index.json'],
         ['tw/logos', `${LOGO_BASE_URL}us/index.json`],
+        ['indexes/logos', `${LOGO_BASE_URL}tw/index.json`],
+        ['derivatives/logos', 'https://example.com/derivatives/index.json'],
         ['tw/themes', `${LOGO_BASE_URL}tw/index.json`],
     ] as const)('refuses %s at %s', async (key, path) => {
         list(key, path);

@@ -60,12 +60,12 @@ it('持倉只因券商暫時性錯誤失敗：灰字＋重試、原文在 title�
 });
 async function click(label: string) {
     const button = view!.root.findAllByType('button').find(b => b.children.filter(c => typeof c === 'string').join('').trim() === label)!;
-    await act(async () => { await button.props.onClick({ stopPropagation: vi.fn() }); });
+    await act(async () => { await button.props.onClick({ stopPropagation: vi.fn() }); await vi.dynamicImportSettled(); });
 }
 it('closes the row owner with Cover even when another account is selected', async () => {
     mocks.place.mockResolvedValue({ status: { status: 'Submitted', deal_quantity: 0 } });
     await mount(position); await click('平');
-    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 3, { account: owner, ocType: 'Cover', beforeSend: expect.any(Function), serverMode: expect.any(Function) }]);
+    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 3, { account: owner, ocType: 'Cover', afterConfirm: expect.any(Function), beforeSend: expect.any(Function), serverMode: expect.any(Function) }]);
 });
 it('labels and blocks flattening only a position that needs reconciliation', async () => {
     await mount({ ...position, reconcileReason: '成交無法安全投影' });
@@ -89,7 +89,7 @@ it.each([true, false, undefined])('allows unsigned position exits only when simu
     mocks.place.mockResolvedValue({ status: { status: 'Submitted', deal_quantity: 0 } });
     await mount({ ...position, account: unsigned }); await click('平');
     if (simulation === true) {
-        expect(mocks.place.mock.calls[0]![4]).toEqual({ account: unsigned, ocType: 'Cover', beforeSend: expect.any(Function), serverMode: expect.any(Function) });
+        expect(mocks.place.mock.calls[0]![4]).toEqual({ account: unsigned, ocType: 'Cover', afterConfirm: expect.any(Function), beforeSend: expect.any(Function), serverMode: expect.any(Function) });
         expect(unsigned.signed).toBe(false);
     } else expect(mocks.place).not.toHaveBeenCalled();
 });
@@ -103,21 +103,21 @@ it.each(['Submitted', 'PartFilled', 'timeout'])('submits exactly one owner-scope
     else mocks.place.mockResolvedValueOnce({ status: { status, deal_quantity: 1 } });
     await mount(position); await click('反');
     expect(mocks.place).toHaveBeenCalledTimes(1);
-    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 6, { account: owner, ocType: 'Auto', beforeSend: expect.any(Function), serverMode: expect.any(Function) }]);
+    expect(mocks.place.mock.calls[0]!.slice(1)).toEqual(['Sell', null, 6, { account: owner, ocType: 'Auto', afterConfirm: expect.any(Function), beforeSend: expect.any(Function), serverMode: expect.any(Function) }]);
     if (status === 'timeout') expect(operationNotice(mocks.notify, '反手未完整確認').title).toBe('反手未完整確認');
 });
 it('does not send a second reverse order even when the HTTP response is Filled', async () => {
     mocks.place.mockResolvedValueOnce({ status: { status: 'Filled', deal_quantity: 6 } });
     await mount(position); await click('反');
     expect(mocks.place.mock.calls.map(call => call.slice(1))).toEqual([
-        ['Sell', null, 6, { account: owner, ocType: 'Auto', beforeSend: expect.any(Function), serverMode: expect.any(Function) }],
+        ['Sell', null, 6, { account: owner, ocType: 'Auto', afterConfirm: expect.any(Function), beforeSend: expect.any(Function), serverMode: expect.any(Function) }],
     ]);
 });
 it('keeps stock shares and explicit owner in the split-exit helper', async () => {
     const stock = { ...owner, account_type: 'S' };
     mocks.stock.mockResolvedValue([]);
     await mount({ ...position, code: '2330', account: stock, quantity: 1500, yd_quantity: 1500, cond: 'Cash' }); await click('平');
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 1500, stock, { beforeSend: expect.any(Function), serverMode: expect.any(Function), voiceLabel: '平倉' }]);
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 1500, stock, { afterConfirm: expect.any(Function), beforeSend: expect.any(Function), serverMode: expect.any(Function), voiceLabel: '平倉' }]);
     await click('反');
     expect(mocks.stock).toHaveBeenCalledTimes(1);
     expect(mocks.place).not.toHaveBeenCalled();
@@ -126,7 +126,7 @@ it('closes a warrant position through the stock exit, not as a market mismatch',
     const stock = { ...owner, account_type: 'S' };
     mocks.stock.mockResolvedValue([]);
     await mount({ ...position, code: '030392', account: stock, quantity: 2000, yd_quantity: 2000, cond: 'Cash' }); await click('平');
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 2000, stock, { beforeSend: expect.any(Function), serverMode: expect.any(Function), voiceLabel: '平倉' }]);
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 2000, stock, { afterConfirm: expect.any(Function), beforeSend: expect.any(Function), serverMode: expect.any(Function), voiceLabel: '平倉' }]);
     expect(mocks.notify.mock.calls.flat().join()).not.toContain('不符');
 });
 // 金鑰沒有交易權限（HTTP 403）：sw 擋下、沒有送出 → 說明權限，不報「未完整確認」

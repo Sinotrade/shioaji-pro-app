@@ -1,5 +1,5 @@
 // src/components/custom-indicator-editor.tsx — in-app editor for
-// user-written indicators（JS + ta.* 函式庫）。儲存前先在 Web Worker
+// user-written indicators（JS + ta.* 函式庫）。儲存前先在隔離的背景執行緒
 // 驗證（2 秒逾時擋無窮迴圈）並自動偵測 plot()/hline() 的輸出。
 
 import { HelpCircle, Plus, Trash2, X } from 'lucide-react';
@@ -16,6 +16,7 @@ import {
 import type { OutputDef, ParamDef } from '../lib/indicator-defs';
 import * as dlg from './indicator-dialog.css';
 import { COLOR_GRID } from './indicator-dialog';
+import { usePastedCodeNotice } from './pasted-code-notice';
 import * as styles from './custom-indicator-editor.css';
 
 const KIND_LABEL: Record<OutputDef['kind'], string> = {
@@ -87,6 +88,7 @@ export function CustomIndicatorEditor({
         existing ? existing.source : null,
     );
     const busyRef = useRef(false);
+    const pastedCode = usePastedCodeNotice();
 
     useEscClose(onClose);
 
@@ -408,6 +410,7 @@ export function CustomIndicatorEditor({
                         value={source}
                         spellCheck={false}
                         onChange={(e) => setSource(e.target.value)}
+                        onPaste={pastedCode.onPaste}
                         onKeyDown={(e) => {
                             // Tab 縮排不跳焦點
                             if (e.key === 'Tab') {
@@ -425,6 +428,7 @@ export function CustomIndicatorEditor({
                         }}
                     />
 
+                    {pastedCode.notice}
                     {error && <div className={styles.errorBox}>{error}</div>}
                     {!error && validatedFor === source && outputs.length > 0 && (
                         <>

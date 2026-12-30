@@ -8,15 +8,14 @@
 // chart imports it before loadInstances() runs, so persisted instances of
 // custom types survive the DEF_BY_TYPE.has() filter.
 
-import { runCustom, type BarsInput, type CustomRunResult } from './custom-runtime';
+import { runCustomIsolated } from './custom-compute';
+import type { BarsInput, CustomRunResult } from './custom-runtime';
 import {
     DEF_BY_TYPE,
     type IndicatorDef,
     type OutputDef,
     type ParamDef,
 } from './indicator-defs';
-import type { IndicatorPoint } from './indicators';
-import type { Candle } from './types/market';
 
 export interface CustomIndicator {
     id: string;
@@ -88,26 +87,6 @@ export function newCustomId(): string {
     return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function toBarsInput(bars: Candle[]): BarsInput {
-    const n = bars.length;
-    const time = new Array<number>(n);
-    const open = new Array<number>(n);
-    const high = new Array<number>(n);
-    const low = new Array<number>(n);
-    const close = new Array<number>(n);
-    const volume = new Array<number>(n);
-    for (let i = 0; i < n; i++) {
-        const b = bars[i]!;
-        time[i] = b.time;
-        open[i] = b.open;
-        high[i] = b.high;
-        low[i] = b.low;
-        close[i] = b.close;
-        volume[i] = b.volume;
-    }
-    return { time, open, high, low, close, volume };
-}
-
 function toDef(c: CustomIndicator): IndicatorDef {
     const outputs: OutputDef[] =
         c.outputs.length > 0
@@ -123,26 +102,10 @@ function toDef(c: CustomIndicator): IndicatorDef {
         params: c.params,
         outputs,
         ...(c.levels && c.levels.length > 0 ? { levels: c.levels } : {}),
-        compute: (bars, p) => {
-            // 儲存前已在 worker 驗證過；這裡同步跑（呼叫端有 try/catch）
-            const res = runCustom(c.source, toBarsInput(bars), p);
-            if (res.error) throw new Error(res.error);
-            const out: Record<string, IndicatorPoint[]> = {};
-            for (const o of outputs) {
-                // band 輸出多帶一條下緣序列 `<key>_lo`
-                const keys =
-                    o.kind === 'band' ? [o.key, `${o.key}_lo`] : [o.key];
-                for (const k of keys) {
-                    const ser = res.outputs[k];
-                    if (!ser) continue;
-                    out[k] = bars.map((b, i) =>
-                        ser[i] === null || ser[i] === undefined
-                            ? { time: b.time }
-                            : { time: b.time, value: ser[i]! },
-                    );
-                }
-            }
-            return out;
+        customSource: c.source,
+        // 使用者的程式碼不在主執行緒跑：圖表經由 CustomFeed（custom-compute.ts）取值
+        compute: () => {
+            throw new Error('自訂指標要經由 CustomFeed 計算');
         },
     };
 }
@@ -163,7 +126,7 @@ export function deleteCustom(id: string) {
     notify();
 }
 
-// ---- validation（Web Worker + 逾時，擋無窮迴圈）----
+// ---- validation（隔離的背景執行緒 + 2 秒時限）----
 
 // deterministic sample bars（seeded LCG random walk）for validation runs
 export function sampleBars(count = 300): BarsInput {
@@ -196,44 +159,12 @@ export function sampleBars(count = 300): BarsInput {
     return { time, open, high, low, close, volume };
 }
 
-const VALIDATE_TIMEOUT_MS = 2000;
-
 export function validateCustom(
     source: string,
     params: Record<string, number>,
     bars?: BarsInput,
 ): Promise<CustomRunResult> {
-    const input = bars ?? sampleBars();
-    return new Promise((resolve) => {
-        let worker: Worker;
-        try {
-            worker = new Worker(
-                new URL('./custom-worker.ts', import.meta.url),
-                { type: 'module' },
-            );
-        } catch {
-            // worker 不可用 — 退回主執行緒（沒有逾時保護）
-            resolve(runCustom(source, input, params));
-            return;
-        }
-        const fail = (error: string) =>
-            resolve({ outputs: {}, order: [], hints: {}, levels: [], error });
-        const timer = setTimeout(() => {
-            worker.terminate();
-            fail(`執行超過 ${VALIDATE_TIMEOUT_MS / 1000} 秒 — 檢查是否有無窮迴圈`);
-        }, VALIDATE_TIMEOUT_MS);
-        worker.onmessage = (e: MessageEvent<CustomRunResult>) => {
-            clearTimeout(timer);
-            worker.terminate();
-            resolve(e.data);
-        };
-        worker.onerror = (e) => {
-            clearTimeout(timer);
-            worker.terminate();
-            fail(e.message || '程式碼執行錯誤');
-        };
-        worker.postMessage({ source, bars: input, params });
-    });
+    return runCustomIsolated(source, bars ?? sampleBars(), params);
 }
 
 // register everything saved from previous sessions（module import 時同步跑）

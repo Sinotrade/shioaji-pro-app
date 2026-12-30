@@ -9,7 +9,7 @@ import type { Snapshot, SseBidAsk, SseIndexQuote, SseTick } from '../lib/types/m
 import { fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { usSnapshotToTw } from '../lib/us/us-adapter';
 import type { UsSnapshot } from '../lib/us/us-history';
-import { usTickTradeDate, type UsClock, type UsExtLine } from '../lib/us/us-session-view';
+import { usLineReference, usTickTradeDate, type UsClock, type UsExtLine } from '../lib/us/us-session-view';
 import { fmtVolumeRatio, ratioSnapshotStale, volumeRatioOf } from '../lib/volume-ratio';
 import { fmtClock, fmtInt, fmtNum, fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
@@ -140,7 +140,7 @@ export function watchQuote(item: WatchItem, quote: QuoteState | undefined, clock
         post: session?.ext?.session === 'AfterHours' ? session.ext.price : undefined,
         extChg: session?.ext?.chg,
     };
-    return { values, us, ref: prev ?? 0, atLimit, priceDigits, prev: main?.prevClose, ext: session?.ext };
+    return { values, us, ref: prev ?? 0, lineRef: us ? usLineReference(main) : ref, atLimit, priceDigits, prev: main?.prevClose, ext: session?.ext };
 }
 
 export function extValues(ext: UsExtLine) {

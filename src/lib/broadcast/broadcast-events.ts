@@ -191,7 +191,7 @@ export function describeOrderVoice(
         default: {
             // 語序：語意放在「委託」前面 —— «反手委託 買進 MXFL6 2 口 市價»
             // （放在動作前面會變成「委託 反手買進」，聽起來不像人話）
-            const parts = [cover + (isFuturesReservation(ev) && !hasOrderNo(ev.ordno) ? '委託預約中' : '委託'), act, code];
+            const parts = [cover + (isFuturesReservation(ev) && !hasOrderNo(ev.ordno, ev.id) ? '委託預約中' : '委託'), act, code];
             if (qty) parts.push(`${qty} ${unit}`);
             // 市價單的 price 是 0（或未提供）→ 念「市價」。
             // 實測：市價賣出被念成「委託 買進 MXFL6 1 口 0」，聽起來像價格為零。

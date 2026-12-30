@@ -69,6 +69,28 @@ it('an empty answer, or one for another stock only, resolves to undefined (unkno
     await expect(loadCreditEnquire({ ...stk, code: '2454' })).resolves.toBeUndefined();
 });
 
+it('uses only the total row (system ALL): a region row before it neither blocks nor allows', async () => {
+    const zero = { margin_unit: 0, short_unit: 0 };
+    for (const [credit, action] of [[margin, 'Buy'], [short, 'Sell']] as const) {
+        // 地區 0、總計有額度：不擋（點擊時與確認後都是）
+        resetCreditEnquireCache();
+        m.post.mockResolvedValue([row({ system: '北區', ...zero }), row()]);
+        const gate = await prepareCreditOrder(stk, action, credit);
+        await expect(gate.afterConfirm!()).resolves.toBeUndefined();
+        // 地區有額度、總計 0：擋
+        resetCreditEnquireCache();
+        m.post.mockResolvedValue([row({ system: '北區' }), row(zero)]);
+        await expect(prepareCreditOrder(stk, action, credit)).rejects.toThrow('已停止送單');
+        // 只有地區列：和沒有資料一樣（無法確認），不擋
+        for (const answer of [[row({ system: '北區', ...zero })], []]) {
+            resetCreditEnquireCache();
+            m.post.mockResolvedValue(answer);
+            await expect(loadCreditEnquire(stk)).resolves.toBeUndefined();
+            await expect((await prepareCreditOrder(stk, action, credit)).afterConfirm!()).resolves.toBeUndefined();
+        }
+    }
+});
+
 it('a fresh load bypasses the cached answer and replaces it', async () => {
     m.post.mockResolvedValue([row()]);
     await loadCreditEnquire(stk);

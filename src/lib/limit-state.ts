@@ -10,7 +10,7 @@
 
 import { taipeiInstant, taipeiParts } from './conditional/session';
 import { isStockFuture } from './flash-link';
-import { supportsSessionSplit } from './intraday-session';
+import { futuresHours } from './futures-hours';
 import type { ContractInfo } from './types/contract';
 import { marketTime } from './display-book';
 import type { Snapshot, SseBidAsk, SseTick } from './types/market';
@@ -80,10 +80,66 @@ export function sessionReference(c: DatedContract & Partial<Pick<ContractInfo, '
     return sessionValuesKnown(c, now) ? Number(c.reference) || null : null;
 }
 
-/** 圖上那個時段（start 是台北牆鐘秒數）的漲跌停與參考價：畫日盤就用日盤的值，不管現在幾點 */
-export function windowValues(c: DatedContract & Partial<Pick<ContractInfo, 'limit_up' | 'limit_down' | 'reference'>>, win: { start: number }) {
+type DrawnWindow = { start: number; end?: number; night?: boolean };
+type QuotedSnapshot = Pick<Snapshot, 'close' | 'change_price' | 'datetime'>;
+
+type WindowQuote = {
+    snapshot?: QuotedSnapshot;
+    tick?: Pick<SseTick, 'close' | 'price_chg' | 'date' | 'time'>;
+    index?: { date: string; time: string; reference?: string | number };
+};
+
+/** 期貨的參考價與漲跌停在日盤收盤後、夜盤前就換（指數期貨約 14:42），過了這段時間就不算日盤的 */
+const FUTURES_CLOSE_GRACE = 55 * 60;
+
+const wall = (ms: number) => ms / 1000 + 8 * 3600;
+
+/** 報價時間屬於那個時段。收盤後還有零星更新（股票定盤 14:30、興櫃到 15:00）：
+ * 現貨當天都算，期貨選擇權只算到換值之前 */
+function inWindow(c: DatedContract, win: DrawnWindow, t: number): boolean {
+    if (win.end === undefined || !(t >= win.start)) return false;
+    return c.security_type === 'FUT' || c.security_type === 'OPT'
+        ? t < win.end + FUTURES_CLOSE_GRACE
+        : Math.floor(t / 86400) === Math.floor(win.start / 86400);
+}
+
+/** 那個時段的報價推出的參考價（官方值，除權息日也對）：快照、最後成交或指數；都是別的時段的回 null */
+export function windowQuoteReference(c: DatedContract, win: DrawnWindow, q: WindowQuote): number | null {
+    const at = (date: string, time?: string) => wall(marketTime(date, time));
+    if (q.snapshot && inWindow(c, win, at(q.snapshot.datetime))) {
+        const ref = quoteReference(undefined, q.snapshot);
+        if (ref) return ref;
+    }
+    if (q.tick && inWindow(c, win, at(q.tick.date, q.tick.time))) {
+        const ref = quoteReference(q.tick, undefined);
+        if (ref) return ref;
+    }
+    return q.index && inWindow(c, win, at(q.index.date, q.index.time)) ? Number(q.index.reference) || null : null;
+}
+
+/** 商品資料是不是那個時段的：早上換成當天的值，之後就不能拿來畫前一天。夜盤屬於下一個交易日 */
+function datedFor(c: DatedContract, win: DrawnWindow, now: number): boolean {
+    // 期貨日盤收盤後會換成夜盤的值，日期卻還是同一天
+    if (c.security_type === 'FUT' && !win.night && win.end !== undefined && wall(now) >= win.end + FUTURES_CLOSE_GRACE) return false;
+    const updated = updatedDay(c);
+    const day = new Date(win.start * 1000).toISOString().slice(0, 10).replace(/-/g, '');
+    return !updated || (win.night ? updated >= day : updated === day);
+}
+
+/**
+ * 圖上那個時段（start、end 是台北牆鐘秒數）的漲跌停與參考價：畫日盤就用日盤的值，不管現在幾點。
+ * 先用那個時段的報價，再用日期相符的商品資料；都沒有時參考價是 null、漲跌停是 0（不知道）。
+ */
+export function windowValues(
+    c: DatedContract & Partial<Pick<ContractInfo, 'limit_up' | 'limit_down' | 'reference'>>, win: DrawnWindow, quote: WindowQuote = {}, now = Date.now(),
+): { up: number; down: number; reference: number | null } {
     const at = win.start * 1000 - 8 * 3600_000;
-    return { ...sessionLimits(c, at), reference: sessionReference(c, at) };
+    const quoted = windowQuoteReference(c, win, quote);
+    const dated = datedFor(c, win, now);
+    const own = dated ? sessionReference(c, at) : null;
+    // 參考價和報價不同：商品資料已經換成下一個時段的，漲跌停也不是這個時段的
+    const same = quoted === null || own === null || Math.abs(quoted - own) < 0.005;
+    return { ...(dated && same ? sessionLimits(c, at) : { up: 0, down: 0 }), reference: quoted ?? own };
 }
 
 const DAY_OPEN = 8 * 60 + 45;
@@ -97,15 +153,15 @@ export function sessionStart(now = Date.now()): number {
         : taipeiInstant(p.y, p.mo, p.d - 1, 15, 0);
 }
 
-type OpenContract = Pick<ContractInfo, 'security_type'> & Partial<Pick<ContractInfo, 'underlying_kind' | 'underlying_code' | 'spec_kind' | 'root' | 'category'>>;
+type OpenContract = Pick<ContractInfo, 'security_type'> & Partial<Pick<ContractInfo, 'code' | 'underlying_kind' | 'underlying_code' | 'spec_kind' | 'root' | 'category'>>;
 
-/** 一天裡的開盤時刻（台北，分鐘）。日盤到 16:15 的商品（匯率、黃金等）夜盤 17:25 才開，東證期貨日盤 08:00 開。
+/** 一天裡的開盤時刻（台北，分鐘），期貨選擇權照 futures-hours。
  * 個股期多半沒有夜盤，只算日盤 */
 function openMinutes(c: OpenContract): number[] {
     if (c.security_type !== 'FUT' && c.security_type !== 'OPT') return [9 * 60];
     if (isStockFuture(c)) return [DAY_OPEN];
-    if (supportsSessionSplit(c)) return [DAY_OPEN, OPTION_VALUES_TO];
-    return [(c.root || c.category || '').toUpperCase() === 'TJF' ? 8 * 60 : DAY_OPEN, 17 * 60 + 25];
+    const { dayOpen, nightOpen } = futuresHours(c);
+    return [dayOpen, nightOpen];
 }
 
 /** 這個商品前後幾天的開盤時刻（週末不算；國定假日不知道，照平日算） */
@@ -121,7 +177,8 @@ export const lastOpen = (c: OpenContract, now = Date.now()): number => opens(c, 
 
 export const nextOpen = (c: OpenContract, now = Date.now()): number => opens(c, now).find(t => t > now)!;
 
-/** 自動送單跨時段要停的下一個時刻：08:45，以及 15:00（期貨選擇權）或 13:45（沒有夜盤的商品） */
+/** 自動送單跨時段要停的下一個時刻：08:45，以及 15:00（期貨選擇權）或 13:45（沒有夜盤的商品）。
+ * 期貨選擇權一律照這兩個時刻，不查 futures-hours：要和 sessionStart（不重送結果不明的單）一起改（#703） */
 export function nextSessionChange(type: ContractInfo['security_type'] | undefined, now = Date.now()): number {
     const p = taipeiParts(now);
     const at = (minute: number, days = 0) => taipeiInstant(p.y, p.mo, p.d + days, 0, minute);

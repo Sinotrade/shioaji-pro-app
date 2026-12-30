@@ -25,14 +25,16 @@ const snap = vi.hoisted(() => ({ value: null as unknown, listeners: new Set<() =
 vi.mock('../hooks/use-us-snapshot', async () => {
     const React = await import('react');
     return {
-        useUsSnapshot: () =>
-            React.useSyncExternalStore(
+        useUsSnapshot: (_contract: unknown, enabled: boolean) => {
+            const row = React.useSyncExternalStore(
                 (l: () => void) => {
                     snap.listeners.add(l);
                     return () => snap.listeners.delete(l);
                 },
                 () => snap.value,
-            ),
+            );
+            return enabled ? row : null;
+        },
     };
 });
 const fetchMock = vi.fn();

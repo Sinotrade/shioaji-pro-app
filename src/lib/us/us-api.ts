@@ -16,7 +16,7 @@
 import { createAccountQuery } from '../account-query';
 import { apiGet, apiPost } from '../api';
 import { sendOrderMutation } from '../shioaji';
-import { isResultUnknown, resultUnknownError, withUnknownResult } from '../order-refusal';
+import { isResultUnknown, rememberSent, resultUnknownError, withUnknownResult } from '../order-refusal';
 import { requestUsAccountRefresh } from './us-account-events';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION_TEXT } from '../trade-permission';
 import type { Account } from '../types/portfolio';
@@ -97,10 +97,11 @@ export function placeUsOrder(
         time_in_force: order.time_in_force,
         account: wireAccount(h),
     };
-    return afterUsMutation(sendOrderMutation<UsTrade>('/api/v1/order/place_order', {
+    const sent = { at: Date.now(), code: contract.code, action: order.action, price: Number(order.price), quantity: order.quantity, price_type: order.price_type };
+    return afterUsMutation(rememberSent(sent, sendOrderMutation<UsTrade>('/api/v1/order/place_order', {
         contract: usContractKey(contract),
         stock_order: stockOrder,
-    }, h, opts).then(ensureUsAccepted));
+    }, h, opts).then(ensureUsAccepted)));
 }
 
 export function cancelUsOrder(tradeId: string, account: Account, opts?: { beforeDispatch?: () => void }): Promise<UsTrade> {

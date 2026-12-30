@@ -37,8 +37,13 @@ describe('classifyHttpOrderError (#249)', () => {
         [504, undefined, 'gateway timeout', 'unknown'],
         [502, undefined, 'bad gateway', 'unknown'],
         [500, undefined, 'internal', 'unknown'],
+        [500, undefined, 'timeout: Waiting for explicit trade reconciliation', 'not-sent'],
+        [500, undefined, 'Waiting for explicit trade reconciliation: x', 'unknown'],
+        [500, undefined, 'timeout: Waiting for placement identity binding', 'unknown'],
         [503, 'NotConnected', 'not connected', 'not-sent'],
         [503, undefined, 'NotConnected: upstream not connected', 'not-sent'],
+        [503, undefined, 'STS Service Unavailable', 'not-sent'],
+        [503, undefined, 'CA verify service unavailable', 'not-sent'],
         [503, undefined, 'GTRADE unavailable', 'unknown'],
         [503, undefined, 'GTRADE error: 500 - x', 'unknown'],
         [503, 'Other', 'Other: x', 'unknown'],
@@ -58,9 +63,17 @@ describe('a 400 around an error of the order gateway', () => {
     it.each(['502: <html>bad gateway</html>', '502 Bad Gateway: x', '500 Internal Server Error: x', '408: x', 'Decode: x', 'Protocol: x', 'InvalidResponse: x', 'Order: x', 'Query: x', 'Encoding: x', 'Internal: x', 'UpstreamError: x', 'decode 2xx body: expected value', 'error decoding response body', ''])('%j: the order may stand', message => {
         expect(classifyHttpOrderError(400, undefined, message)).toBe('unknown');
     });
-    it.each(['EntryReject: 額度不足', '422: bad params', '價格超出漲跌停', 'Account not signed: x'])('%j is a refusal', message => {
+    it.each(['EntryReject: 額度不足', 'BadRequest: x', 'InvalidField: x', 'MissingAccount: x', 'AccountNotAllowed: x', '422: bad params', '價格超出漲跌停', 'Account not signed: x'])('%j is a refusal', message => {
         expect(classifyHttpOrderError(400, undefined, message)).toBeNull();
     });
+});
+
+it('a 406 "Please sign … first." is an unknown send, any other 406 a failure', async () => {
+    expect(classifyHttpOrderError(406, undefined, 'Account Not Acceptable.')).toBeNull();
+    vi.stubGlobal('fetch', vi.fn(async () => json(406, { code: 406, message: 'Please sign F0020001234567 first.' })));
+    const error = await failure(apiPost('/api/v1/order/place_order', {}));
+    expect(classifyOrderError(error)).toBe('unknown');
+    expect(error.mutationNotStarted).toBeUndefined();
 });
 
 describe('apiPost order errors (#249)', () => {
@@ -143,6 +156,17 @@ describe('orderErrorNotice / reportOrderError (#249)', () => {
         expect(reportOrderError('組合單', unknown, notify)).toBe('unknown');
         await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
         expect(notify).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads only the account the order was sent from, once per account', async () => {
+        const F = { account_type: 'F', broker_id: 'B', account_id: '1' };
+        const S = { ...F, account_type: 'S' };
+        const unknown = (sentFrom: object) => Object.assign(new Error('x'), { mutationOutcomeUnknown: true, sentFrom });
+        for (const from of [F, F]) reportOrderError('下單', unknown(from), vi.fn());
+        await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+        reportOrderError('下單', unknown(S), vi.fn());
+        await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+        expect(refresh.mock.calls).toEqual([[F], [S]]);
     });
 
     it('timeout (runWithTimeout) counts as unknown; not-sent and rejected keep their wording and never reconcile', async () => {

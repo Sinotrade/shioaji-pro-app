@@ -292,6 +292,8 @@ function fire(ctx: Ctx, p: OrderProgram, lv: Level, leg: LegName, price: number)
 function ensureExits(ctx: Ctx, p: OrderProgram, lv: Level) {
     if (lv.exit?.type !== 'takeProfit') return;
     if (['unknown', 'needsConfirm', 'disabled'].includes(lv.phase)) return;
+    // an exit without an answer may stand: another one would close twice
+    if (cycleSlots(lv, 'exit').some(o => o.status === 'unknown' && !o.acknowledged)) return;
     if (p.status !== 'running' && p.status !== 'stopping') return;
     const covered = cycleSlots(lv, 'exit').filter(isActive).reduce((sum, o) => sum + Math.max(0, o.qty - o.filled), 0);
     const uncovered = lv.position - covered;

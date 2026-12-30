@@ -7,6 +7,8 @@
 | --- | --- |
 | `installer.nsi` | Tauri CLI 2.11.2 的原始範本，加上用 `; >>> SJPRO` … `; <<< SJPRO` 標記的區塊 |
 | `setup.nsh` | 我們的頁面與流程（範圍、資料夾、關閉 App、系統管理員權限） |
+| `look.nsh` | 外觀：視窗、顏色、按鈕、進度頁，安裝與解除安裝共用（引入兩次） |
+| `uninstall.nsh` | 解除安裝程式的頁面與系統管理員權限 |
 | `strings.nsh` | 繁體中文與英文文字 |
 | `hooks.nsh` | 接回桌面端自己的 `src-tauri/windows/hooks.nsh` |
 | `art/` | 各顯示比例的圖；標誌的原稿是同資料夾的 `.svg`，`uv run installer/windows/art/build_art.py` 重新產生 |
@@ -17,6 +19,8 @@
 ## 外觀
 
 顏色取自 App 的預設深色主題（`src/lib/theme-palette.ts` 的 `STANDARD.dark`），寫在 `setup.nsh` 開頭；主題改了要一起改。
+進度頁沒有按鈕：安裝途中本來就不能取消，失敗時會換到有「關閉」的最後一頁。
+Windows 10 的標題列由 Windows 自己畫，使用中是黑色，切到別的視窗時的顏色無法指定。
 按鈕、單選與勾選都是 Windows 原生控制項，只有外觀自己畫，鍵盤與螢幕閱讀器照常可用。
 Windows 的高對比模式不套用任何自訂顏色和圖。
 

@@ -36,6 +36,7 @@ const gridTrade = (price: number, id: string, lot: string) => ({ account: h.acco
 beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00')); // 開盤前跟隨不送單
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     m.confirm.mockResolvedValue(true);
     let n = 0;
@@ -305,7 +306,7 @@ it('全撤 uses the account selected at click time and cancels nothing without a
     h.selected = null;
     await act(async () => { await btn('全撤').props.onClick(); });
     expect(m.cancelMany).not.toHaveBeenCalled();
-    expect(operationNotice(m.notify, '鋪單全撤未執行')).toMatchObject({ kind: 'err', body: expect.stringContaining('沒有可用的下單帳戶') });
+    expect(operationNotice(m.notify, '鋪單全撤未執行')).toMatchObject({ kind: 'err', body: '請選擇帳戶' });
     // back to A: exactly this panel's five orders
     h.selected = h.account;
     await act(async () => { view.update(createElement(GridTicket, { panelId: 'p1', contract, trades })); });
@@ -396,6 +397,8 @@ it('動態跟隨 stops with a notice when the session changes; the user starts i
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); }); // 13:45 過了
     expect(m.stock).toHaveBeenCalledTimes(4);
     expect(m.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: '鋪單跟隨已停止', body: expect.stringContaining('時段') }));
+    const trades = m.stock.mock.calls.map((c, i) => gridTrade(c[1].price, `placed-${i + 1}`, 'Common'));
+    await act(async () => { view.update(createElement(GridTicket, { contract, trades })); });
     await act(async () => { btn('動態跟隨現價').props.onClick(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
     expect(m.stock.mock.calls.length).toBeGreaterThan(4);

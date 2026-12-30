@@ -16,6 +16,8 @@ const m = vi.hoisted(() => ({
     refreshed: vi.fn(),
     dirty: false,
     reasons: [] as string[],
+    /** The last positions read, before the App's own count. */
+    asRead: 0,
     unshown: null as { missing: unknown[]; maybe: unknown[] } | null,
     updatedAt: 1,
     live: true,
@@ -48,6 +50,7 @@ vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContrac
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ refreshTradingState: async () => undefined, getTradingState: () => ({ positions: m.positions, trades: m.trades,
     queries: { positions: { updatedAt: m.updatedAt, needsReconcile: m.dirty, error: null, reasons: m.reasons }, orders: { updatedAt: 1, needsReconcile: false, error: null } } }) }));
+vi.mock('./stock-holdings', () => ({ sharesAsRead: () => m.asRead }));
 vi.mock('./position-ledger', () => ({ unshownFuturesDeals: () => m.unshown }));
 vi.mock('./shioaji', () => ({ fetchTrades: async (_t: string, _a: unknown, o: { refresh: boolean }) => o.refresh ? m.refreshed() : [] }));
 vi.mock('./protection-env', () => {
@@ -118,7 +121,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-22T10:00:00+08:00')); // a stop that waited is sent only in session
     vi.stubGlobal('BroadcastChannel', undefined);
-    m.accounts = [F1, S1]; m.positions = []; m.trades = []; m.dirty = false; m.reasons = []; m.unshown = null; m.updatedAt = 1; m.live = true; m.cached = undefined;
+    m.accounts = [F1, S1]; m.positions = []; m.asRead = 0; m.trades = []; m.dirty = false; m.reasons = []; m.unshown = null; m.updatedAt = 1; m.live = true; m.cached = undefined;
     for (const f of [m.place, m.notify, m.ensure, m.refreshed]) f.mockReset();
     m.refreshed.mockResolvedValue([]);
     m.ensure.mockImplementation(async (code: string) => (code === '2330' ? STK : TMF));
@@ -157,6 +160,88 @@ async function stockFired(second: 'chart' | 'plain', shares: number) {
 }
 const listed = (trade: unknown) => engine.applyExitTrade(trade as never);
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+describe('a stock position in doubt (待對帳)', () => {
+    const fire = async (action: 'Buy' | 'Sell', quantity: number) => {
+        m.place.mockClear();
+        m.notify.mockClear();
+        await boot();
+        engine.armBracketGroup({ group: 'b', bracketId: 'b', env: SIM, account: { account_type: 'S', broker_id: S1.broker_id, account_id: S1.account_id },
+            code: '2330', orderCode: '2330', entryAction: action === 'Sell' ? 'Buy' : 'Sell', stopPrice: action === 'Sell' ? 970 : 1030, takePrice: null, quantity });
+        await tick('2330', 1000);
+        await tick('2330', action === 'Sell' ? 970 : 1030);
+    };
+    const doubt = (doubtful: number) => { m.positions = m.positions.map(p => ({ ...(p as object), doubtful })); };
+    const short = (shares: number) => { stock(shares); m.positions = m.positions.map(p => ({ ...(p as object), direction: 'Sell' })); };
+    const told = () => m.notify.mock.calls.map(([n]) => n as { kind: string; body: string }).map(n => n.body).join();
+
+    it('a sell stop uses the whole row: a wrong doubt must not leave shares unprotected', async () => {
+        stock(5000);
+        doubt(3000);
+        m.asRead = 5000;
+        await fire('Sell', 5);
+        expect(sent()).toEqual([5]);
+    });
+
+    it('two stops (2 and 3 lots) on 5 in doubt: both are sent', async () => {
+        await boot();
+        stock(5000);
+        doubt(3000);
+        m.asRead = 5000;
+        for (const [group, stopPrice, quantity] of [['b1', 970, 2], ['b2', 960, 3]] as const) {
+            engine.armBracketGroup({ group, bracketId: group, env: SIM, account: { account_type: 'S', broker_id: S1.broker_id, account_id: S1.account_id },
+                code: '2330', orderCode: '2330', entryAction: 'Buy', stopPrice, takePrice: null, quantity });
+        }
+        await tick('2330', 1000);
+        await tick('2330', 970);
+        await tick('2330', 960);
+        expect(sent()).toEqual([2, 3]);
+    });
+
+    it('a doubt larger than the row left: the row is still sold', async () => {
+        stock(2000);
+        doubt(3000);
+        await fire('Sell', 2);
+        expect(sent()).toEqual([2]);
+    });
+
+    it('nothing certain, by the count of the App: it sells what the broker states', async () => {
+        stock(3000);
+        doubt(3000);
+        m.asRead = 3000;
+        await fire('Sell', 3);
+        expect(sent()).toEqual([3]);
+
+        m.positions = []; // counted as sold out
+        await fire('Sell', 3);
+        expect(sent()).toEqual([3]);
+
+        stock(500); // less than a lot
+        await fire('Sell', 3);
+        expect(sent()).toEqual([3]);
+    });
+
+    it('nothing held by the broker either: nothing is sent', async () => {
+        await fire('Sell', 3);
+        expect(sent()).toEqual([]);
+        expect(told()).toContain('已無部位');
+    });
+
+    it('buying back too much would go through: the certain part only, and the user is told', async () => {
+        short(3000);
+        doubt(1000);
+        await fire('Buy', 3);
+        expect(sent()).toEqual([2]);
+        expect(told()).toContain('其餘 1 張沒有送出');
+
+        short(3000);
+        doubt(3000);
+        await fire('Buy', 3);
+        expect(sent()).toEqual([]);
+        expect(told()).toContain('可能已經回補');
+        expect(told()).not.toContain('已無部位');
+    });
+});
 
 describe('#568 fills the position does not show yet are not sent again', () => {
     it('cancel report first, fills late: only what is really left goes out, at the touch', async () => {
@@ -1041,6 +1126,16 @@ describe('a stop whose lots are all reserved by another exit waits instead of en
         m.notify.mockClear();
         await tick('TMFR1', 22800);
         expect(last(WAITING)).toContain('停損賣 5 口，委託書號 yA123');
+    });
+
+    it('the wait notice names no number while the order has none', async () => {
+        m.trades = [];
+        await firstFired();
+        const r = row('Submitted', 0, 0);
+        m.trades = [{ ...r, order: { ...r.order, ordno: '     ' } }];
+        m.notify.mockClear();
+        await tick('TMFR1', 22800);
+        expect(last(WAITING)).toContain('停損賣 5 口，已送出');
     });
 });
 

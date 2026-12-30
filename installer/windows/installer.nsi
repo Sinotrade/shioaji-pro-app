@@ -442,6 +442,10 @@ FunctionEnd
 ; 1. Confirm uninstall page
 Var DeleteAppDataCheckbox
 Var DeleteAppDataCheckboxState
+; >>> SJPRO
+!include "${SJPRO_DIR}\uninstall.nsh"
+!ifdef SJPRO_UPSTREAM
+; <<< SJPRO
 !define /ifndef WS_EX_LAYOUTRTL         0x00400000
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
 Function un.ConfirmShow ; Add add a `Delete app data` check box
@@ -479,9 +483,19 @@ Function un.ConfirmLeave
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
 !insertmacro MUI_UNPAGE_CONFIRM
+; >>> SJPRO
+!endif
+; <<< SJPRO
 
 ; 2. Uninstalling Page
+; >>> SJPRO
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.SjProgressShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.SjProgressLeave
+; <<< SJPRO
 !insertmacro MUI_UNPAGE_INSTFILES
+; >>> SJPRO
+UninstPage custom un.SjFinishPage
+; <<< SJPRO
 
 ;Languages
 {{#each languages}}

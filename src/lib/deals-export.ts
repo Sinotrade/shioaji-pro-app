@@ -10,6 +10,7 @@
 // 代碼、書號、序號是開頭 0 的純數字時寫成 ="0050"，Excel 才不會吃掉前導 0。
 // 存檔：桌面版開 Tauri 存檔對話框，網頁版走瀏覽器下載（同 heatmap-export）。
 
+import { bookNo } from './shared-order';
 import { isOddLot, lotLabel } from './odd-lot';
 import { decAdd, decCompare } from './us/decimal';
 import { isTauri } from './runtime';
@@ -148,7 +149,7 @@ export function twDealRows(
                 // 期交所也有美元計價商品：合約帶幣別就用，證券沒帶視為台幣、期貨沒帶留空
                 currency: (t.contract as { currency?: string }).currency || (market === 'S' ? 'TWD' : ''),
                 detail: twDetail(t),
-                ordno: t.order.ordno ?? '',
+                ordno: bookNo(t.order),
                 seqno: t.order.seqno ?? '',
                 dealSeq: d.seq ?? '',
                 note: '',

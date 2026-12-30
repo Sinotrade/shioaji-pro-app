@@ -26,9 +26,11 @@ import { MANIFEST_STORE_KEY, createIndexedDbStore, type CompanyDataStore, type S
 import type {
     Company,
     DatasetKey,
+    DerivativeLogoRecord,
     Edge,
     Entity,
     Financials,
+    IndexLogoRecord,
     LogoRecord,
     Manifest,
     ManifestEntry,
@@ -65,6 +67,8 @@ export const SUPPORTED_MAJOR = {
     'us/etf_info': 1,
     'tw/logos': 1,
     'us/logos': 1,
+    'indexes/logos': 1,
+    'derivatives/logos': 1,
 } as const satisfies Record<'manifest' | 'company' | 'financials' | DatasetKey, number>;
 
 export type CompanyDataErrorCode =
@@ -181,6 +185,8 @@ export interface DatasetTypes {
     'us/etf_info': UsNameRecord[];
     'tw/logos': LogoRecord[];
     'us/logos': LogoRecord[];
+    'indexes/logos': IndexLogoRecord[];
+    'derivatives/logos': DerivativeLogoRecord[];
 }
 
 const MANIFEST_KEY = MANIFEST_STORE_KEY;
@@ -205,7 +211,8 @@ function assertMajor(kind: keyof typeof SUPPORTED_MAJOR, version: unknown) {
 
 /** Manifest paths are relative `v1/...` paths, or exactly the logo index of that dataset; anything else is refused. */
 function assertSafePath(path: unknown, kind: string): asserts path is string {
-    if ((kind === 'tw/logos' || kind === 'us/logos') && path === `${LOGO_BASE_URL}${kind.slice(0, 2)}/index.json`) return;
+    const [group, dataset] = kind.split('/');
+    if (dataset === 'logos' && path === `${LOGO_BASE_URL}${group}/index.json`) return;
     if (
         typeof path !== 'string' ||
         !path.startsWith('v1/') ||

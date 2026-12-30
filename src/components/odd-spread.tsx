@@ -14,7 +14,8 @@ import { reconcileAfterUnknownOutcome } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE, noTradePermissionNotice } from '../lib/trade-permission';
 import { Link2, Link2Off, Minus, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAccounts, ensureAccounts } from '../lib/account-store';
+import { canTrade } from '../lib/account-tradable';
+import { useAccounts, ensureAccounts, getAccountState } from '../lib/account-store';
 import { scopedFlashRows, accountMatches } from '../lib/flash-account';
 import { useTradingLive } from '../hooks/use-stream';
 import { EMPTY_BOOK, useOddSpreadFeed, type OddSpreadFeed } from '../hooks/use-odd-spread-feed';
@@ -61,9 +62,10 @@ import { TrialBadge } from './book-lock-label';
 import { requestOrderConfirm, accountConfirmLabel } from '../lib/order-confirm';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { getApiBase } from '../lib/runtime';
-import { captureServerMode, useServerInfo } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { getRiskSettings } from '../lib/risk';
+import { shownOrderNo } from '../lib/shared-order';
 import { notify, placeQuickOrder } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
@@ -237,7 +239,8 @@ export function OddSpreadView({
         if (trialBook && q.block === 'noQuote') return '試撮中';
         if (execUnavailable) return '請在主視窗執行';
         if (!live) return '行情或交易狀態未連線';
-        if (!account) return '沒有可用的證券帳戶';
+        if (!account && lastConfirmedMode() === undefined) return '帳戶載入中';
+        if (!account) return getAccountState().accounts.some(a => a.account_type === 'S' && canTrade(a)) ? '請選擇帳戶' : '無可用帳戶';
         if (provisional && !running) return '先確認較早的未送出委託';
         if (running) return liveExecs.some(isPaused) ? '執行暫停（環境已切換）' : liveExecs.some(r => r.state.phase === 'unknown') ? '有委託結果未確認' : '價差單執行中';
         if (clickLocks.length > 0) return '有點價委託結果未確認';
@@ -390,7 +393,7 @@ export function OddSpreadView({
             const text = `${contract.code} ${side} @ ${fmtPrice(price)}：${sent.length > 0 ? `已送出 ${sent.join('、')}；` : ''}${failedPart}${notStarted ? '未送出' : '結果未確認（可能已送出）'}${rest}`;
             if (lockId) updateClickLock(lockId, text);
             else addClickLock(contract.code, captured, text);
-            if (!notStarted) reconcileAfterUnknownOutcome();
+            if (!notStarted) reconcileAfterUnknownOutcome(captured);
             notify({
                 kind: 'err',
                 title: sent.length > 0 ? '零股拆單只送出部分' : '點價委託結果未確認',
@@ -811,7 +814,7 @@ function ExecStatus({ rec, paused }: { rec: SpreadExecRecord; paused: boolean })
                                 {candidates.map(t => (
                                     <button key={t.order.id} className={styles.smallBtn} title='指定後以此委託追蹤成交'
                                         onClick={() => claimOrder(rec.id, x.key, t.order.id)}>
-                                        是 {t.order.ordno || t.order.seqno || t.order.id}
+                                        是 {shownOrderNo(t.order) || t.order.id}
                                     </button>
                                 ))}
                             </span>

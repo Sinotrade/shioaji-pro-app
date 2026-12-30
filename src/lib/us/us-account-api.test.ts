@@ -29,6 +29,37 @@ describe('requests', () => {
     });
 });
 
+describe('balance per currency (#746)', () => {
+    it('asks for the given currency and never labels another one', async () => {
+        m.hQuery.mockResolvedValue({ account_type: 'H', currency: 'TWD', balance: '32150', buying_power: '30000' });
+        expect(await api.fetchUsBalance(H, 'TWD')).toEqual({ account_type: 'H', currency: 'TWD', balance: '32150', buying_power: '30000' });
+        expect(m.hQuery).toHaveBeenLastCalledWith('/api/v1/portfolio/account_balance', H, { currency: 'TWD' });
+        // 回應沒帶幣別：用查詢的幣別，台幣金額不會標成 USD
+        m.hQuery.mockResolvedValue({ account_type: 'H', balance: '1', buying_power: '1' });
+        expect((await api.fetchUsBalance(H, 'TWD'))!.currency).toBe('TWD');
+    });
+
+    it('400 INVALID_CURRENCY means the account has no such currency: null, not an error', async () => {
+        m.hQuery.mockRejectedValue(Object.assign(new Error('400 GTRADE error: INVALID_CURRENCY: not supported'), { status: 400 }));
+        expect(await api.fetchUsBalance(H, 'TWD')).toBeNull();
+    });
+
+    it('an answer in another currency is not this currency: null', async () => {
+        m.hQuery.mockResolvedValue({ account_type: 'H', currency: 'USD', balance: '1000', buying_power: '800' });
+        expect(await api.fetchUsBalance(H, 'TWD')).toBeNull();
+        expect(await api.fetchUsBalance(H, 'USD')).toMatchObject({ currency: 'USD', balance: '1000' });
+    });
+
+    it('every other failure is still thrown', async () => {
+        for (const message of ['502 UPSTREAM_ERROR: failed', '502 INVALID_CURRENCY', '500 Internal Server Error', '503 down', '400 INVALID_REGION', 'Failed to fetch', '查詢期間伺服器模式已變更，已丟棄回應；請重新更新']) {
+            m.hQuery.mockRejectedValue(new Error(message));
+            await expect(api.fetchUsBalance(H, 'TWD')).rejects.toThrow(message);
+        }
+        m.hQuery.mockResolvedValue({});
+        await expect(api.fetchUsBalance(H, 'TWD')).rejects.toThrow('格式不符');
+    });
+});
+
 describe('normalization', () => {
     it('computes the held amount as balance − buying_power in decimals', () => {
         const b = api.normalizeBalance({ account_type: 'H', currency: 'USD', balance: '10000.10', buying_power: 7500.05 })!;
@@ -59,6 +90,13 @@ describe('normalization', () => {
         ]);
         expect(rows.map(r => r.net_amount)).toEqual(['512.25', '-1100.5']);
     });
+
+    it('keeps each settlement currency and never guesses a missing one (#745)', () => {
+        const row = { trade_date: '2026-12-24', settlement_date: '2026-12-28', net_amount: '-16258' };
+        const rows = api.normalizeSettlements([{ ...row, currency: 'TWD' }, { ...row, currency: 'USD' }, row, { ...row, currency: null }]);
+        expect(rows.map(r => r.currency)).toEqual(['TWD', 'USD', '', '']);
+        expect(rows[0]!.net_amount).toBe('-16258');
+    });
 });
 
 describe('unavailable service', () => {
@@ -70,5 +108,26 @@ describe('unavailable service', () => {
         expect(api.usAccountErrorText(new Error('503 x'))).toBe('美股帳務服務尚未開放');
         expect(api.usAccountErrorText(new Error('400 INVALID_CURRENCY'))).toBe('幣別不支援');
         expect(api.usAccountErrorText(new Error('502 UPSTREAM_ERROR timeout'))).toContain('暫時無法查詢');
+    });
+});
+
+describe('settlements paused while the broker converts files (#754)', () => {
+    // 伺服器原文：API 錯誤是「狀態碼＋訊息」
+    const paused = new Error('502 系統轉檔，暫停查詢服務');
+
+    it('names the pause for settlements only; other queries keep the original text', () => {
+        expect(api.usSettlementsErrorText(paused)).toBe('券商系統轉檔中，交割款暫停查詢，請稍後再試');
+        expect(api.usAccountErrorText(paused)).toBe('券商美股帳務暫時無法查詢，請稍後再試');
+    });
+
+    it('leaves every other settlements failure as it was', () => {
+        for (const message of ['502 UPSTREAM_ERROR timeout', '503 暫停查詢', '404 Not Found', '400 暫停查詢', '500 Internal Server Error', '400 INVALID_CURRENCY']) {
+            expect(api.usSettlementsErrorText(new Error(message))).toBe(api.usAccountErrorText(new Error(message)));
+        }
+    });
+
+    it('stays a temporary failure, also after the status code is gone', () => {
+        expect(api.usAccountErrorKind(paused)).toBe('temporary');
+        expect(api.usAccountErrorKind(api.usSettlementsErrorText(paused))).toBe('temporary');
     });
 });

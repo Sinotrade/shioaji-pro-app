@@ -18,7 +18,7 @@ import { octypeLabel, quickOrderNote } from '../lib/order-conditions';
 import { accountMatches, CASH_CREDIT, DEFAULT_ORDER_OPTS, normalizeFlashOrderOpts, type FlashOrderOpts, flashAccountKey, isFlashLot, normalizeFlashCredit, resolveFlashAccount, scopedFlashRows, type FlashAccountKeys, type FlashCredit, type FlashLot, type FlashMarket } from '../lib/flash-account';
 import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, useCreditEnquire, type CreditCond } from '../lib/credit-eligibility';
 import { getApiBase } from '../lib/runtime';
-import { captureServerMode } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { collectFills, fifoPosition, hasTwoWayFills, tradingDayStart } from '../lib/futures-fifo';
@@ -31,6 +31,7 @@ import { clickCondition, DEFAULT_PROTECT, DEFAULT_TRIGGER_SEND, dragProblem, fla
 import { protectWarnings, resolveProtectTicks } from '../lib/flash-protect-ticks';
 import type { TriggerValidity } from '../lib/trigger-engine';
 import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadClose, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
+import { stockLegs, trackClose } from '../lib/close-guard';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock } from '../lib/flash-flatten-restore';
 import { FlashProtectStrip } from './flash-protect';
 import {
@@ -554,7 +555,7 @@ function FlashOrderTw({
     const activeAccount = resolved.account;
     // account list not fetched yet (startup / a fresh popout): a saved key
     // is not "unavailable" yet — say so, ordering stays disabled meanwhile
-    const accountsLoading = !accountState.loaded;
+    const accountsLoading = !accountState.loaded || (resolved.following && lastConfirmedMode() === undefined);
     // idempotent — a popout / 閃電全開 tile has no dock or settings dialog
     // that would otherwise fetch the account list (#139)
     useEffect(ensureAccounts, []);
@@ -1815,6 +1816,8 @@ function FlashOrderTw({
                     notify,
                 });
             };
+            // remembered so that 持倉 反 waits for it, and a later refusal is said; changes nothing here
+            const tracked = trackClose(account, contract.target_code || contract.code, action, Math.abs(net), '平倉');
             const stockWatch = () => (stop?.restore.length ? warnIfStillHeld(net, contract.code, { readHeld: () => flashReadHeld(account, codes, false), notify }) : Promise.resolve(false));
             try {
                 // #216 停損停利 first: ended before the close goes out, so no exit can
@@ -1833,11 +1836,13 @@ function FlashOrderTw({
                     return;
                 }
                 let closeId: string | null = null;
+                const send = () => { beforeSend(); tracked.sending(); };
                 if (stock) {
-                    await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
+                    tracked.sent(stockLegs(Math.abs(net), await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend: send, serverMode })));
                 } else {
-                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend, serverMode });
+                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend: send, serverMode });
                     closeId = trade?.order?.id ?? null;
+                    tracked.sent(closeId ? [{ orderId: closeId, units: Math.abs(net), per: 1 }] : undefined);
                 }
                 // quantities in the product's unit (口／張／股), not a count of orders
                 const lots = stop.restore.filter(r => !r.odd).reduce((n, r) => n + r.quantity, 0);
@@ -1861,13 +1866,14 @@ function FlashOrderTw({
                 // 403＝金鑰沒有交易權限，sw 擋下、沒有送出（股票分單已送出一腳時會包成別的錯誤，不在此列）
                 const denied = isNoTradePermissionError(error);
                 const notStarted = !!(error as { mutationNotStarted?: boolean } | null)?.mutationNotStarted || denied;
+                tracked.sent(notStarted || accountChangedBeforeSend(error) ? null : undefined);
                 if (accountChangedBeforeSend(error)) notifyAccountChangedBeforeSend();
                 else if (denied) notify(noTradePermissionNotice('⚡ 平倉'));
                 // 確定一筆都沒送出（例如確認期間伺服器模式變更）：照實說未送出
                 else if (notStarted) notify({ kind: 'err', title: '⚡ 平倉未成立（未送出或被券商拒絕）', body: error instanceof Error ? error.message : String(error) });
                 else {
                     notify({ kind: 'err', title: '⚡ 平倉未完整確認', body: `可能已有部分委託送出或結果未知，請手動核對委託，勿直接重送。${error instanceof Error ? error.message : String(error)}` });
-                    reconcileAfterUnknownOutcome();
+                    reconcileAfterUnknownOutcome(account);
                 }
                 // protections were ended but the close did not go out (or was refused): put them back
                 if (stop && (notStarted || accountChangedBeforeSend(error)) && stop.restore.length) {
@@ -1918,10 +1924,10 @@ function FlashOrderTw({
     const rowCredit = useMemo(() => ({ buy: buyCredit, sell: sellCredit }), [buyCredit, sellCredit]);
     const flashSettings = normalizeChartOrder({ qty, lot }, market);
     const accountLabels = flashAccountLabels(eligible, privacy);
-    const accountShort = resolved.following
-        ? activeAccount ? `跟隨 ${accountLabels.short(activeAccount)}` : accountsLoading ? '帳戶載入中' : '無可用帳戶'
-        : resolved.missing ? (accountsLoading ? '帳戶載入中' : '帳戶不可用')
-        : activeAccount ? accountLabels.short(activeAccount) : '選擇帳戶';
+    const accountPrompt = eligible.length ? '請選擇帳戶' : '無可用帳戶';
+    const accountShort = activeAccount
+        ? resolved.following ? `跟隨 ${accountLabels.short(activeAccount)}` : accountLabels.short(activeAccount)
+        : accountsLoading && !resolved.unset ? '帳戶載入中' : accountPrompt;
     const accountTitle = activeAccount
         ? `${resolved.following ? '跟隨主畫面：' : ''}${accountLabels.long(activeAccount)}`
         : '選擇閃電下單帳戶';
@@ -1974,15 +1980,18 @@ function FlashOrderTw({
                         aria-label="閃電下單帳戶"
                         // 透明 select 蓋住標籤，完整帳號＋戶名的 tooltip 要放在 select 上
                         title={`${accountTitle}\n${resolved.following ? '跟隨主畫面帳戶 — 選擇帳戶後此視窗固定使用該帳戶' : '此視窗固定帳戶，不影響其他視窗與主畫面'}`}
-                        value={resolved.following ? FOLLOW_GLOBAL : resolved.unset ? '' : panelKeys[market]}
+                        value={resolved.following ? FOLLOW_GLOBAL : activeAccount ? String(eligible.indexOf(activeAccount)) : ''}
                         onChange={e => {
                             armedRef.current = false;
                             setArmed(false);
                             const value = e.target.value;
-                            if (value === FOLLOW_GLOBAL ? !followMain : !eligible.some(a => flashAccountKey(a) === value)) return;
                             const next = { ...panelKeys };
-                            if (value === FOLLOW_GLOBAL) delete next[market];
-                            else next[market] = value;
+                            if (value === FOLLOW_GLOBAL && followMain) delete next[market];
+                            else {
+                                const chosen = eligible[Number(value)];
+                                if (!value || !chosen) return;
+                                next[market] = flashAccountKey(chosen);
+                            }
                             // drop the old account right away so nothing queued before
                             // the re-render can still fire with it
                             accountRef.current = undefined;
@@ -1998,11 +2007,11 @@ function FlashOrderTw({
                                       ? `跟隨主畫面 ${accountLabels.long(activeAccount)}`
                                       : accountsLoading
                                         ? '跟隨主畫面（帳戶載入中）'
-                                        : '跟隨主畫面（無可用帳戶）'}
+                                        : accountPrompt}
                             </option>
-                        ) : resolved.unset && <option value=''>請選擇帳戶</option>}
-                        {resolved.missing && <option value={panelKeys[market]}>{accountsLoading ? '帳戶載入中' : '帳戶不可用'}</option>}
-                        {eligible.map(a => <option key={flashAccountKey(a)} value={flashAccountKey(a)}>
+                        ) : resolved.unset && <option value=''>{accountPrompt}</option>}
+                        {resolved.missing && <option value='' disabled>{accountsLoading ? '帳戶載入中' : accountPrompt}</option>}
+                        {eligible.map((a, i) => <option key={flashAccountKey(a)} value={i}>
                             {accountLabels.long(a)}
                         </option>)}
                     </select>

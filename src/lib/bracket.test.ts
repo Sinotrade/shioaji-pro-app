@@ -24,6 +24,7 @@ const m = vi.hoisted(() => ({
     accounts: [] as Account[],
     place: vi.fn(),
     notify: vi.fn(),
+    exitNotify: vi.fn(),
     systemNotify: vi.fn(),
     cached: vi.fn(),
     refreshed: vi.fn(),
@@ -55,7 +56,7 @@ vi.mock('./stream', () => ({
 vi.mock('./account-store', () => ({ getAccountState: () => ({ accounts: m.accounts, selectedFutures: m.accounts.find(a => a.account_type === 'F') ?? null,
     selectedStock: m.accounts.find(a => a.account_type === 'S') ?? null }) }));
 vi.mock('./trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
-vi.mock('./system-notification', () => ({ sendPriceAlertSystemNotification: m.systemNotify }));
+vi.mock('./system-notification', () => ({ sendPriceAlertSystemNotification: m.systemNotify, sendExitProblemSystemNotification: m.exitNotify }));
 vi.mock('./contracts-cache', () => ({ ensureContract: m.ensure, getCachedContract: () => undefined }));
 vi.mock('./quote-ownership', () => ({ retainQuote: () => () => undefined }));
 vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => m.continuous, checkTradeCacheHealth: m.healthCheck, getTradingState: () => ({ positions: m.positions.rows,
@@ -613,6 +614,17 @@ describe('trigger execution (main window only)', () => {
         expect(planOf(other.id).entryClosed).toBe(true);
     });
 
+    it('the rest deleted after a partial fill, listed as Filled, closes the entry too', async () => {
+        const plan = await armed(1);
+        await tick(47000);
+        const listed = cacheTrade('fixture-f1', F1, [{ seq: '000001', quantity: 1 }]);
+        listed.status = { ...listed.status, status: 'Filled', cancel_quantity: 1 };
+        m.cancel.mockResolvedValueOnce(listed);
+        await expect(bracket.cancelRemainingEntry(planOf(plan.id))).resolves.toBe('cancelled');
+        expect(planOf(plan.id).entryClosed).toBe(true);
+        expect(planOf(plan.id).entryCancel).toBeUndefined();
+    });
+
     it('#177: a read-back Cancelled row with fills missing is not final — 刪單待確認, not closed', async () => {
         const plan = await armed(1);
         await tick(47000);
@@ -696,7 +708,9 @@ describe('trigger execution (main window only)', () => {
         await tick(46900);
         expect(m.place).toHaveBeenCalledTimes(1);
         expect(planOf(plan.id).exit?.status).toBe('unknown');
-        expect(m.notify.mock.calls.some(([n]) => n.title === '觸價單結果未知')).toBe(true);
+        const said = m.notify.mock.calls.map(([n]) => n).find(n => n.title === '觸價單結果未知');
+        expect(said.body).toContain('這筆停損可能沒有送出，部位可能沒有保護，請立刻核對委託');
+        expect(m.exitNotify).toHaveBeenCalledWith(expect.any(String), '停損', 'unknown');
         await vi.advanceTimersByTimeAsync(60_000);
         expect(m.place).toHaveBeenCalledTimes(1);
         await bracket.acknowledgeBracketExit(plan.id);
@@ -1125,4 +1139,47 @@ describe('#564 — 20 lots, 12 executed, 8 returned', () => {
             expect(m.place).toHaveBeenCalledTimes(1);
         });
     }
+});
+
+// Production refuses a Cover as a whole: 99QI (the risk ratio after closing one
+// leg), 99Q1 (more than can be closed). Refused = not exited.
+describe('a stop refused by the broker', () => {
+    const refusal = (over: Record<string, unknown> = {}) => {
+        const body = (fCoverNew!.raw as { data: Record<string, { order: object; operation: object }> }).data.FuturesOrder!;
+        return edit(fCoverNew!, { order: { ...body.order, id: 'exit-1' }, operation: { ...body.operation, op_type: 'New', op_code: '99QI', op_msg: '單腳平倉後風險指標低於25%請改價差方式平倉', ...over } });
+    };
+    it.each(['99QI', '99Q1', '99'])('%s: nothing filled, not sent again, and the plan needs attention with the reason', async code => {
+        m.env = 'http://sim.invalid|production';
+        await boot();
+        const plan = await bracket.registerBracket(spec(F1));
+        await flush();
+        await emit(fDeal1!); await emit(fNew1!); await emit(fDeal2!);
+        await tick(47990);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        await emit(refusal({ op_code: code }));
+        expect(engine.getExits()[0]).toMatchObject({ status: 'incomplete', filled: 0, detail: '單腳平倉後風險指標低於25%請改價差方式平倉' });
+        expect(planOf(plan.id).exit).toMatchObject({ status: 'incomplete', filled: 0 });
+        const { needsAttention } = await import('./bracket-core');
+        expect(needsAttention(planOf(plan.id))).toBe(true);
+        // today: the stop and the take are both gone, the position has no protection
+        expect(triggersOf(plan.id)).toEqual([]);
+        await tick(47000);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'err', title: '括號單有未保護部位', body: expect.stringContaining('可能未受保護') }));
+    });
+    it('a stop of its own (no bracket): the trigger is used up and not sent again', async () => {
+        m.env = 'http://sim.invalid|production';
+        await boot();
+        m.positions = { rows: [{ code: 'TXFJ6', direction: 'Buy', quantity: 2, account: F1 }], updatedAt: Date.now(), needsReconcile: false };
+        await engine.addTrigger({ code: 'TXFR1', condition: 'below', price: 48000, action: 'Sell', quantity: 2, kind: 'stop', octype: 'Cover' }, TXF as never);
+        await tick(48100);
+        await tick(47990);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        m.notify.mockClear();
+        await emit(refusal());
+        expect(engine.getExits()[0]).toMatchObject({ status: 'incomplete', filled: 0, detail: expect.stringContaining('風險指標低於25%') });
+        await tick(47000);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect([engine.getTriggers(), m.notify.mock.calls]).toEqual([[], []]);
+    });
 });

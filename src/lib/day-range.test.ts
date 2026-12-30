@@ -29,8 +29,10 @@ describe('全盤開高低：補上同一交易日的夜盤', () => {
     const at = (s: string) => wallClockToUtc(s);
 
     it('夜盤時段：前一個平日 15:00 到隔天 05:00，週一是上週五 15:00 到週六 05:00', () => {
-        expect(nightWindowOf(at('2026-10-21T08:45:00'))).toEqual({ start: at('2026-10-20T15:00:00'), end: at('2026-10-21T05:00:00') });
-        expect(nightWindowOf(at('2026-10-19T08:45:00'))).toEqual({ start: at('2026-10-16T15:00:00'), end: at('2026-10-17T05:00:00') });
+        expect(nightWindowOf(at('2026-10-21T08:45:00'), 15 * 60)).toEqual({ start: at('2026-10-20T15:00:00'), end: at('2026-10-21T05:00:00') });
+        // 黃金、匯率夜盤 17:25 開
+        expect(nightWindowOf(at('2026-10-21T08:45:00'), 17 * 60 + 25)).toEqual({ start: at('2026-10-20T17:25:00'), end: at('2026-10-21T05:00:00') });
+        expect(nightWindowOf(at('2026-10-19T08:45:00'), 15 * 60)).toEqual({ start: at('2026-10-16T15:00:00'), end: at('2026-10-17T05:00:00') });
     });
 
     it('週一日盤取上週五夜盤（含 05:00 那根），日盤與時段外的 K 不算', () => {
@@ -41,7 +43,7 @@ describe('全盤開高低：補上同一交易日的夜盤', () => {
             ['2026-10-17T05:00:00', 47350, 47400, 47200],
             ['2026-10-19T08:46:00', 47500, 47600, 47450],
         ]);
-        expect(nightSessionOhl(k, nightWindowOf(at('2026-10-19T08:45:00')))).toEqual({ open: 47284, high: 47400, low: 47200 });
+        expect(nightSessionOhl(k, nightWindowOf(at('2026-10-19T08:45:00'), 15 * 60))).toEqual({ open: 47284, high: 47400, low: 47200 });
     });
 
     it('冷門合約前一天日盤沒有 K：只取這個交易日的夜盤，不混進更早一段夜盤', () => {
@@ -50,12 +52,12 @@ describe('全盤開高低：補上同一交易日的夜盤', () => {
             ['2026-10-19T22:00:00', 80, 85, 78],
             ['2026-10-20T22:30:00', 60, 61, 59],
         ]);
-        expect(nightSessionOhl(k, nightWindowOf(at('2026-10-21T08:45:00')))).toEqual({ open: 60, high: 61, low: 59 });
+        expect(nightSessionOhl(k, nightWindowOf(at('2026-10-21T08:45:00'), 15 * 60))).toEqual({ open: 60, high: 61, low: 59 });
     });
 
     it('時段內沒有 K（前一個平日放假、或只有日盤）時回傳 undefined，看板照日盤', () => {
         const k = kbars([['2026-10-16T13:45:00', 47000, 47010, 46990], ['2026-10-19T08:46:00', 47500, 47600, 47450]]);
-        expect(nightSessionOhl(k, nightWindowOf(at('2026-10-19T08:45:00')))).toBeUndefined();
+        expect(nightSessionOhl(k, nightWindowOf(at('2026-10-19T08:45:00'), 15 * 60))).toBeUndefined();
     });
 
     it('開盤用夜盤的，最高最低取兩段極值；日盤還沒有值（試撮）時用夜盤的；沒有夜盤時照日盤', () => {
@@ -74,7 +76,7 @@ describe('全盤開高低：補上同一交易日的夜盤', () => {
             ['2026-10-17T05:00:00', 47350, 47400, 47200],
             ['2026-10-19T08:46:00', 47500, 47600, 47450],
         ]);
-        const win = nightWindowOf(at('2026-10-19T08:45:00'));
+        const win = nightWindowOf(at('2026-10-19T08:45:00'), 15 * 60);
         expect(nightSessionOhl({ ...base, Volume: [900, 120, 30, 5000] }, win)).toEqual({ open: 47284, high: 47400, low: 47200, volume: 150 });
         expect(nightSessionOhl(base, win)?.volume).toBeUndefined();
     });

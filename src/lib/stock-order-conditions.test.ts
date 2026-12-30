@@ -24,7 +24,7 @@ it('stock day starts at Taipei midnight, so 15:00 is still today', () => {
 it('keys by account + broker seqno and survives a reload (another window / restarted sidecar with new ids)', () => {
     const now = tpe(10, 10);
     noteStockOrderConditions(acct, { seqno: 'S1', ordno: 'X001' }, { daytrade_short: true }, now);
-    noteStockOrderConditions(acct, { seqno: 'S2' }, { order_cond: 'MarginTrading' }, now);
+    noteStockOrderConditions(acct, { seqno: 'S2', ordno: 'X002' }, { order_cond: 'MarginTrading' }, now);
     resetStockOrderConditionsForTest(); // forget memory, read storage
     expect(stockOrderConditions(acct, { seqno: 'S1', ordno: 'X001' }, now)).toEqual({ cond: 'Cash', daytradeShort: true });
     expect(stockOrderConditions(acct, { seqno: 'S1' }, now)).toEqual({ cond: 'Cash', daytradeShort: true }); // row without ordno yet
@@ -40,6 +40,25 @@ it('a different ordno on the same seqno is another order: unknown', () => {
     expect(stockOrderConditions(acct, { seqno: 'S1', ordno: 'Y999' }, now)).toBeUndefined();
 });
 
+it.each(['00000', '', undefined, 'id-1'])('an order without its ordno yet (%j) is known by its id, never by the seqno alone', ordno => {
+    const now = tpe(10, 10), flags = { cond: 'Cash', daytradeShort: true };
+    noteStockOrderConditions(acct, { id: 'id-1', seqno: 'S1', ordno }, { daytrade_short: true }, now);
+    resetStockOrderConditionsForTest(); // read back from storage
+    expect(stockOrderConditions(acct, { id: 'id-1', seqno: 'S1', ordno: '00000' }, now)).toEqual(flags);
+    expect(stockOrderConditions(acct, { id: 'id-1', seqno: 'S1', ordno: 'X001' }, now)).toEqual(flags); // released
+    // a later order with the same seqno
+    for (const other of ['X002', '00000', 'id-2']) expect(stockOrderConditions(acct, { id: 'id-2', seqno: 'S1', ordno: other }, now)).toBeUndefined();
+    expect(stockOrderConditions(acct, { seqno: 'S1', ordno: 'X002' }, now)).toBeUndefined();
+});
+
+it('a record with an ordno is not taken over by another order that has none yet', () => {
+    const now = tpe(10, 10);
+    noteStockOrderConditions(acct, { id: 'id-1', seqno: 'S1', ordno: 'X001' }, { daytrade_short: true }, now);
+    expect(stockOrderConditions(acct, { id: 'id-2', seqno: 'S1', ordno: '00000' }, now)).toBeUndefined();
+    expect(stockOrderConditions(acct, { id: 'id-1', seqno: 'S1', ordno: '00000' }, now)).toEqual({ cond: 'Cash', daytradeShort: true });
+    expect(stockOrderConditions(acct, { id: 'after-restart', seqno: 'S1', ordno: 'X001' }, now)).toEqual({ cond: 'Cash', daytradeShort: true });
+});
+
 it('does not record an order without a broker seqno', () => {
     noteStockOrderConditions(acct, { seqno: '' }, { daytrade_short: true }, tpe(10, 10));
     expect(store[KEY]).toBeUndefined();
@@ -51,10 +70,10 @@ it('merges with what another window wrote instead of overwriting it', () => {
     noteStockOrderConditions(acct, { seqno: 'main' }, { daytrade_short: true }, now); // this window caches
     // the popout writes its own record straight to storage
     const other = JSON.parse(store[KEY]!);
-    store[KEY] = JSON.stringify({ ...other, 'BR:A1:popout': { cond: 'Cash', daytradeShort: true, at: now / 1000 } });
+    store[KEY] = JSON.stringify({ ...other, 'BR:A1:popout': { cond: 'Cash', daytradeShort: true, at: now / 1000, ordno: 'X009' } });
     noteStockOrderConditions(acct, { seqno: 'main2' }, { daytrade_short: false }, now); // no storage event delivered yet
     expect(Object.keys(JSON.parse(store[KEY]!)).sort()).toEqual(['BR:A1:main', 'BR:A1:main2', 'BR:A1:popout']);
-    expect(stockOrderConditions(acct, { seqno: 'popout' }, now)).toEqual({ cond: 'Cash', daytradeShort: true });
+    expect(stockOrderConditions(acct, { seqno: 'popout', ordno: 'X009' }, now)).toEqual({ cond: 'Cash', daytradeShort: true });
 });
 
 it('a storage event from another window refreshes the cache', () => {
@@ -62,19 +81,19 @@ it('a storage event from another window refreshes the cache', () => {
     vi.stubGlobal('window', { addEventListener: (_: string, l: (e: { key: string | null }) => void) => listeners.push(l) });
     return import('./stock-order-conditions?storage-event' as string).then((mod: typeof import('./stock-order-conditions')) => {
         const now = tpe(10, 10);
-        expect(mod.stockOrderConditions(acct, { seqno: 'p' }, now)).toBeUndefined(); // cached empty
-        store[KEY] = JSON.stringify({ 'BR:A1:p': { cond: 'Cash', daytradeShort: true, at: now / 1000 } });
-        expect(mod.stockOrderConditions(acct, { seqno: 'p' }, now)).toBeUndefined(); // still cached
+        expect(mod.stockOrderConditions(acct, { seqno: 'p', ordno: 'X009' }, now)).toBeUndefined(); // cached empty
+        store[KEY] = JSON.stringify({ 'BR:A1:p': { cond: 'Cash', daytradeShort: true, at: now / 1000, ordno: 'X009' } });
+        expect(mod.stockOrderConditions(acct, { seqno: 'p', ordno: 'X009' }, now)).toBeUndefined(); // still cached
         listeners.forEach(l => l({ key: KEY }));
-        expect(mod.stockOrderConditions(acct, { seqno: 'p' }, now)).toEqual({ cond: 'Cash', daytradeShort: true });
+        expect(mod.stockOrderConditions(acct, { seqno: 'p', ordno: 'X009' }, now)).toEqual({ cond: 'Cash', daytradeShort: true });
     });
 });
 
 // review P3: a window left open overnight
 it('prunes yesterday on read and on write, not only on load', () => {
-    noteStockOrderConditions(acct, { seqno: 'y' }, { daytrade_short: true }, tpe(10, 13));
-    expect(stockOrderConditions(acct, { seqno: 'y' }, tpe(10, 23, 59))).toEqual({ cond: 'Cash', daytradeShort: true });
-    expect(stockOrderConditions(acct, { seqno: 'y' }, tpe(11, 0, 1))).toBeUndefined(); // same window, next day
+    noteStockOrderConditions(acct, { seqno: 'y', ordno: 'X009' }, { daytrade_short: true }, tpe(10, 13));
+    expect(stockOrderConditions(acct, { seqno: 'y', ordno: 'X009' }, tpe(10, 23, 59))).toEqual({ cond: 'Cash', daytradeShort: true });
+    expect(stockOrderConditions(acct, { seqno: 'y', ordno: 'X009' }, tpe(11, 0, 1))).toBeUndefined(); // same window, next day
     noteStockOrderConditions(acct, { seqno: 't' }, { daytrade_short: false }, tpe(11, 9));
     expect(Object.keys(JSON.parse(store[KEY]!))).toEqual(['BR:A1:t']);
 });

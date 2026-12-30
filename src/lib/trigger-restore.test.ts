@@ -422,10 +422,13 @@ describe('restore confirmation (#144)', () => {
         expect(engine.getExits()).toHaveLength(0);
         expect(m.notify.mock.calls.some(([n]) => n.title === '觸價單未送出（仍待確認）'
             && n.body.includes('目前價 48100'))).toBe(true);
+        // the card keeps the reason until the next try
+        expect(engine.getSendRefusals()[id]?.reason).toContain('目前價 48100');
         await engine.resolvePendingTrigger(id, 'send', { allowUnpast: true });
         await flush();
         expect(m.place).toHaveBeenCalledTimes(2);
         expect(engine.getTriggers()).toHaveLength(0);
+        expect(engine.getSendRefusals()).toEqual({});
     });
 
     it('switching back to the trigger\'s environment is a restore', async () => {

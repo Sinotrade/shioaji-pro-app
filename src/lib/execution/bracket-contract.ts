@@ -192,10 +192,10 @@ const HELD_WHY: Record<string, string> = {
     disconnect: '行情中斷期間已穿價',
     env: '不在這個環境期間已穿價',
     resume: '暫停期間已穿價',
-    unknownNotSent: '已確認前一次沒有送出',
+    unknownNotSent: '前一次送出結果不明，委託清單找不到',
 };
 /** Notices whose detail may be the server's or the broker's own words. */
-const OUTSIDE_TEXT = new Set(['notSent', 'unknown', 'ledger.failed', 'partition.failed']);
+const OUTSIDE_TEXT = new Set(['notSent', 'unknown', 'unconfirmed', 'ledger.failed', 'partition.failed']);
 
 /** 「entry @38528」「stop restart @38528」「take x2 after the other exit
  * ended」 are engine notes: the leg and its price in Chinese. */

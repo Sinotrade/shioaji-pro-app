@@ -7,19 +7,20 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
-const m = vi.hoisted(() => ({ selected: 'A', confirm: vi.fn(), future: vi.fn(), stock: vi.fn(), confirmOn: true, dropped: false }));
+const m = vi.hoisted(() => ({ real: false, fetch: vi.fn(), selected: 'A', confirm: vi.fn(), future: vi.fn(), stock: vi.fn(), confirmOn: true, dropped: false }));
 const h = vi.hoisted(() => {
     const accounts = ['A', 'B'].map(id => ({ account_type: 'F', broker_id: 'BR', account_id: `99887766${id}`, signed: true, person_id: '', username: '' }));
     return { accounts };
 });
 const accounts = h.accounts as Account[];
-vi.mock('../lib/account-store', () => {
-    const state = () => ({ accounts: m.dropped ? h.accounts.filter(a => !a.account_id.endsWith(m.selected)) : h.accounts, selectedStock: null, selectedFutures: h.accounts.find(a => a.account_id.endsWith(m.selected)) ?? null, loaded: true });
-    return { useAccounts: state, getAccountState: state, selectAccount: vi.fn(), subscribeAccounts: () => () => {} };
+vi.mock('../lib/account-store', async (original) => {
+    const store = await original<typeof import('../lib/account-store')>();
+    const state = () => ({ accounts: m.selected === 'gone' ? h.accounts.slice(0, 1) : m.dropped ? h.accounts.filter(a => !a.account_id.endsWith(m.selected)) : h.accounts, selectedStock: null, selectedFutures: h.accounts.find(a => a.account_id.endsWith(m.selected)) ?? null, loaded: true });
+    return { ...store, useAccounts: () => m.real ? store.useAccounts() : state(), getAccountState: () => m.real ? store.getAccountState() : state() };
 });
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: m.confirmOn }) }));
-vi.mock('../lib/shioaji', () => ({ isUsContract: (c: { region?: string } | null | undefined) => c?.region === 'US', fetchInfo: () => new Promise(() => undefined), placeFuturesOrder: m.future, placeStockOrder: m.stock }));
+vi.mock('../lib/shioaji', () => ({ fetchAccounts: m.fetch, isUsContract: (c: { region?: string } | null | undefined) => c?.region === 'US', fetchInfo: () => new Promise(() => undefined), placeFuturesOrder: m.future, placeStockOrder: m.stock }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../lib/bracket', () => ({ ensureBracketHost: vi.fn(), registerBracket: vi.fn(), registrationFailureText: String, validateBracketRequest: () => null }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => null }));
@@ -42,6 +43,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    m.real = false;
     m.selected = 'A'; m.confirmOn = true; m.dropped = false;
     forgetServerInfo('');
     h.accounts.forEach(a => { a.signed = true; });
@@ -55,6 +57,27 @@ const armAndSend = async () => {
     await act(async () => { await exec().props.onClick(); });
     await act(async () => { await exec().props.onClick(); });
 };
+
+it('shows loading while the real store waits for /info to choose between modes (#762)', async () => {
+    m.real = true;
+    const rows = accounts.map(a => ({ ...a, person_id: 'A123456789' }));
+    const { hashPerson } = await import('../lib/server-adoption');
+    const owner = await hashPerson(rows[0]!.person_id);
+    const saved = JSON.stringify({ byLogin: {
+        [owner + ':true']: { futures: 'BR-99887766A' },
+        [owner + ':false']: { futures: 'BR-99887766B' },
+    } });
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'sj-pro-accounts-selected' ? saved : null, setItem: vi.fn() });
+    const store = await import('../lib/account-store');
+    m.fetch.mockResolvedValue(rows);
+    await store.refreshAccounts();
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    expect(text(view.root)).toContain('帳戶載入中');
+    expect(text(view.root)).not.toContain('請選擇帳戶');
+    await act(async () => { observeServerInfo(beginServerInfoRequest(), { simulation: false } as never); });
+    expect(store.accountFor('F')).toBe(rows[1]);
+    expect(text(view.root)).not.toContain('帳戶載入中');
+});
 
 it('sends with the account captured before confirmation and shows it in the dialog', async () => {
     await armAndSend();
@@ -214,4 +237,40 @@ it('refuses when the quantity is changed while the mode is being asked', async (
     await act(async () => { answered(); await sending; });
     expect(m.future).not.toHaveBeenCalled();
     expect(feedback()).toContain('委託內容已變更');
+});
+
+it('keeps the account menu available with one remaining choice and disables sending (#762)', async () => {
+    observeServerInfo(beginServerInfoRequest(), { simulation: false } as import('../lib/shioaji').ServerInfo);
+    m.selected = 'gone';
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    const prompts = view.root.findAllByType('button').filter(b => text(b).includes('請選擇帳戶'));
+    expect(prompts.some(b => b.props.disabled)).toBe(true);
+    await act(async () => { prompts.find(b => !b.props.disabled)!.props.onClick(); });
+    expect(view.root.findAllByType('button').some(b => text(b).includes('[期]'))).toBe(true);
+});
+
+it('follows the real store through loss of eligibility, no candidates and recovery (#762)', async () => {
+    m.real = true;
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+    const store = await import('../lib/account-store');
+    observeServerInfo(beginServerInfoRequest(), { simulation: false } as never);
+    const read = async (rows: Account[]) => {
+        m.fetch.mockResolvedValue(rows);
+        await act(async () => { await store.refreshAccounts(); });
+    };
+    const a = accounts[0]!, b = accounts[1]!;
+    await read([a, b]);
+    store.selectAccount(b);
+    await act(async () => { view = create(createElement(OrderTicket, { contract, onPlaced: vi.fn() })); });
+    expect(exec().props.disabled).toBe(false);
+    await read([a, { ...b, signed: false }]);
+    expect(store.accountFor('F')).toBeUndefined();
+    const disabled = (label: string) => view.root.findAllByType('button').some(b => text(b) === label && b.props.disabled);
+    expect(disabled('請選擇帳戶')).toBe(true);
+    await read([{ ...a, signed: false }]);
+    expect(disabled('無可用帳戶')).toBe(true);
+    await read([a, b]);
+    expect(store.accountFor('F')).toBe(b);
+    expect(exec().props.disabled).toBe(false);
+    expect(m.future).not.toHaveBeenCalled();
 });

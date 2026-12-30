@@ -9,6 +9,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, searchForWorkspaceRoot } from 'vite';
 import { configDefaults } from 'vitest/config';
 import { etfMetadataProxyPlugin } from './scripts/dev-etf-proxy';
+import { isolatedWorkerPlugin } from './scripts/isolated-worker-plugin';
 
 // closed-source modules (AI Agent, future tiered features) live in the
 // private repo, checked out into ./modules on desktop builds; open-source
@@ -121,7 +122,7 @@ export default defineConfig(({ mode, command }) => {
                     .trim(),
             ),
         },
-        plugins: [vanillaExtractPlugin(), react(), etfMetadataProxyPlugin()],
+        plugins: [isolatedWorkerPlugin(), vanillaExtractPlugin(), react(), etfMetadataProxyPlugin()],
         test: {
             setupFiles: ['./src/test/offline-shioaji-data.ts'],
             // The desktop overlay is mirrored here for Tauri dev/CI, but its

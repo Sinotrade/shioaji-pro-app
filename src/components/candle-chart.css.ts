@@ -348,6 +348,24 @@ export const legendNote = style({
     color: vars.color.mutedForeground,
 });
 
+// 自訂指標算不出來：原因寫在圖例上，太長就截斷（完整內容在 title）
+export const legendError = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: vars.space[1],
+    minWidth: 0,
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[1],
+    color: vars.color.danger,
+});
+
+export const legendErrorText = style({
+    maxWidth: '22rem',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+});
+
 export const legendMenuBackdrop = style({
     position: 'fixed',
     inset: 0,

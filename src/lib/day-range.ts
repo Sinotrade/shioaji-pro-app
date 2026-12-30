@@ -64,14 +64,15 @@ export function dirVsOpen(v: number | undefined, open: number | undefined): 'up'
 
 // 全盤（日盤＋夜盤）的開高低：有夜盤的期貨、選擇權，交易日從前一個交易日 15:00 的夜盤開始（使用者指定），
 // 日盤的即時成交與快照卻只帶日盤自己的開高低，要補上同一交易日的夜盤。
-// 交易日 dayStart（日盤 08:45，牆鐘秒）的夜盤：前一個平日 15:00 到隔天 05:00（週一是上週五 15:00 到週六 05:00）。
+// 交易日 dayStart（日盤開盤，牆鐘秒）的夜盤：前一個平日 15:00 到隔天 05:00（週一是上週五 15:00 到週六 05:00）。
+// nightOpen：這個商品夜盤幾點開（當日第幾分鐘，futures-hours），匯率、黃金等是 17:25。
 // 用時段框住，不靠「碰到日盤 K 才停」：冷門合約前一天日盤常常沒有 K，會把更早一段夜盤混進來
 // shortcut: 不知道國定假日，前一個平日放假時找不到夜盤（照日盤），要補再接交易日曆
-export function nightWindowOf(dayStart: number): { start: number; end: number } {
+export function nightWindowOf(dayStart: number, nightOpen: number): { start: number; end: number } {
     const day = 86400;
     const d0 = Math.floor(dayStart / day) * day;
     const prev = d0 - (new Date(d0 * 1000).getUTCDay() === 1 ? 3 : 1) * day;
-    return { start: prev + 15 * 3600, end: prev + day + 5 * 3600 };
+    return { start: prev + nightOpen * 60, end: prev + day + 5 * 3600 };
 }
 
 // 1 分 K（label 為分鐘結束，已排序）裡落在夜盤時段（含收盤定盤寬限）的開高低與成交量（口數加總；K 沒帶 Volume 時為 undefined）

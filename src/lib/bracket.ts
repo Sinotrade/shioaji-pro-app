@@ -59,6 +59,7 @@ import {
 import { getApiBase } from './runtime';
 import { getStreamStatus, subscribeStatusStore } from './stream';
 import { notify } from './trade';
+import { cancellationOutcome } from './trade-mutations';
 import {
     acknowledgeExit,
     applyExitTrade,
@@ -818,7 +819,7 @@ async function cancelEntry(id: string): Promise<'cancelled' | 'unconfirmed'> {
         // the read-back-confirmed cancel (#129) closes the entry only when its
         // row is final by the background engine's rule (#177): every lot
         // accounted for, every fill listed
-        const final = trade?.order?.id === plan.orderId && trade.status?.status === 'Cancelled'
+        const final = trade?.order?.id === plan.orderId && cancellationOutcome(trade) === 'confirmed'
             && ['ended', 'filled'].includes(listingRowFinality(trade));
         if (!final) {
             update(id, unconfirmed);

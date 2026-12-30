@@ -61,7 +61,9 @@ export function makeSeries(kind: string): any {
             if (p === 'createPriceLine')
                 return (o: Record<string, any>) => {
                     s.priceLines.push(o);
-                    return chain();
+                    return new Proxy(chain(), {
+                        get: (t, q) => (q === 'applyOptions' ? (next: Record<string, any>) => Object.assign(o, next) : t[q]),
+                    });
                 };
             return chain();
         },
@@ -74,7 +76,11 @@ export function makeChart(): any {
         {
             get: (_t, p) => {
                 if (p === 'addSeries')
-                    return (type: { kind: string }) => makeSeries(type.kind);
+                    return (type: { kind: string }, options?: Record<string, any>) => {
+                        const series = makeSeries(type.kind);
+                        series.applyOptions({ ...options });
+                        return series;
+                    };
                 if (p === 'subscribeCrosshairMove')
                     return (fn: (param: any) => void) => {
                         crosshairHandlers.push(fn);

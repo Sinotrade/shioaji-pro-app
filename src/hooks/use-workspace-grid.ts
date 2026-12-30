@@ -1,5 +1,7 @@
 import { useCallback, useMemo, useState, type RefObject } from 'react';
 import type { Layout, LayoutItem } from 'react-grid-layout';
+import { verticalCompactor } from 'react-grid-layout/core';
+import { resizeCompactor } from '../lib/grid-resize';
 import { GRID_LEGACY_COLS, type Workspace } from '../lib/workspace';
 import { desktopGridLayout, fillRowHeight, GRID_ROW_HEIGHT, gridDensity, NARROW_GRID_WIDTH, normalizeGridLayout, projectNarrowGridLayout, sameGridGeometry, storeGridLayout } from '../lib/workspace-grid';
 
@@ -46,6 +48,11 @@ export function useWorkspaceGrid({ workspace, workspaceRef, width, height, updat
     // 拖曳／縮放期間固定列高：底部變動不會讓整個版面跟著伸縮
     const rowHeight = activeFrame?.rowHeight
         ?? (workspace.fillHeight === true && !projected ? fillRowHeight(normalizedGridLayout, height, workspace.blocks) : GRID_ROW_HEIGHT);
+    // 拉寬面板時右邊的面板往右讓位；拖曳與其他時候照 react-grid-layout 原本的垂直排列
+    const compactor = useMemo(
+        () => activeFrame?.kind === 'resize' ? resizeCompactor(activeFrame.renderLayout, activeFrame.id) : verticalCompactor,
+        [activeFrame],
+    );
     const persistGridLayout = useCallback((next: Layout, coordinateDensity: number) => {
         // Preserve panel writes made in the same commit, not the render's older workspace.
         const current = workspaceRef.current;
@@ -69,6 +76,7 @@ export function useWorkspaceGrid({ workspace, workspaceRef, width, height, updat
         else setResync(count => count + 1);
     }, [gesture, workspaceRef, persistGridLayout]);
     const gridProps = useMemo(() => ({
+        compactor,
         onLayoutChange,
         onDragStart: (next: Layout, _old: LayoutItem | null, item: LayoutItem | null) => startGesture('drag', next, item),
         onResizeStart: (next: Layout, _old: LayoutItem | null, item: LayoutItem | null) => startGesture('resize', next, item),
@@ -76,6 +84,6 @@ export function useWorkspaceGrid({ workspace, workspaceRef, width, height, updat
         onResizeStop: (next: Layout, _old: LayoutItem | null, item: LayoutItem | null) => stopGesture('resize', next, item),
         dragConfig: { enabled: !projected, handle: '.drag-handle', cancel: 'button, input, select' },
         resizeConfig: { enabled: !projected },
-    }), [onLayoutChange, startGesture, stopGesture, projected]);
+    }), [compactor, onLayoutChange, startGesture, stopGesture, projected]);
     return { renderLayout, renderCols, renderWidth, rowHeight, density, gridProps };
 }

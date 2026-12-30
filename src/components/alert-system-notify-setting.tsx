@@ -15,7 +15,7 @@ import * as styles from './conditional-panel.css';
 
 export const ALERT_SYSTEM_NOTIFY_TEXT = {
     name: '到價警示系統通知',
-    hint: '到價警示觸發時，另外發一則系統通知（App 不在前景也看得到）；只顯示商品、條件、現價與時間',
+    hint: '到價警示觸發時，另外發一則系統通知（App 不在前景也看得到）；只顯示商品、條件、現價與時間。停損停利結果不明或未送出時一律會發，不受這個開關影響',
     desktopOnly: '只在桌面版提供',
     denied: '系統已關閉 Shioaji Pro 的通知。請到 系統設定 › 通知 › Shioaji Pro 允許後，再開啟這個選項。',
     notGranted: '尚未取得系統通知權限，沒有開啟。',

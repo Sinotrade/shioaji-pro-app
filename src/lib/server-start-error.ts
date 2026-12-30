@@ -5,6 +5,7 @@
 // (SIDECAR_ERROR_MARKER + JSON) for an unusable bundled binary; everything
 // else is read from the sidecar's start log.
 
+import { maskLogIdentifiers } from './log-identifiers';
 import { diagnoseOutput, LOGIN_LIMITED_RE, LOGIN_LIMITED_TEXT } from './server-diagnostics';
 
 /** Prefix of the native machine-readable error line (bundled_bin.rs). */
@@ -37,15 +38,13 @@ const LAST_LINES = 6;
 // The native log writer already masks the launch's secrets; this is a second
 // net for anything shaped like a credential that reaches the screen.
 const SECRET_ASSIGN_RE =
-    /([A-Za-z0-9_-]*(?:api[_-]?key|sec(?:ret)?[_-]?key|secret|passw(?:or)?d|passwd|token))(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi;
-const BEARER_RE = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/g;
-const PERSON_ID_RE = /\b[A-Z][12]\d{8}\b/g;
+    /\b([A-Za-z0-9_-]{0,64}(?:api[_-]?key|sec(?:ret)?[_-]?key|secret|passw(?:or)?d|passwd|token))([ \t]*[:=][ \t]*)("[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi;
+const BEARER_RE = /\b(Bearer)[ \t]+[A-Za-z0-9._~+/=-]+/g;
 
 export function redactLogLine(line: string): string {
-    return line
+    return maskLogIdentifiers(line
         .replace(SECRET_ASSIGN_RE, '$1$2***')
-        .replace(BEARER_RE, '$1 ***')
-        .replace(PERSON_ID_RE, '**********');
+        .replace(BEARER_RE, '$1 ***'));
 }
 
 /** The last few meaningful log lines, redacted. */

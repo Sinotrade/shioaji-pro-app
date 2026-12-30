@@ -102,6 +102,7 @@ import * as styles from './settings-dialog.css';
 import { fmtInt, fmtNum, fmtSigned } from '../lib/utils/format';
 import { setNumberGrouping, useNumberGrouping } from '../lib/number-format-prefs';
 import { Switch, Segmented } from '../ui';
+import { ApprovalTimeSetting } from './approval-time-setting';
 import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
 
 const MODE_OPTIONS: { key: ThemeMode; label: string }[] = [
@@ -831,10 +832,11 @@ function AgentSection() {
             </div>
             <span className={hud.emptyHint}>
                 正式環境的逐筆確認固定由獨立的原生核可視窗確認，無法關閉；
-                正式 Auto 首筆需在原生視窗授權本次 runtime 與帳戶，停止或
-                切換後失效。每次 App 重啟都會恢復為「逐筆確認」。此安全邊界與
+                正式環境每次啟動 Agent，第一筆 Auto 委託都要在確認視窗按核准；
+                Agent 停止、連線中斷、切換環境或帳戶後要再按一次。每次 App 重啟都會恢復為「逐筆確認」。此安全邊界與
                 「手動下單確認」（設定 → 風控）互相獨立。
             </span>
+            <ApprovalTimeSetting />
             {busy && (
                 <span className={hud.emptyHint}>
                     切換中…（若需重啟伺服器約 10–60 秒）

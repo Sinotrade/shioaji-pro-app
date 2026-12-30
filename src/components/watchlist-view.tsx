@@ -5,7 +5,7 @@ import {
 import { useRef, useState, type ComponentProps } from 'react';
 import { Collapsible, RadioGroup, Dialog, Menu, Segmented, Switch, Tooltip } from '../ui';
 import { labels, optionalColumns, quoteColumns, type Column, type Priority, type RowMode } from '../lib/watchlist-layout';
-import { saveView, defaultConfig, type ViewMode, type WatchPrefs } from '../lib/watchlist-prefs';
+import { resetView, savedConfig, saveView, type ViewMode, type WatchPrefs } from '../lib/watchlist-prefs';
 import { button, icon, iconButton, input, radio, radioItem, tag } from './controls.css';
 import * as css from './watchlist.css';
 
@@ -154,12 +154,12 @@ export function ViewMenu({ id, prefs, settings, setSettings }: {
     const { mode, config, primary, logo } = prefs;
     const [Glyph, title] = modes[mode];
     const [all, setAll] = useState(false);
-    const change: Change = patch => saveView(id, mode, { ...config, ...patch }, all);
+    const change: Change = patch => saveView(id, mode, { ...savedConfig(id, all), ...patch }, all);
     const scope = (applyAll: boolean) => {
         setAll(applyAll);
-        saveView(id, mode, config, applyAll);
+        saveView(id, mode, savedConfig(id, applyAll), applyAll);
     };
-    const reset = () => saveView(id, 'list', defaultConfig, all);
+    const reset = () => resetView(id, all, prefs.defaults);
     const first = <div className={css.setting}>第一行
         <Segmented label="第一行" value={primary} onChange={primary => change({ primary })}
             options={[{ value: 'auto', label: '自動' }, { value: 'name', label: '名稱' }, { value: 'code', label: '代碼' }]} />
@@ -173,7 +173,7 @@ export function ViewMenu({ id, prefs, settings, setSettings }: {
         <Menu label="呈現方式" triggerLabel={`呈現方式：${title}`} tooltip triggerClassName={iconButton()}
             trigger={<Glyph className={icon.sm} aria-hidden />} disabled={!id} align="end"
             groups={[
-                { label: '呈現方式', value: mode, onChange: value => saveView(id, value as RowMode, config, all),
+                { label: '呈現方式', value: mode, onChange: value => saveView(id, value as RowMode, savedConfig(id, all), all),
                     radios: available.map(value => ({
                         value, label: modes[value][1], description: modes[value][2], icon: <Thumbnail mode={value} />,
                     })) },
@@ -196,7 +196,7 @@ export function ViewMenu({ id, prefs, settings, setSettings }: {
             {first}
             <div className={css.help}>自動時，美股先顯示代碼，其他商品先顯示名稱。</div>
             {(mode === 'list' || compact) && <>
-                <Toggle label="公司標誌" checked={compact ? config.compactLogo : logo}
+                <Toggle label="商品標誌" checked={compact ? config.compactLogo : logo}
                     onChange={value => change(compact ? { compactLogo: value } : { logo: value })} />
                 {!compact && logo && size}
                 <Toggle label="走勢線" checked={compact ? config.compactSpark : config.spark}
@@ -205,7 +205,7 @@ export function ViewMenu({ id, prefs, settings, setSettings }: {
                 <Columns choices={optionalColumns} columns={compact ? config.compactColumns : config.columns}
                     onChange={columns => change(compact ? { compactColumns: columns } : { columns })} />
             </>}
-            {mode === 'big' && <Toggle label="公司標誌" checked={logo} onChange={logo => change({ logo })} />}
+            {mode === 'big' && <Toggle label="商品標誌" checked={logo} onChange={logo => change({ logo })} />}
             {mode === 'big' && <Toggle label="顯示漲跌金額" checked={config.bigChange} onChange={bigChange => change({ bigChange })} />}
             {mode === 'expanded' && <>
                 <div className={css.setting}>第二行欄位</div>
