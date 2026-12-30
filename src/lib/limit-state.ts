@@ -14,6 +14,7 @@ import { futuresHours } from './futures-hours';
 import type { ContractInfo } from './types/contract';
 import { marketTime } from './display-book';
 import type { Snapshot, SseBidAsk, SseTick } from './types/market';
+import { fmtPrice } from './utils/format';
 import { tickDecimals, tickSizeFor } from './utils/ticksize';
 
 export type LimitState = 'up' | 'down' | null;
@@ -73,6 +74,14 @@ export function nextSessionValuesChange(c: DatedContract, now = Date.now()): num
 export function sessionLimits(c: DatedContract & Partial<Pick<ContractInfo, 'limit_up' | 'limit_down'>>, now = Date.now()): { up: number; down: number } {
     if (!sessionValuesKnown(c, now)) return { up: 0, down: 0 };
     return { up: Number(c.limit_up) || 0, down: Number(c.limit_down) || 0 };
+}
+
+/** 不會成交的價位的原因（null＝沒有；不知道漲跌停就不擋）。期貨選擇權盤中會放寬漲跌停，只擋放寬後也到不了的 */
+export function limitProblem(c: Parameters<typeof sessionLimits>[0] & Partial<Pick<ContractInfo, 'reference'>>, price: number, now = Date.now()): string | null {
+    if (c.security_type === 'FUT' || c.security_type === 'OPT') return beyondWidenedLimits(c, price, now) ? `離參考價 ${fmtPrice(c.reference)} 太遠` : null;
+    const { up, down } = sessionLimits(c, now);
+    if (up && price > up) return `超出漲停價 ${fmtPrice(up)}`;
+    return down && price < down ? `超出跌停價 ${fmtPrice(down)}` : null;
 }
 
 /** 這個時段的參考價；沒有或不知道是 null */

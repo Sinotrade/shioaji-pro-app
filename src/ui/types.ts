@@ -621,6 +621,8 @@ export interface TooltipProps {
 /** @example <ContextMenu label='商品操作' groups={groups}><div tabIndex={0}>商品</div></ContextMenu> */
 export interface ContextMenuProps extends Pick<MenuProps, 'groups' | 'label' | 'disabled'> {
     children: ReactElement;
+    /** 要打開時（右鍵或觸控長按）呼叫；回傳 false 就不開 */
+    onBeforeOpen?: () => boolean;
 }
 
 /** @example <ConfirmDialog open={open} title='刪除清單' confirm='確認刪除' onConfirm={remove} onClose={close}>無法復原。</ConfirmDialog> */

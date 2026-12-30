@@ -24,12 +24,9 @@ import { ORDER_INPUT_CHANGED_MESSAGE } from '../lib/order-account';
 import { collectFills, fifoPosition, hasTwoWayFills, tradingDayStart } from '../lib/futures-fifo';
 import { Ban, ChevronDown, Crosshair, Locate, LocateFixed, Lock, Settings, ShieldCheck, Zap } from 'lucide-react';
 import { useFlashLadder } from '../hooks/use-flash-ladder';
-import { dayEnd, sessionEnd } from '../lib/conditional/session';
-import { getConditionalSettings } from '../lib/conditional/settings';
-import { clickCondition, DEFAULT_PROTECT, DEFAULT_TRIGGER_SEND, dragProblem, flashProtectPlan, flashProtectText, PCT_PRICE_LOCKED, positionEffect,
+import { clickCondition, DEFAULT_PROTECT, DEFAULT_TRIGGER_SEND, defaultValidity, dragProblem, flashProtectPlan, flashProtectText, PCT_PRICE_LOCKED, positionEffect,
     protectConditionProblem, protectEffect, triggerConditionProblem, triggerIntent, triggerKind, triggerSendOf, triggerSendText, type LadderMark } from '../lib/flash-trigger';
 import { protectWarnings, resolveProtectTicks } from '../lib/flash-protect-ticks';
-import type { TriggerValidity } from '../lib/trigger-engine';
 import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadClose, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
 import { stockLegs, trackClose } from '../lib/close-guard';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock } from '../lib/flash-flatten-restore';
@@ -129,13 +126,6 @@ const REVERSE_TEXT = '自動停損停利開啟時不送反手單（數量大於�
 const NO_MARKS: LadderMark[] = [];
 const NO_TRADES: Trade[] = [];
 const NO_POSITIONS: AccountedPosition[] = [];
-
-/** 觸價單的預設有效期：條件單設定的「本盤／今日」 */
-function defaultValidity(futures: boolean, now = Date.now()): TriggerValidity {
-    const market = futures ? 'futures' : 'stock';
-    const type = getConditionalSettings().defaultValidity;
-    return { type, until: type === 'session' ? sessionEnd(now, market) : dayEnd(now, market) };
-}
 
 /** Marks of one side and price, grouped as the ladder shows them. */
 interface MarkGroup {
