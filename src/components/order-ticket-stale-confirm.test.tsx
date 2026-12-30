@@ -8,10 +8,11 @@ import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
 import type { ServerInfo } from '../lib/shioaji';
 
-const m = vi.hoisted(() => ({ accounts: vi.fn(), info: vi.fn(), stock: vi.fn(), futures: vi.fn() }));
+const m = vi.hoisted(() => ({ accounts: vi.fn(), info: vi.fn(), stock: vi.fn(), futures: vi.fn(), bracketHost: vi.fn(), bracket: vi.fn() }));
 vi.mock('../lib/shioaji', () => ({ fetchAccounts: m.accounts, fetchInfo: m.info, placeStockOrder: m.stock, placeFuturesOrder: m.futures, isUsContract: () => false }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: false }) }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+vi.mock('../lib/bracket', async original => ({ ...(await original<object>()), ensureBracketHost: m.bracketHost, registerBracket: m.bracket }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => null }));
 vi.mock('./conditional-panel', () => ({ ConditionalBracketCards: () => null }));
 const close = vi.hoisted((): Record<string, string> => ({}));
@@ -228,4 +229,65 @@ it('分倉下單：內容都沒變時照送，確認期間現價更新也不解�
     submit().click();
     await settle();
     expect(sent()).toEqual(['2330 1 張 @ 101，帳戶 1111111']);
+});
+
+const toggleBracket = press(/^(停損停利保護|✓ 成交後自動掛保護)$/);
+const stopAt = (value: string) => type('input[placeholder="停損價"]', value);
+const takeAt = (value: string) => type('input[placeholder="停利價"]', value);
+const protections = () => m.bracket.mock.calls.map(([spec]) => ({ stop: spec.stopPrice, take: spec.takePrice }));
+
+const bracketEdits: Record<string, { fill?: (() => void)[]; change: () => void; then?: (() => void)[]; sends: object[] }> = {
+    打開括號單: { change: toggleBracket, then: [stopAt('95')], sends: [{ stop: 95, take: null }] },
+    關掉括號單: { fill: [toggleBracket, stopAt('95')], change: toggleBracket, sends: [] },
+    改停損價: { fill: [toggleBracket, stopAt('95')], change: stopAt('90'), sends: [{ stop: 90, take: null }] },
+    清空停損價: { fill: [toggleBracket, stopAt('95'), takeAt('110')], change: stopAt(''), sends: [{ stop: null, take: 110 }] },
+    改停利價: { fill: [toggleBracket, takeAt('110')], change: takeAt('130'), sends: [{ stop: null, take: 130 }] },
+};
+
+it.each(Object.keys(bracketEdits))('一般下單：第一下之後%s，不論隔多久按下去都不送出，重新按兩下才照新的送', async what => {
+    const { fill, change, then = [], sends } = bracketEdits[what]!;
+    for (const turns of [0, 1, 2, 3, 4, 5, 30]) {
+        await armed('一般', fill);
+        change();
+        for (let i = 0; i < turns; i += 1) await turn();
+        submit().click();
+        await settle();
+        expect([sent(), protections()], `隔 ${turns} 個 macrotask`).toEqual([[], []]);
+        await remount();
+    }
+    await armed('一般', fill);
+    change();
+    await settle();
+    expect(submit().textContent).toBe('買進下單');
+    for (const step of then) { step(); await settle(); }
+    submit().click();
+    await settle();
+    expect(sent()).toEqual([]);
+    submit().click();
+    await settle();
+    expect(sent()).toEqual(['2330 1 張 @ 100，帳戶 1111111']);
+    expect(protections()).toEqual(sends);
+});
+
+it('一般下單：括號單沒變時照送一次，確認期間現價更新也不解除確認', async () => {
+    await armed('一般', [toggleBracket, stopAt('95'), takeAt('110')]);
+    close[2330] = '101';
+    show({ ...first });
+    await settle();
+    expect(submit().textContent).toMatch(/^確認買進.* 1張 @ 101\.00$/);
+    submit().click();
+    await settle();
+    expect(sent()).toEqual(['2330 1 張 @ 101，帳戶 1111111']);
+    expect(protections()).toEqual([{ stop: 95, take: 110 }]);
+});
+
+it.each(['一般', '括號單'])('%s下單：第一下之後改數量不解除確認，按鈕寫出新數量並照新數量送', async ticket => {
+    await armed('一般', ticket === '括號單' ? [toggleBracket, stopAt('95')] : []);
+    type('input[aria-label^="數量"]', '3')();
+    await settle();
+    expect(submit().textContent).toMatch(/^確認買進.* 3張 @ 100\.00$/);
+    submit().click();
+    await settle();
+    expect(sent()).toEqual(['2330 3 張 @ 100，帳戶 1111111']);
+    expect(m.bracket.mock.calls.map(([spec]) => spec.quantity)).toEqual(ticket === '括號單' ? [3] : []);
 });

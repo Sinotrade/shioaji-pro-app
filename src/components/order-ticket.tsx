@@ -1353,7 +1353,11 @@ function TwOrderTicket({
                                 className={`${styles.seg[bracketOn ? 'on' : 'off']} ${warrantBracketBlock ? styles.segRuleLocked : ''}`}
                                 // 外國標的權證：關著就停用（附原因）；已開著仍可按掉
                                 disabled={!!warrantBracketBlock && !bracketOn}
-                                onClick={() => setBracketOn((b) => !b)}
+                                // 確認鈕沒寫停損停利，改了開關或價格都要重新確認
+                                onClick={() => {
+                                    setBracketOn((b) => !b);
+                                    setArmed(false);
+                                }}
                                 title={warrantBracketBlock ?? '進場成交後自動掛 OCO 停損/停利'}
                                 data-testid='ticket-bracket-toggle'
                             >
@@ -1374,14 +1378,20 @@ function TwOrderTicket({
                                 placeholder='停損價'
                                 value={stopPrice}
                                 inputMode='decimal'
-                                onChange={(e) => setStopPrice(e.target.value)}
+                                onChange={(e) => {
+                                    setStopPrice(e.target.value);
+                                    setArmed(false);
+                                }}
                             />
                             <input
                                 className={styles.bracketInput}
                                 placeholder='停利價'
                                 value={takePrice}
                                 inputMode='decimal'
-                                onChange={(e) => setTakePrice(e.target.value)}
+                                onChange={(e) => {
+                                    setTakePrice(e.target.value);
+                                    setArmed(false);
+                                }}
                             />
                         </div>
                     </div>
