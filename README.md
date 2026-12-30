@@ -16,7 +16,7 @@ it talks directly to your local `shioaji server`.
 clone 下來就能 build 出完整的 Web 版終端。桌面版外殼（Tauri）、
 AI Agent 與策略回測為專屬模組，直接到 Releases 下載安裝檔即可使用。
 
-![Shioaji Pro 標準看盤：左邊自選，中間當日走勢與 K 線，右邊五檔與閃電下單（測試資料）](docs/shot-terminal-dark.png)
+![Shioaji Pro 標準看盤：左邊自選，接著當日走勢、五檔與成交明細，中間 K 線與持倉，右邊閃電下單整欄高（測試資料）](docs/shot-terminal-dark.png)
 
 ## Live Market Intelligence 即時市場情報
 
