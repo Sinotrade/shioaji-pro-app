@@ -1,12 +1,14 @@
 import { retainQuote } from '../lib/quote-ownership';
 // src/components/vol-profile.tsx — 分價量表 + 內外盤比.
-// Aggregates today's history ticks once, then accumulates live ticks.
+// Aggregates today's history ticks (kept in memory, see day-profile.ts), then
+// accumulates live ticks.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { addToProfile, loadDayProfile, tickStamp, type Profile } from '../lib/day-profile';
 import { checkQuoteQuota, EmptyAnswerError, quotaMessage, useReloadAfterQuotaReset } from '../lib/quote-quota';
-import { fetchHistoryTicks } from '../lib/shioaji';
-import { onAnyTick } from '../lib/stream';
+import { onAnyTick, streamConnectionEpoch, subscribeStatusStore } from '../lib/stream';
 import type { ContractBase } from '../lib/types/contract';
+import type { SseTick } from '../lib/types/market';
 import { fmtInt, fmtPrice } from '../lib/utils/format';
 import { dateStrOffset } from '../lib/utils/kbars';
 import * as dock from './bottom-dock.css';
@@ -14,23 +16,13 @@ import * as panel from './panel.css';
 import * as styles from './vol-profile.css';
 import { AsyncStatus } from './async-status';
 
-interface Level {
-    buy: number; // 外盤 (成交在賣方掛單價, tick_type 1)
-    sell: number; // 內盤 (tick_type 2)
+/** 成交屬於哪一天：期貨、選擇權 15:00 起算下一天，過午夜不變 */
+function tickDay(tick: SseTick, isFop: boolean): string {
+    const t = Date.parse(`${tick.date}T${tick.time.slice(0, 8)}Z`) + (isFop ? 9 * 3600_000 : 0);
+    return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : '';
 }
-
-type Profile = Map<number, Level>;
-
-function addTo(profile: Profile, price: number, vol: number, tickType: number) {
-    const lv = profile.get(price) ?? { buy: 0, sell: 0 };
-    if (tickType === 1) lv.buy += vol;
-    else if (tickType === 2) lv.sell += vol;
-    else {
-        lv.buy += vol / 2;
-        lv.sell += vol / 2;
-    }
-    profile.set(price, lv);
-}
+// 換日後等歷史有新的一天再載入
+const NEW_DAY_WAIT_MS = 30_000;
 
 export function VolProfile({ contract }: { contract: ContractBase }) {
     const [version, setVersion] = useState(0);
@@ -41,10 +33,28 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
     const [historyQuota, setHistoryQuota] = useState<string | null>(null); // 流量用完的說明（#650）
     useReloadAfterQuotaReset(historyQuota, () => setRetrySeq(n => n + 1));
 
+    // 斷線期間的成交不會補送：重新連上就再載入一次（只補少的那段）
+    const [connection, setConnection] = useState(streamConnectionEpoch);
+    useEffect(() => subscribeStatusStore(() => {
+        const epoch = streamConnectionEpoch();
+        if (epoch > 0) setConnection(epoch);
+    }), []);
+    const shownRef = useRef<{ contract: ContractBase; profile: Profile } | null>(null);
+    const [daySeq, setDaySeq] = useState(0);
+
     useEffect(() => {
         let cancelled = false;
-        const prof: Profile = new Map();
-        setProfile(prof);
+        // 同一個商品重新載入時，畫面先留著原本的
+        let prof: Profile = shownRef.current?.contract === contract ? shownRef.current.profile : new Map();
+        const show = (next: Profile) => {
+            prof = next;
+            shownRef.current = { contract, profile: next };
+            setProfile(next);
+        };
+        show(prof);
+        // 載入期間的成交先放著，歷史回來再補上歷史沒有的
+        let waiting: SseTick[] | null = [];
+        const add = (tick: SseTick) => addToProfile(prof, Number(tick.close), tick.volume, tick.tick_type);
         setLoading(true);
         setHistoryError(false);
         setHistoryQuota(null);
@@ -60,17 +70,14 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
                 : [dateStrOffset(0)];
             for (const d of dates) {
                 try {
-                    const h = await fetchHistoryTicks(contract, d);
+                    const day = await loadDayProfile(contract, d);
                     successfulDates += 1;
-                    if (h.datetime.length > 0) {
+                    if (cancelled) return;
+                    if (day) {
                         foundTicks = true;
-                        for (let i = 0; i < h.close.length; i++) {
-                            addTo(
-                                prof,
-                                h.close[i] ?? 0,
-                                h.volume[i] ?? 0,
-                                h.tick_type[i] ?? 0,
-                            );
+                        show(day.profile);
+                        if (contract.region !== 'US') {
+                            waiting = waiting!.filter((t) => tickStamp(`${t.date} ${t.time}`) > day.last);
                         }
                         break;
                     }
@@ -78,28 +85,46 @@ export function VolProfile({ contract }: { contract: ContractBase }) {
                     // try next date
                 }
             }
+            if (cancelled) return;
+            waiting!.forEach(add);
+            waiting = null;
+            setVersion((v) => v + 1);
             const quota = !foundTicks && successfulDates > 0 ? await checkQuoteQuota() : 'left';
             if (!cancelled) {
                 setHistoryError(!foundTicks && (successfulDates !== dates.length || quota !== 'left'));
                 setHistoryQuota(quota === 'left' ? null : quotaMessage(new EmptyAnswerError(quota)));
-                setVersion((v) => v + 1);
                 setLoading(false);
             }
         };
         void load();
 
+        let day = '';
+        let newDay: ReturnType<typeof setTimeout> | undefined;
         const releaseQuote = retainQuote(contract, 'Tick');
         const off = onAnyTick((tick) => {
             if (tick.code !== contract.code) return;
-            addTo(prof, Number(tick.close), tick.volume, tick.tick_type);
+            const d = contract.region === 'US' ? '' : tickDay(tick, isFop);
+            if (day && d > day && newDay === undefined) {
+                newDay = setTimeout(() => {
+                    shownRef.current = null;
+                    setDaySeq((n) => n + 1);
+                }, NEW_DAY_WAIT_MS);
+            }
+            day = d;
+            if (waiting) {
+                waiting.push(tick);
+                return;
+            }
+            add(tick);
             setVersion((v) => v + 1);
         });
         return () => {
             cancelled = true;
+            clearTimeout(newDay);
             off();
             releaseQuote();
         };
-    }, [contract, retrySeq]);
+    }, [contract, retrySeq, connection, daySeq]);
 
     const { rows, maxTotal, buySum, sellSum } = useMemo(() => {
         const entries = [...profile.entries()]
