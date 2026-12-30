@@ -73,6 +73,7 @@ import { useHotkeys } from './hooks/use-hotkeys';
 import { ShortcutHelpHost } from './components/shortcuts/shortcut-help';
 import { usePanelShortcuts } from './hooks/use-panel-shortcuts';
 import { trackFocusedPanel } from './lib/shortcuts/guards';
+import { whenPanelShown } from './lib/shortcuts/panels';
 import { useHoldingsSource } from './hooks/use-holdings-source';
 import { useWatchlist } from './hooks/use-watchlist';
 import { isExpiredMember } from './lib/watchlist-expired';
@@ -1442,13 +1443,11 @@ function MainApp() {
     // jump-to-existing-panel from the panel library: scroll the grid cell
     // into view and pulse its outline once
     const scrollToBlock = useCallback((id: string, behavior: ScrollBehavior) => {
-        requestAnimationFrame(() => {
-            const cell = document.querySelector(`[data-block-id="${id}"]`);
-            if (!cell) return;
+        whenPanelShown(id, (cell) => {
             cell.scrollIntoView({ behavior, block: 'center' });
             cell.classList.remove(libraryStyles.blockFlash);
             // restart the animation even when re-triggered back to back
-            void (cell as HTMLElement).offsetWidth;
+            void cell.offsetWidth;
             cell.classList.add(libraryStyles.blockFlash);
             setTimeout(
                 () => cell.classList.remove(libraryStyles.blockFlash),
@@ -1459,24 +1458,22 @@ function MainApp() {
     const locateBlock = useCallback((id: string) => scrollToBlock(id, 'smooth'), [scrollToBlock]);
     // 快捷鍵切面板：直接跳過去。慢慢捲時，武裝中的閃電下單會在游標下移動，點下去的價格就不對
     const jumpToBlock = useCallback((id: string) => scrollToBlock(id, 'instant'), [scrollToBlock]);
+    // 新面板排在版面最下面，常常在畫面外：加完跳過去，才不會以為沒加成功。已經打開的單一面板就跳到那一個
+    const addBlockAndJump = useCallback((type: BlockType) => {
+        const id = addBlock(type) ?? workspace.blocks.find((b) => b.type === type)?.id;
+        if (id) jumpToBlock(id);
+    }, [addBlock, jumpToBlock, workspace]);
     const openWatchChart = useCallback((key: string, alert: boolean) => {
         const id = addBlock('chart', key);
         if (!id) return;
         if (alert) setAlertChart(id);
-        locateBlock(id);
-    }, [addBlock, locateBlock]);
+        jumpToBlock(id);
+    }, [addBlock, jumpToBlock]);
 
     // 「查看條件單管理」 from the order ticket's bracket cards: jump to the
     // panel, or open it (singleton) when the workspace has none
     const openConditionalRef = useRef<() => void>(() => undefined);
-    openConditionalRef.current = () => {
-        const existing = workspace.blocks.find((b) => b.type === 'conditional');
-        if (existing) locateBlock(existing.id);
-        else {
-            const id = addBlock('conditional');
-            if (id) locateBlock(id);
-        }
-    };
+    openConditionalRef.current = () => addBlockAndJump('conditional');
     useEffect(() => {
         const open = () => openConditionalRef.current();
         window.addEventListener(OPEN_CONDITIONAL_PANEL_EVENT, open);
@@ -1975,13 +1972,13 @@ function MainApp() {
                 open={paletteOpen}
                 onClose={() => setPaletteOpen(false)}
                 onJump={jumpToCode}
-                onAddPanel={addBlock}
+                onAddPanel={addBlockAndJump}
             />
             <PanelLibrary
                 open={panelLibraryOpen}
                 onClose={() => setPanelLibraryOpen(false)}
                 blocks={workspace.blocks}
-                onAdd={addBlock}
+                onAdd={addBlockAndJump}
                 onLocate={locateBlock}
                 selectedCode={selectedKey ?? undefined}
             />

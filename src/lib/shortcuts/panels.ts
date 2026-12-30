@@ -73,6 +73,15 @@ export function focusPanel({ type, tab, fallback }: PanelTarget): string | null 
     return cell.dataset.blockId!;
 }
 
+/** 等面板畫出來再處理：剛加的面板要等格線再更新一次才會出現，下一格畫面還找不到。最多找 30 格 */
+export function whenPanelShown(id: string, run: (cell: HTMLElement) => void, tries = 30) {
+    requestAnimationFrame(() => {
+        const cell = document.querySelector<HTMLElement>(`[data-block-id="${id}"]`);
+        if (cell) run(cell);
+        else if (tries > 1) whenPanelShown(id, run, tries - 1);
+    });
+}
+
 /** 目前面板的上一個／下一個分頁（頭尾相接）。等於點那個分頁 */
 export function stepPanelTab(step: 1 | -1) {
     const id = getFocusedPanel()?.id;

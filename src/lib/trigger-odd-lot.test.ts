@@ -82,6 +82,8 @@ const bodies = () => m.notify.mock.calls.map(([n]) => `${(n as { title: string }
 
 beforeEach(() => {
     vi.useFakeTimers();
+    // 固定在盤中：「一分鐘前的先賣」在台北時間剛過午夜時會變成昨天的
+    vi.setSystemTime(new Date('2026-10-08T02:00:00Z')); // Thu 10:00 台北
     vi.stubGlobal('BroadcastChannel', undefined);
     m.accounts = [S1, F1]; m.positions = []; m.positionsAt = null; m.trades = []; m.ordersAt = null; m.ordersReconcile = false;
     for (const f of [m.place, m.notify, m.ensure, m.retain]) f.mockReset();
