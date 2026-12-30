@@ -17,6 +17,7 @@ import { useDisplayBook } from '../hooks/use-display-book';
 import { Crosshair, Link2, Lock, Unlock, Zap } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
+import { useOrderContext } from '../hooks/use-order-context';
 import { useQuery } from '../hooks/use-query';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { useAccounts } from '../lib/account-store';
@@ -46,7 +47,7 @@ import {
     type ManagedComboContract
 } from '../lib/shioaji';
 import { checkOrderAllowed } from '../lib/risk';
-import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode, type AutoSendModePin } from '../lib/auto-send-mode';
 import { assertTradingLive, notify } from '../lib/trade';
@@ -195,13 +196,14 @@ export function ComboTicket() {
     const { selectedFutures } = useAccounts();
     const waitingForMode = lastConfirmedMode() === undefined;
     const accountPrompt = waitingForMode ? '帳戶載入中' : '請選擇帳戶';
-    // 帳戶選擇改變就解除送單武裝（與下單面板一致），避免第二下送到新帳戶
+    // 帳戶選擇或模式（模擬／正式）改變就解除送單武裝（與下單面板一致），避免第二下送到新帳戶或另一個環境
+    const simulation = useServerInfo()?.simulation;
     const selectedFuturesKey = selectedFutures
         ? `${selectedFutures.broker_id}-${selectedFutures.account_id}`
         : '';
     useEffect(() => {
         setArmed(false);
-    }, [selectedFuturesKey]);
+    }, [selectedFuturesKey, simulation]);
     const tradesQuery = useQuery<ComboTrade[]>(
         useCallback(() => fetchComboTrades(), [selectedFutures]),
         `combo-trades:${selectedFutures?.broker_id}:${selectedFutures?.account_id}`, !!selectedFutures,
@@ -428,9 +430,11 @@ export function ComboTicket() {
         } else {
             setPickType(null);
         }
-        // 換組合後淨價回到自動帶入 — 殘留上一組的手動價會誤導
+        // 換組合後淨價回到自動帶入 — 殘留上一組的手動價會誤導；
+        // 確認的是上一組，一起解除
         setPriceTouched(false);
         setPrice('');
+        setArmed(false);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [legKey]);
 
@@ -652,13 +656,19 @@ export function ComboTicket() {
     const inputKey = [legKey, effectiveType, action, qty, orderType, priceTouched ? price : ''].join('|');
     const inputKeyRef = useRef(inputKey);
     inputKeyRef.current = inputKey;
+    // 換腳、帳戶或環境時，上面的 effect 要到下一次畫面更新才解除確認，之前還按得到第二下：
+    // 第一下記住當時的，第二下換過（換走又換回也算）就不送
+    const captureArmed = useOrderContext({ security_type: 'FUT', exchange: 'TAIFEX', code: legKey, target_code: null }, `${selectedFuturesKey}:${simulation}`);
+    const isArmedCurrent = useRef<() => boolean>(() => false);
     const execute = async () => {
         if (!armed) {
+            isArmedCurrent.current = captureArmed();
             setArmed(true);
             return;
         }
         setArmed(false);
         if (!ready) return;
+        const unchanged = isArmedCurrent.current();
         // 淨價可為 0 或負，但空白/非數字不可默默變 0 — LMT 0 在多數
         // 組合是會成交的價位
         const p = Number(price);
@@ -684,7 +694,7 @@ export function ComboTicket() {
             const comboAccountOf = pressedAccount('F');
             await ensureServerMode(sameServerMode);
             const comboAccount = comboAccountOf();
-            if (inputKeyRef.current !== inputKey) throw Object.assign(new Error(ORDER_INPUT_CHANGED_MESSAGE), { mutationNotStarted: true as const });
+            if (!unchanged || inputKeyRef.current !== inputKey) throw Object.assign(new Error(ORDER_INPUT_CHANGED_MESSAGE), { mutationNotStarted: true as const });
             if (!comboAccount) throw new Error('缺少有效的期貨下單帳戶');
             const trade = await placeComboOrder(buildOrderCombo(), {
                 action,
