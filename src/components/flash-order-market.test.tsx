@@ -45,13 +45,15 @@ const fut = { code: 'TXFL6', security_type: 'FUT', exchange: 'TAIFEX', reference
 const S = accounts[0]!;
 
 const text = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : text(c))).join('');
+/** FitVol 的第一個（完整）寫法：盒子 > 尺寸容器 > 各種寫法；空格子只有盒子 */
+const firstFit = (f: ReactTestInstance): string => {
+    const fit = (f.children[0] as ReactTestInstance).children[0] as ReactTestInstance | undefined;
+    return fit ? text(fit.children[0] as ReactTestInstance) : '';
+};
 /** 畫面上的字：量（FitVol）取第一個（完整）寫法，容器查詢只在瀏覽器生效 */
-const shown = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c.replace(' ', ' ') : c.type === FitVol ? text((c.children[0] as ReactTestInstance).children[0] as ReactTestInstance) : shown(c))).join('');
+const shown = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c.replace(' ', ' ') : c.type === FitVol ? firstFit(c) : shown(c))).join('');
 /** 每個量格顯示的完整數字＝FitVol 的第一個寫法（測試環境不跑容器查詢，縮寫與「…」也都在 DOM 裡）；空格子是 '' */
-const vols = (n: ReactTestInstance) => n.findAllByType(FitVol).map(f => {
-    const first = (f.children[0] as ReactTestInstance).children[0];
-    return first === undefined ? '' : text(first as ReactTestInstance);
-});
+const vols = (n: ReactTestInstance) => n.findAllByType(FitVol).map(firstFit);
 const byId = (r: ReactTestRenderer, id: string) => r.root.findAll(n => n.props['data-testid'] === id && typeof n.type === 'string');
 const button = (r: ReactTestRenderer, label: string) => r.root.findAllByType('button').find(b => text(b).includes(label));
 /** 梯子由上到下每一列的價格欄（市價列寫「市價」）；priceCell 是組合樣式，本身就是好幾個 class */

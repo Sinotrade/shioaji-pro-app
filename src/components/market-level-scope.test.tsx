@@ -67,9 +67,9 @@ async function mount(el: ReactElement) {
 }
 const flash = (extra: Record<string, unknown>) => createElement(FlashOrder, { trades: [], positions: [], ...extra } as never);
 /** 量的寫法都在 DOM 裡（容器查詢只在瀏覽器生效）：FitVol 取第一個寫法（寬面板顯示的那個） */
-const firstFit = (fit: ReactTestInstance): string => {
-    const box = fit.children[0] as ReactTestInstance;
-    return box.children.length > 0 ? shown(box.children[0] as ReactTestInstance) : '';
+const firstFit = (f: ReactTestInstance): string => {
+    const fit = (f.children[0] as ReactTestInstance).children[0] as ReactTestInstance | undefined;
+    return fit ? shown(fit.children[0] as ReactTestInstance) : '';
 };
 const shown = (n: ReactTestInstance): string => n.children.map(x => (typeof x === 'string' ? x.replace(' ', ' ') : x.type === FitVol ? firstFit(x) : shown(x))).join('');
 const json = (r: ReactTestRenderer) => JSON.stringify(r.toJSON());

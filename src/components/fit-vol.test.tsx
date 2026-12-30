@@ -11,7 +11,7 @@ const render = (props: Parameters<typeof FitVol>[0]) => {
     act(() => { view = create(createElement(FitVol, props)); });
     return view!.root.children[0] as ReactTestInstance;
 };
-const spans = (box: ReactTestInstance) => box.children as ReactTestInstance[];
+const spans = (box: ReactTestInstance) => (box.children[0] as ReactTestInstance).children as ReactTestInstance[];
 const texts = (box: ReactTestInstance) => spans(box).map(s => s.children.join(''));
 
 beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); });

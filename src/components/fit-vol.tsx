@@ -36,16 +36,18 @@ export function FitVol({ value, align, label, unit, tip: tipText, hug = false, c
         // 多 1px：版面取整後盒子不會比完整數字窄一點點，害完整數字被換掉。
         // 那 1px 用負邊界抵掉（靠右的抵在前面、靠左的抵在後面）：旁邊的字（Σ賣）與價差位置和原本一樣
         <span className={cls} style={hug ? { width: `calc(${cands[0]!.ch}ch + 1px)`, [align === 'end' ? 'marginInlineStart' : 'marginInlineEnd']: '-1px' } : undefined}>
-            {cands.map((c, i) => (
-                <span
-                    key={c.text}
-                    // 寫法 i：盒子放得下它才顯示（fitMin）、放得下前一個就讓給前一個（fitMax）；「…」只有 fitMax
-                    className={[i < last ? styles.fitMin[c.ch] : '', i > 0 ? `${styles.fitMax[cands[i - 1]!.ch]} ${styles.fitAlt}` : ''].filter(Boolean).join(' ')}
-                    title={c.text === full && !NO_CONTAINER_QUERY ? undefined : tip}
-                >
-                    {c.text}
-                </span>
-            ))}
+            <span className={styles.fit}>
+                {cands.map((c, i) => (
+                    <span
+                        key={c.text}
+                        // 寫法 i：盒子放得下它才顯示（fitMin）、放得下前一個就讓給前一個（fitMax）；「…」只有 fitMax
+                        className={[i < last ? styles.fitMin[c.ch] : '', i > 0 ? `${styles.fitMax[cands[i - 1]!.ch]} ${styles.fitAlt}` : ''].filter(Boolean).join(' ')}
+                        title={c.text === full && !NO_CONTAINER_QUERY ? undefined : tip}
+                    >
+                        {c.text}
+                    </span>
+                ))}
+            </span>
         </span>
     );
 }
