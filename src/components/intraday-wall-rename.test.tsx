@@ -9,6 +9,7 @@ vi.mock('../lib/contracts-cache', async (orig) => ({ ...await orig<object>(), en
 
 import { emitListRenamed } from '../lib/watchlist-sync';
 import { IntradayWallPanel } from './intraday-wall';
+import * as wall from './intraday-wall.css';
 
 const list = (id: string, name: string, n: number) => ({
     id, name, contracts: Array.from({ length: n }, (_, i) => ({ code: `${name}${i}`, security_type: 'STK', exchange: 'TSE' })),
@@ -96,4 +97,33 @@ it.each([[404, [['043693', 'STK'], ['043693', 'WRT']]], [503, [['043693', 'STK']
         ? new Promise(() => undefined) : Promise.reject(Object.assign(new Error('failed'), { status })));
     await mount();
     expect(mocks.ensure.mock.calls).toEqual(asked);
+});
+
+it('走勢牆的權證查詢很慢：其他格先顯示，權證留一格載入中，查到再補上，查不到就拿掉（#792）', async () => {
+    const stk = (code: string) => ({ code, security_type: 'STK', exchange: 'TSE' });
+    mocks.lists.mockResolvedValue([{ id: 'a', name: '甲', contracts: [stk('2330'), stk('043693'), stk('03001P'), stk('2317')] }]);
+    const answers = new Map<string, { resolve: (c: unknown) => void; reject: (e: unknown) => void }>();
+    mocks.ensure.mockImplementation((code: string, type: string) => type === 'WRT'
+        ? new Promise((resolve, reject) => { answers.set(code, { resolve, reject }); })
+        : code.startsWith('0') ? Promise.reject(Object.assign(new Error('failed'), { status: 404 })) : Promise.resolve({ ...stk(code), name: code }));
+    await act(async () => { root = create(createElement(IntradayWallPanel, { initialCols: 2, initialRows: 2 })); });
+    const cells = () => root.root.findAll((n) => n.type === 'div' && n.props.className === wall.cell)
+        .map((n) => [n.findByProps({ className: wall.cellCode }).children[0], !n.props.onClick]);
+    expect(cells()).toEqual([['2330', false], ['043693', true], ['03001P', true], ['2317', false]]);
+    await act(async () => { answers.get('043693')!.resolve({ ...stk('043693'), security_type: 'WRT', name: '043693' }); });
+    expect(cells()).toEqual([['2330', false], ['043693', false], ['03001P', true], ['2317', false]]);
+    await act(async () => { answers.get('03001P')!.reject(Object.assign(new Error('failed'), { status: 404 })); });
+    expect(cells()).toEqual([['2330', false], ['043693', false], ['2317', false]]);
+});
+
+it('走勢牆的權證晚回應前切換清單：結果丟掉（#792）', async () => {
+    const stk = (code: string) => ({ code, security_type: 'STK', exchange: 'TSE' });
+    mocks.lists.mockResolvedValue([{ id: 'a', name: '甲', contracts: [stk('043693')] }, { id: 'b', name: '乙', contracts: [stk('2317')] }]);
+    let answer!: (c: unknown) => void;
+    mocks.ensure.mockImplementation((code: string, type: string) => type === 'WRT' ? new Promise((resolve) => { answer = resolve; })
+        : code === '043693' ? Promise.reject(Object.assign(new Error('failed'), { status: 404 })) : Promise.resolve({ ...stk(code), name: code }));
+    await mount('a');
+    await act(async () => { select().props.onChange({ target: { value: 'b' } }); });
+    await act(async () => { answer({ ...stk('043693'), security_type: 'WRT', name: '043693' }); });
+    expect(root.root.findAllByProps({ className: wall.cellCode }).map((n) => n.children[0])).toEqual(['2317']);
 });

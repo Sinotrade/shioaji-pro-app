@@ -45,8 +45,8 @@ import {
     type ServerWatchlist
 } from '../lib/shioaji';
 import { getChartColors, useThemeSettings, themeKey as themeKeyOf, baseMode } from '../lib/theme-store';
-import type { ContractInfo } from '../lib/types/contract';
-import { orWarrant } from '../lib/watchlist-member-type';
+import type { ContractInfo, SecurityType } from '../lib/types/contract';
+import { orWarrant, splitWarrant } from '../lib/watchlist-member-type';
 import { onListRenamed, withListRenamed, type ListRenamed } from '../lib/watchlist-sync';
 import type { KBars, Snapshot } from '../lib/types/market';
 import { fmtPrice } from '../lib/utils/format';
@@ -952,7 +952,8 @@ export function IntradayWallPanel({
     );
     const [layoutOpen, setLayoutOpen] = useState(false);
     const [page, setPage] = useState(0);
-    const [cells, setCells] = useState<ContractInfo[]>([]);
+    // 只有代碼的是還在查的權證
+    const [cells, setCells] = useState<(ContractInfo | string)[]>([]);
     const [snaps, setSnaps] = useState<Map<string, Snapshot>>(new Map());
     const [phase, setPhase] = useState<'boot' | 'ready' | 'error'>('boot');
     const onConfigChangeRef = useRef(onConfigChange);
@@ -1071,9 +1072,17 @@ export function IntradayWallPanel({
         );
         let cancelled = false;
         (async () => {
-            const out: ContractInfo[] = [];
-            await Promise.allSettled(
-                slice.map(async (c) => {
+            const found = new Map<number, ContractInfo>();
+            const waiting = new Set<number>();
+            const jobs = slice.map((c, i) =>
+                splitWarrant(async (onWarrant) => {
+                    const ensure = (type?: SecurityType) => {
+                        if (type === 'WRT') {
+                            waiting.add(i);
+                            onWarrant();
+                        }
+                        return ensureContract(c.code, type ?? undefined);
+                    };
                     // 走共用 contract cache（ensureContract）而非自行
                     // resolve+prime：自選清單已解析過的檔拿到「同一個物
                     // 件」，alias 註冊與行情訂閱（含失敗重試）也在裡面。
@@ -1081,28 +1090,26 @@ export function IntradayWallPanel({
                     // effect（items 版 vs cache 版）會互相覆寫，造成無限
                     // re-render + K 線/走勢圖 kbars 風暴（QA 實測 28 req/s）
                     // 清單存成 STK 的權證查不到股票時改查權證（#792）
-                    const info = await (c.security_type
-                        ? orWarrant(c.code, c.security_type, (type) => ensureContract(c.code, type ?? undefined))
-                        : ensureContract(c.code));
-                    out.push(info);
+                    try {
+                        found.set(i, await (c.security_type
+                            ? orWarrant(c.code, c.security_type, ensure)
+                            : ensure()));
+                    } finally {
+                        waiting.delete(i);
+                    }
                 }),
             );
-            if (cancelled) return;
             // keep the list's order
-            const order = new Map(slice.map((c, i) => [c.code, i]));
-            out.sort(
-                (a, b) =>
-                    (order.get(a.code) ?? 99) - (order.get(b.code) ?? 99),
-            );
-            setCells(out);
+            const show = () => setCells(slice.flatMap((c, i) => found.get(i) ?? (waiting.has(i) ? c.code : [])));
             // 表頭的 snapshot 退路 — 失敗就算了（有 tick 就用不到）
-            fetchSnapshots(out)
+            const loadSnaps = (out: ContractInfo[], keep: boolean) => fetchSnapshots(out)
                 .then((list) => {
                     if (cancelled) return;
                     const byCode = new Map(list.map((s) => [s.code, s]));
-                    setSnaps(
-                        new Map(
-                            out.flatMap((c) => {
+                    setSnaps((prev) =>
+                        new Map([
+                            ...(keep ? prev : []),
+                            ...out.flatMap((c) => {
                                 const s =
                                     byCode.get(c.code) ??
                                     (c.target_code
@@ -1110,10 +1117,23 @@ export function IntradayWallPanel({
                                         : undefined);
                                 return s ? [[c.code, s] as const] : [];
                             }),
-                        ),
+                        ]),
                     );
                 })
                 .catch(() => undefined);
+            // 權證還在查的先留一格，不擋其他商品；查到再換上，查不到就拿掉
+            await Promise.allSettled(jobs.map(({ early }) => early));
+            if (cancelled) return;
+            show();
+            void loadSnaps([...found.values()], false);
+            for (const i of waiting) {
+                void jobs[i]!.full.catch(() => undefined).then(() => {
+                    if (cancelled) return;
+                    show();
+                    const late = found.get(i);
+                    if (late) void loadSnaps([late], true);
+                });
+            }
         })();
         return () => {
             cancelled = true;
@@ -1504,7 +1524,16 @@ export function IntradayWallPanel({
                         gridTemplateRows: `repeat(${rows}, 1fr)`,
                     }}
                 >
-                    {cells.map((contract) => (
+                    {cells.map((contract) => typeof contract === 'string' ? (
+                        <div key={contract} className={styles.cell} style={{ cursor: 'default' }}>
+                            <div className={styles.cellHead}><span className={styles.cellCode}>{contract}</span></div>
+                            <div className={styles.cellChart}>
+                                <div className={styles.centerMsg} style={{ position: 'absolute', inset: 0 }}>
+                                    <AsyncStatus phase='loading' size={10} text='載入走勢…' />
+                                </div>
+                            </div>
+                        </div>
+                    ) : (
                         <WallCell key={contract.code} contract={contract}>{(contract) => <div
                             className={styles.cell}
                             title={`${contract.code} ${contract.name} — 點擊連動`}

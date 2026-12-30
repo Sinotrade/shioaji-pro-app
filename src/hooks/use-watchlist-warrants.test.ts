@@ -3,7 +3,8 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), write: vi.fn(), snapshots: vi.fn(), notify: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), write: vi.fn(), snapshots: vi.fn(), notify: vi.fn(),
+    contractEvent: null as null | ((event: { base_changed: boolean; info_changed: boolean }) => void) }));
 // 只換掉網路：查詢順序與送出的 payload 走真正的 lib/shioaji 與商品快取
 vi.mock('../lib/api', async (original) => ({
     ...await original<typeof import('../lib/api')>(),
@@ -12,11 +13,11 @@ vi.mock('../lib/api', async (original) => ({
     apiPut: (path: string, body: unknown) => mocks.write('PUT', path, body),
     apiDelete: (path: string, body: unknown) => mocks.write('DELETE', path, body),
 }));
-vi.mock('../lib/stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn() }));
+vi.mock('../lib/stream', () => ({ onContractEvent: (handler: NonNullable<typeof mocks.contractEvent>) => { mocks.contractEvent = handler; return () => undefined; }, registerCodeAlias: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
 
 const { useWatchlist } = await import('./use-watchlist');
-const { failedLookups, isExpiredMember } = await import('../lib/watchlist-expired');
+const { failedLookups, isExpiredMember, isWaitingMember } = await import('../lib/watchlist-expired');
 const { watchQuote } = await import('../components/watchlist-quotes');
 
 type Member = { security_type: string; region: string; exchange: string; code: string };
@@ -37,6 +38,9 @@ let stores: StoredType = 'STK';
 let catalog = new Map<string, Member>();
 /** GET 失敗：路徑片段 → 狀態（undefined＝斷線、逾時） */
 let failing = new Map<string, number | undefined>();
+/** 權證查詢先不回應，release() 才放行；不放行就是永不回應 */
+let held: (() => void)[] | null = null;
+const release = () => act(async () => { const waiting = held!; held = null; waiting.forEach((go) => go()); });
 let state!: ReturnType<typeof useWatchlist>;
 let root: ReactTestRenderer | undefined;
 const data = new Map<string, string>();
@@ -63,10 +67,12 @@ beforeEach(() => {
     });
     data.clear();
     failing = new Map();
+    held = null;
     stores = 'STK';
     server = [{ id: 'first', name: '我的自選', contracts: [tw('2330')] }, { id: 'second', name: '第二組', contracts: [tw('2317')] }];
     catalog = new Map([tw('2330'), tw('2317'), ...WARRANTS.map(([, code, exchange]) => tw(code, 'WRT', exchange))].map((c) => [`${c.security_type}:${c.code}`, c]));
     mocks.get.mockReset().mockImplementation(async (path: string) => {
+        if (held && path.includes('security_type=WRT')) await new Promise<void>((go) => held!.push(go));
         for (const [part, status] of failing) if (path.includes(part)) throw fail(status);
         if (path === '/api/v1/watchlist') return structuredClone(server);
         const url = new URL(path, 'http://x');
@@ -86,6 +92,8 @@ beforeEach(() => {
         if (path.startsWith('/api/v1/data')) return mocks.snapshots(body);
         const [, id, members] = /^\/api\/v1\/watchlist(?:\/([^/]+))?(\/contracts)?$/.exec(path) ?? [];
         const save = (contracts: Member[]) => contracts.map((c) => c.security_type === 'WRT' ? { ...c, security_type: stores } : c);
+        // 伺服器以交易所＋代碼辨識同一檔，不看類型
+        const same = (a: Member) => (b: Member) => a.exchange === b.exchange && a.code === b.code;
         if (!id) {
             const created = { id: `new${server.length}`, name: body!.name!, contracts: save(body!.contracts) };
             server = [...server, created];
@@ -94,9 +102,8 @@ beforeEach(() => {
         const target = list(id);
         if (method === 'DELETE' && !members) server = server.filter((candidate) => candidate !== target);
         else if (method === 'PUT') target.contracts = save(body!.contracts);
-        else if (method === 'POST') target.contracts = [...target.contracts, ...save(body!.contracts)];
-        // 型別不同就不會被移除，也不會報錯
-        else target.contracts = target.contracts.filter((c) => !body!.contracts.some((gone) => gone.code === c.code && gone.security_type === c.security_type));
+        else if (method === 'POST') target.contracts = [...target.contracts, ...save(body!.contracts).filter((c) => !target.contracts.some(same(c)))];
+        else target.contracts = target.contracts.filter((c) => !body!.contracts.some(same(c)));
         return structuredClone(target);
     });
     mocks.snapshots.mockReset().mockResolvedValue([]);
@@ -148,6 +155,8 @@ describe.each(CASES)('%s %s（%s），伺服器回 %s', (_kind, code, exchange, 
         await act(async () => { state.moveToTop(['2330']); });
         expect(sent('PUT').at(-1)).toEqual(['STK:2330', `${type}:${code}`]);
         await act(async () => { await state.transferSymbols([state.items[1]!.contract], 'second', true); });
+        // 看送出的內容：伺服器存的類型和送什麼無關
+        expect(sent('POST').at(-1)).toEqual([`${type}:${code}`]);
         expect(stored('second')).toEqual(['STK:TSE:2317', `${type}:${exchange}:${code}`]);
         expect(sent('DELETE').at(-1)).toEqual([`${type}:${code}`]);
         expect(rows()).toEqual(['STK:2330']);
@@ -250,11 +259,156 @@ it('只憑代碼查到的權證：名稱是代碼，漲跌照報價算，不拿 
     expect(watchQuote({ contract: item.contract }, undefined, clock).values).toMatchObject({ chg: undefined, pct: undefined });
 });
 
-it('指數與股票同代碼是兩檔：都能加入，移除其中一檔不動另一檔', async () => {
+it('同代碼的指數與股票：清單已有股票時加指數，當成已在清單，不送出也不跳結果未確認', async () => {
     catalog.set('IND:2330', tw('2330', 'IND'));
     await mount();
     await act(async () => { await state.addSymbol('2330', 'IND'); });
-    expect(stored()).toEqual(['STK:TSE:2330', 'IND:TSE:2330']);
-    await act(async () => { await state.removeSymbol(state.items[0]!.contract); });
-    expect(stored()).toEqual(['IND:TSE:2330']);
+    expect(sent('POST')).toEqual([]);
+    expect(rows()).toEqual(['STK:2330']);
+    expect(mocks.notify).not.toHaveBeenCalled();
+});
+
+describe('伺服器這次回的類型和送出的不同：之後照它現在存的送回', () => {
+    beforeEach(() => { list().contracts.push(tw('043693', 'WRT')); stores = 'STK'; });
+    const remove = () => act(async () => { await state.removeSymbol('043693'); });
+
+    it('排序後移除', async () => {
+        await mount();
+        await act(async () => { state.reorderSymbol('043693', '2330'); });
+        expect(sent('PUT')).toEqual([['WRT:043693', 'STK:2330']]);
+        await remove();
+        expect(sent('DELETE')).toEqual([['STK:043693']]);
+    });
+    it('改名後移除', async () => {
+        await mount();
+        await act(async () => { expect(await state.renameCurrentList('改名')).toBe(true); });
+        await remove();
+        expect(sent('DELETE')).toEqual([['STK:043693']]);
+    });
+});
+
+it('商品檔異動後重新載入，仍記得伺服器存的類型', async () => {
+    list().contracts.push(tw('043693'));
+    await mount();
+    vi.useFakeTimers();
+    await act(async () => {
+        mocks.contractEvent!({ base_changed: true, info_changed: true });
+        await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(gets('043693/info')).toBe(2);
+    await act(async () => { await state.removeSymbol('043693'); });
+    expect(sent('DELETE')).toEqual([['STK:043693']]);
+});
+
+describe.each(['STK', 'WRT'] as const)('權證查詢很慢（伺服器存 %s）', (type) => {
+    const waiting = () => state.items.filter(({ contract }) => isWaitingMember(contract)).map(({ contract }) => contract.code);
+    beforeEach(() => {
+        list().contracts = [tw('2330'), tw('043693', type), tw('2317')];
+        held = [];
+        stores = type;
+    });
+
+    it('永不回應：其他列照常顯示，權證留一列只有代碼，不標下市或讀取失敗，清單可以編輯', async () => {
+        await mount();
+        expect(state).toMatchObject({ loading: false, loadError: false });
+        expect(names()).toEqual(['商品2330', '043693', '商品2317']);
+        expect(waiting()).toEqual(['043693']);
+        expect(state.items.some(({ contract }) => failedLookups.has(contract))).toBe(false);
+        expect(JSON.stringify(mocks.snapshots.mock.calls)).not.toContain('043693');
+        await act(async () => { await state.addSymbol('9001', 'STK', { ...tw('9001'), target_code: null, name: '商品9001' } as never); });
+        await act(async () => { state.reorderSymbol('2317', '2330'); });
+        // 整份存回不漏掉還在查的，類型照伺服器原本的
+        expect(sent('PUT')).toEqual([['STK:2317', 'STK:2330', `${type}:043693`, 'STK:9001']]);
+        await act(async () => { state.moveToTop(['043693']); });
+        expect(sent('PUT').at(-1)).toEqual([`${type}:043693`, 'STK:2317', 'STK:2330', 'STK:9001']);
+        await act(async () => { await state.removeSymbol('2330'); });
+        expect(state.items.map(({ contract }) => contract.code)).toEqual(['043693', '2317', '9001']);
+        await act(async () => { expect(await state.renameCurrentList('改名')).toBe(true); });
+        expect(sent('POST').at(-1)).toEqual([`${type}:043693`, 'STK:2317', 'STK:9001']);
+        expect(mocks.notify).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'err' }));
+    });
+
+    it('晚回應：補成正常的列並抓快照', async () => {
+        await mount();
+        mocks.snapshots.mockClear();
+        await release();
+        expect(rows()).toEqual(['STK:2330', 'WRT:043693', 'STK:2317']);
+        expect(waiting()).toEqual([]);
+        expect(isExpiredMember(state.items[1]!.contract)).toBe(false);
+        expect(mocks.snapshots).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(mocks.snapshots.mock.calls)).toContain('"code":"043693"');
+    });
+
+    it.each([['查無', 404, '已到期或下市', false], ['失敗', 503, '資料讀取失敗', true]] as const)('晚回應但%s：這時才標原因', async (_name, status, reason, retry) => {
+        if (status === 404) catalog.delete('WRT:043693');
+        await mount();
+        expect(names()[1]).toBe('043693');
+        if (status === 503) failing.set('043693?security_type=WRT', 503);
+        await release();
+        expect(names()[1]).toBe(reason);
+        expect(failedLookups.has(state.items[1]!.contract)).toBe(retry);
+    });
+
+    it('晚回應前排序：補到新的位置，之後存回仍是原本的類型', async () => {
+        await mount();
+        await act(async () => { state.reorderSymbol('043693', '2330'); });
+        await release();
+        expect(rows()).toEqual(['WRT:043693', 'STK:2330', 'STK:2317']);
+        await act(async () => { state.moveToTop(['2317']); });
+        expect(sent('PUT').at(-1)).toEqual(['STK:2317', `${type}:043693`, 'STK:2330']);
+        expect(rows()).toEqual(['STK:2317', 'WRT:043693', 'STK:2330']);
+    });
+
+    it('晚回應前移除：不會又出現', async () => {
+        await mount();
+        await act(async () => { await state.removeSymbol('043693'); });
+        expect(sent('DELETE')).toEqual([[`${type}:043693`]]);
+        mocks.snapshots.mockClear();
+        await release();
+        expect(rows()).toEqual(['STK:2330', 'STK:2317']);
+        expect(mocks.snapshots).not.toHaveBeenCalled();
+    });
+
+    it('晚回應前切換清單：結果丟掉；切回來重新查', async () => {
+        await mount();
+        await act(async () => { state.setActiveList('second'); });
+        mocks.snapshots.mockClear();
+        await release();
+        expect(rows()).toEqual(['STK:2317']);
+        expect(mocks.snapshots).not.toHaveBeenCalled();
+        await act(async () => { state.setActiveList('first'); });
+        expect(rows()).toEqual(['STK:2330', 'WRT:043693', 'STK:2317']);
+    });
+
+    it('晚回應前重新讀取：舊的結果不用，照新的那次', async () => {
+        await mount();
+        const old = held!;
+        held = [];
+        await act(async () => { await state.reloadFromServer({ source: 'user' }); });
+        mocks.snapshots.mockClear();
+        await act(async () => { old.forEach((go) => go()); });
+        expect(waiting()).toEqual(['043693']);
+        expect(mocks.snapshots).not.toHaveBeenCalled();
+        await release();
+        expect(rows()).toEqual(['STK:2330', 'WRT:043693', 'STK:2317']);
+    });
+
+    it('查過的權證重新讀取時很慢：先留著原本的資料', async () => {
+        held = null;
+        await mount();
+        const before = state.items[1]!.contract;
+        held = [];
+        await act(async () => { await state.reloadFromServer({ source: 'user' }); });
+        expect(state.loading).toBe(false);
+        expect(state.items[1]!.contract).toBe(before);
+        await release();
+        expect(rows()).toEqual(['STK:2330', 'WRT:043693', 'STK:2317']);
+    });
+});
+
+it('剛加入就移除：送出伺服器這次回傳的類型', async () => {
+    await mount();
+    await act(async () => { await state.addSymbol('043693', 'WRT'); });
+    await act(async () => { await state.removeSymbol('043693'); });
+    expect(sent('DELETE')).toEqual([['STK:043693']]);
 });

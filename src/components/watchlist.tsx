@@ -15,7 +15,7 @@ import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
 import { ConfirmDialog, Dialog, Menu, TooltipProvider } from '../ui';
 import { ROOT_PX, vars } from '../theme.css';
 import { PanelChrome } from './panel-chrome';
-import { failedLookups } from '../lib/watchlist-expired';
+import { failedLookups, isWaitingMember } from '../lib/watchlist-expired';
 import { memberType } from '../lib/watchlist-member-type';
 import { HOLDINGS_ID, type WatchlistHoldings } from '../lib/watchlist-holdings';
 import { HoldingsAccounts, HoldingsStatus, holdingsChoice, serverListLabel } from './watchlist-holdings';
@@ -831,7 +831,7 @@ export function Watchlist({
                             <WatchHead readOnly={readOnly} layout={layout} sort={prefs.sort} />
                             {content}
                         </div>)}
-                        {(readOnly ? loading && !loadError : fetching) && items.length > 0 && (
+                        {(readOnly ? loading && !loadError : fetching || !loadError && items.some(i => isWaitingMember(i.contract))) && items.length > 0 && (
                             <AsyncStatus phase='loading' text={readOnly ? '更新庫存…' : '載入其餘商品…'} className={styles.loadingHint} />
                         )}
                     </div>

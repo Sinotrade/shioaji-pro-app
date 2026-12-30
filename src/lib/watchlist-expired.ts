@@ -5,5 +5,9 @@ import type { ContractInfo } from './types/contract';
 export const expiredMembers = new WeakSet<ContractInfo>();
 export const isExpiredMember = (contract: ContractInfo) => expiredMembers.has(contract);
 
+/** 權證還在查的成員替代列（也是 expiredMembers，同樣不能連動）：name 是代碼，不標無法載入 */
+export const waitingMembers = new WeakSet<ContractInfo>();
+export const isWaitingMember = (contract: ContractInfo) => waitingMembers.has(contract);
+
 /** 這次沒查到、重試可能就好的成員：替代列，或沿用先前商品資料的列 */
 export const failedLookups = new WeakSet<ContractInfo>();

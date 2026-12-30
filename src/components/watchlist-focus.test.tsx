@@ -145,6 +145,23 @@ it('搜尋結果已在清單時，Enter 和點選一樣先問是否移除；狀�
     expect(document.activeElement).toBe(document.querySelector('[aria-label="搜尋商品"]'));
 });
 
+it('勾選的權證列從 STK 換成 WRT 後仍是同一列（#792）', async () => {
+    await render({ items: [item('043693'), item('2317')] });
+    await startEdit();
+    await click(row('043693'));
+    expect(host.textContent).toContain('已選 1／2');
+    await act(async () => root.render(<Watchlist items={[item('043693', { security_type: 'WRT' }), item('2317')]} selectedCode={null}
+        serverLists={[{ id: 'w', name: 'W', contracts: [] }]} activeListId='w' onSelectList={() => {}}
+        onCreateList={async () => {}} onRenameList={async () => true} onDeleteList={async () => {}}
+        loading={false} structureBusy={false} loadError={false} onRetryLoad={() => {}} onSelect={() => {}} onRemove={() => {}} onReorder={() => {}} onAdd={async () => {}} />));
+    expect(host.textContent).toContain('已選 1／2');
+});
+
+it('連動的是權證時，清單裡存成 STK 的那一列標成選取，同代碼的指數不標（#792）', async () => {
+    await render({ items: [item('043693', { security_type: 'IND' }), item('043693')], selectedCode: '043693', selectedType: 'WRT' });
+    expect([...document.querySelectorAll('[data-code]')].map(n => n.getAttribute('aria-current'))).toEqual([null, 'true']);
+});
+
 it.each([['STK', true], ['WRT', true], ['IND', false]])('搜尋到的權證：清單裡同代碼的是 %s 時，已在清單＝%s（#792）', async (security_type, listed) => {
     await render({ items: [item('043693', { security_type })] });
     await click(button('加入商品（/）'));

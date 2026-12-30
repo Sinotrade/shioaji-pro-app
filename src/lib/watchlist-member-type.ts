@@ -19,3 +19,14 @@ export function orWarrant<T>(code: string, type: SecurityType, lookup: (type: Se
         return lookup('WRT');
     });
 }
+
+/**
+ * 權證資料第一次查可能要等很久，不能擋住清單裡其他商品。`run` 開始查權證時呼叫傳入的函式；
+ * `early` 在有結果或開始查權證時就回來（後者是 undefined），`full` 是最後的結果。
+ */
+export function splitWarrant<T>(run: (onWarrant: () => void) => Promise<T>): { early: Promise<T | undefined>; full: Promise<T> } {
+    let onWarrant!: () => void;
+    const waiting = new Promise<undefined>((resolve) => { onWarrant = () => resolve(undefined); });
+    const full = run(onWarrant);
+    return { early: Promise.race([full, waiting]), full };
+}
