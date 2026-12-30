@@ -297,21 +297,24 @@ function TwOrderTicket({
     // any order-parameter change de-arms the split confirm step.
     // `price` is deliberately NOT a dep: the live-quote autofill mutates it
     // every tick and would make the confirm step impossible to reach on an
-    // active market — manual price edits de-arm via the input's onChange.
-    useEffect(() => {
-        setSplitArmed(false);
-    }, [
+    // active market — manual price edits de-arm via the input's onChange, a
+    // picked price via its own effect below.
+    const splitInput = [
         action,
         qty,
         priceType,
         orderType,
         orderLot,
         orderCond,
+        daytradeShort,
         octype,
         splitMode,
         ratios,
         fixedQty,
-    ]);
+    ];
+    useEffect(() => {
+        setSplitArmed(false);
+    }, splitInput);
 
     // B/S hotkeys switch action
     useEffect(() => {
@@ -353,6 +356,7 @@ function TwOrderTicket({
             priceTouched.current = true;
             setPrice(String(picked.price));
             setArmed(false);
+            setSplitArmed(false);
         }
     }, [picked]);
 
@@ -675,8 +679,8 @@ function TwOrderTicket({
         // so does a mode change: the first click was for the other environment
     }, [activeAccountKey, simulation]);
     // 換商品、帳戶或環境時，上面的 effect 要到下一次畫面更新才解除確認，之前還按得到第二下：
-    // 第一下記住當時的，第二下換過（換走又換回也算）就不送
-    const captureArmed = useOrderContext(contract, `${activeAccountKey}:${simulation}`);
+    // 第一下記住當時的，第二下換過（換走又換回也算）就不送。分倉的內容也是用 effect 解除，一起記
+    const captureArmed = useOrderContext(contract, `${activeAccountKey}:${simulation}:${splitOpen ? JSON.stringify(splitInput) : ''}`);
     const isArmedCurrent = useRef<() => boolean>(() => false);
     const acctTag = isFutures ? '[期]' : '[證]';
     // 同市場的可交易帳戶可分倉；模擬模式允許未簽署帳戶。
