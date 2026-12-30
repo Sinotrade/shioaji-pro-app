@@ -3,7 +3,7 @@
 // 那段字的 tooltip 寫完整數字（買量 102,529 張）；完整數字不加 tooltip，滑過去仍是格子本身的提示。
 
 import { fmtInt } from '../lib/utils/format';
-import { volFit } from '../lib/vol-fit';
+import { chToEm, volFit } from '../lib/vol-fit';
 import * as styles from './fit-vol.css';
 
 // 不支援容器查詢（Safari 15 以前）時只剩完整數字、放不下從右邊省略：完整數字也要有提示
@@ -35,7 +35,7 @@ export function FitVol({ value, align, label, unit, tip: tipText, hug = false, c
     return (
         // 多 1px：版面取整後盒子不會比完整數字窄一點點，害完整數字被換掉。
         // 那 1px 用負邊界抵掉（靠右的抵在前面、靠左的抵在後面）：旁邊的字（Σ賣）與價差位置和原本一樣
-        <span className={cls} style={hug ? { width: `calc(${cands[0]!.ch}ch + 1px)`, [align === 'end' ? 'marginInlineStart' : 'marginInlineEnd']: '-1px' } : undefined}>
+        <span className={cls} style={hug ? { width: `calc(${chToEm(cands[0]!.ch)} + 1px)`, [align === 'end' ? 'marginInlineStart' : 'marginInlineEnd']: '-1px' } : undefined}>
             {cands.map((c, i) => (
                 <span
                     key={c.text}

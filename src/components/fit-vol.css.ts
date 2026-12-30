@@ -1,8 +1,8 @@
 // src/components/fit-vol.css.ts：窄欄的量只留第一個放得下的寫法（純 CSS，版面只看欄寬，#376）。
-// 盒子本身是尺寸容器；容器查詢裡的 ch 以盒子自己的字型計算，各面板字級不同也不必另外換算。
+// 盒子本身是尺寸容器；容器查詢裡的 em 以盒子自己的字級計算，各面板字級不同也不必另外換算（不用 ch 的原因見 chToEm）。
 
 import { createContainer, style, styleVariants } from '@vanilla-extract/css';
-import { VOL_FIT_MAX_CH } from '../lib/vol-fit';
+import { chToEm, VOL_FIT_MAX_CH } from '../lib/vol-fit';
 
 const fitBox = createContainer();
 
@@ -33,12 +33,12 @@ const CH = Array.from({ length: VOL_FIT_MAX_CH }, (_, i) => i + 1);
 
 /** 寫法寬 n ch：盒子比 n ch 窄就收起來 */
 export const fitMin = styleVariants(Object.fromEntries(CH.map(n => [n, {
-    '@container': { [`${fitBox} (width < ${n}ch)`]: { display: 'none' } },
+    '@container': { [`${fitBox} (width < ${chToEm(n)})`]: { display: 'none' } },
 }])));
 
 /** 前一個（較長的）寫法寬 n ch：盒子放得下它就收起來 */
 export const fitMax = styleVariants(Object.fromEntries(CH.map(n => [n, {
-    '@container': { [`${fitBox} (width >= ${n}ch)`]: { display: 'none' } },
+    '@container': { [`${fitBox} (width >= ${chToEm(n)})`]: { display: 'none' } },
 }])));
 
 /** 縮寫與「…」：不支援容器查詢時收起來，只留完整數字 */

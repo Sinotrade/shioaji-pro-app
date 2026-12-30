@@ -13,6 +13,12 @@ export interface VolCandidate {
 /** 樣式只產生 1..16ch 的級距（fit-vol.css.ts），寫法超過就不列入；量實際上不會到這麼長 */
 export const VOL_FIT_MAX_CH = 16;
 
+/**
+ * n ch 寫成 em（JetBrains Mono 的數字寬 0.6em）。容器查詢裡不可用 ch：舊版 WebView2（實測 120）會拿
+ * 已經釋放的字型去量 ch，整個頁面當掉；em 只用字級，不讀字型。盒子寬也用同一個換算，兩邊才一致。
+ */
+export const chToEm = (ch: number) => `${(ch * 0.6).toFixed(1)}em`;
+
 const chOf = (text: string) => [...text].reduce((n, c) => n + (c === '萬' || c === '億' ? 2 : 1), 0);
 
 /**
