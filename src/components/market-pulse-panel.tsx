@@ -62,6 +62,7 @@ import { vars } from '../theme.css';
 import * as styles from './market-pulse-panel.css';
 import * as panel from './panel.css';
 import { fmtNum } from '../lib/utils/format';
+import { Tooltip } from '../ui';
 
 type PulseView = 'index' | 'signals';
 type IndexVisualization = 'distribution' | 'flow';
@@ -633,7 +634,8 @@ export function MarketPulsePanel({
     const [expandedSignalGroups, setExpandedSignalGroups] = useState<
         SignalFilterGroup[]
     >(['market', 'move']);
-    const [autoFollowSignals, setAutoFollowSignals] = useState(true);
+    // 預設關閉：新訊號會換掉所有連動面板的商品，包含填到一半的下單面板
+    const [autoFollowSignals, setAutoFollowSignals] = useState(false);
     const latestSignalRef = useRef<string | null | undefined>(undefined);
     const [error, setError] = useState('');
     const [indexPending, setIndexPending] = useState(false);
@@ -1617,18 +1619,19 @@ export function MarketPulsePanel({
                             {SIGNAL_EXCHANGES.length}
                             <ChevronDown size={11} />
                         </button>
-                        <button
-                            className={
-                                styles.control[autoFollowSignals ? 'on' : 'off']
-                            }
-                            title='新訊號抵達時連動未鎖定的行情面板'
-                            aria-pressed={autoFollowSignals}
-                            onClick={() =>
-                                setAutoFollowSignals((enabled) => !enabled)
-                            }
-                        >
-                            <Link2 size={11} /> 自動跟隨
-                        </button>
+                        <Tooltip label='開啟後，有新訊號時，連動中的面板會換成該商品，包含下單面板與閃電下單'>
+                            <button
+                                className={
+                                    styles.control[autoFollowSignals ? 'on' : 'off']
+                                }
+                                aria-pressed={autoFollowSignals}
+                                onClick={() =>
+                                    setAutoFollowSignals((enabled) => !enabled)
+                                }
+                            >
+                                <Link2 size={11} /> 自動跟隨
+                            </button>
+                        </Tooltip>
                         <span className={styles.spacer} />
                         <span className={styles.live}>
                             <span

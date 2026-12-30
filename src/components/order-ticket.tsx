@@ -136,6 +136,9 @@ const placedStatusOf = (trade: Trade, text = orderStatusWithNumber(trade)): Tick
     text: `▸ ${text}`,
 });
 
+/** 確認的內容排成兩行時按鈕會往下長：捲到剛好看得到整顆。多捲的話滑鼠會離開按鈕，第二下按不到 */
+const revealConfirm = (text: HTMLElement | null) => text?.parentElement?.scrollIntoView?.({ block: 'nearest' });
+
 /**
  * 下單面板：台股現股、期貨、美股共用。美股（region=US）走 UsTicketBody，
  * 只用美股的下單路徑；台股 hooks 都在 TwOrderTicket 裡，分支在這層切，hook 順序固定。
@@ -1645,7 +1648,7 @@ function TwOrderTicket({
                             : splitBusy
                               ? '傳送中…'
                               : splitArmed
-                                ? `確認分倉${action === 'Buy' ? '買進' : '賣出'} ${splitTotal}${qtyUnit}／${allocation.length} 戶`
+                                ? <span ref={revealConfirm} className={styles.confirmText}>{`確認分倉${action === 'Buy' ? '買進' : '賣出'} ${contract.code} ${splitTotal}${qtyUnit}／${allocation.length} 戶`}</span>
                                 : `分倉${action === 'Buy' ? '買進' : '賣出'}（${allocation.length} 戶）`}
                     </button>
                 ) : (
@@ -1668,7 +1671,7 @@ function TwOrderTicket({
                             : busy
                               ? '傳送中…'
                               : armed
-                                ? `確認${action === 'Buy' ? '買進' : '賣出'} ${qty}${qtyUnit} @ ${priceType === 'LMT' ? fmtPrice(Number(price)) : priceType}`
+                                ? <span ref={revealConfirm} className={styles.confirmText}>{`確認${action === 'Buy' ? '買進' : '賣出'} ${contract.code} ${qty}${qtyUnit} @ ${priceType === 'LMT' ? fmtPrice(Number(price)) : priceType}`}</span>
                                 : action === 'Buy'
                                   ? '買進下單'
                                   : '賣出下單'}
