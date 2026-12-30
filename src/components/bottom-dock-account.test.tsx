@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixture = vi.hoisted(() => ({ accounts: ['A', 'B'].map(account_id => ({ account_type: 'F', broker_id: 'BR', account_id, signed: true, person_id: '', username: '' })), pnl: vi.fn(), pnlDetail: vi.fn(), summary: vi.fn(), settlements: vi.fn(), limits: vi.fn(), reserve: vi.fn(), simulation: false }));
 vi.mock('../lib/account-store', () => ({ useAccounts: () => ({ accounts: fixture.accounts }), getAccountState: () => ({ accounts: fixture.accounts }) }));
@@ -11,6 +11,7 @@ vi.mock('../lib/shioaji', () => ({ fetchInfo: async () => ({ simulation: fixture
     }, fetchProfitLossSummary: fixture.summary,
     fetchSettlements: fixture.settlements, fetchTradingLimits: fixture.limits, fetchStockReserveSummary: fixture.reserve, fetchStockReserveDetail: fixture.reserve, fetchEarmarkingDetail: fixture.reserve, resolveContract: vi.fn(), fetchFuturesRoots: vi.fn(async () => [{ root: 'NSF', name: '美國那斯達克100期貨' }]) }));
 import { AccountPane, type AccountRefreshControls } from './bottom-dock-account';
+import { acctTitle, fundLabel } from './bottom-dock.css';
 import type { AccountFunds } from '../lib/types/portfolio';
 let view: ReactTestRenderer | undefined;
 afterEach(async () => { await act(async () => view?.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -609,5 +610,42 @@ describe('今日已實現損益與期貨保證金的券商暫時性錯誤（TKAP
         expect(text()).toContain('500 margin parse failed');
         expect(text()).not.toContain('10,000');
         expect(text()).not.toContain('稍後再試');
+    });
+});
+
+describe('區塊標題與列名只寫中文，每一列都還在', () => {
+    const textOf = (node: ReactTestInstance): string => node.children.map(child => typeof child === 'string' ? child : textOf(child)).join('');
+    const titles = () => view!.root.findAll(node => node.type === 'div' && node.props.className === acctTitle)
+        .map(node => node.children.filter(child => typeof child === 'string').join(''));
+    const rows = () => view!.root.findAll(node => node.type === 'span' && node.props.className === fundLabel).map(node => textOf(node.parent!));
+    const mount = async (cash: number, margin: object) => {
+        const [stock, futures] = fixture.accounts;
+        const funds = [{ account: stock!, balance: { acc_balance: cash, date: '', errmsg: '' } }, { account: futures!, margin }] as unknown as AccountFunds[];
+        await act(async () => { view = create(createElement(AccountPane, { positions: [], market: 'all', scopeAccount: null, funds })); });
+        await act(async () => { await Promise.resolve(); });
+    };
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-11-20T10:00:00+08:00'));
+        fixture.simulation = false;
+        fixture.accounts.forEach((a, i) => { a.account_type = 'SF'[i]!; a.account_id = `${'AB'[i]}-label`; });
+        fixture.pnl.mockReset().mockResolvedValue([]); fixture.summary.mockReset().mockResolvedValue({ total: { pnl: 0 }, profitloss_sum: [] });
+        fixture.settlements.mockReset().mockResolvedValue([]); fixture.reserve.mockReset().mockResolvedValue({ stocks: [] });
+        fixture.limits.mockReset().mockResolvedValue({ trading_limit: 500, trading_used: 100, trading_available: 400, margin_limit: 300, margin_used: 0, margin_available: 300, short_limit: 200, short_used: 0, short_available: 200 });
+    });
+    it('正式環境：維持保證金與風險指標照常顯示', async () => {
+        await mount(1000, { yesterday_balance: 0, today_balance: 9000, equity: 9000, initial_margin: 3000, maintenance_margin: 2300, available_margin: 6000, risk_indicator: 300, plus_margin_indicator: 0, future_settle_profitloss: 120 });
+        expect(titles()).toEqual(['資金狀態', '交割行事曆', '交易額度', '今日已實現損益', '預收券款/圈存']);
+        expect(rows()).toEqual([
+            '證券交割帳戶$1,000', '權益數$9,000', '可用保證金$6,000', '原始保證金$3,000', '維持保證金$2,300', '風險指標300%', '期貨平倉損益+120', '資產市值$10,000',
+            '現股 可用/上限$400 / $500', '融資 可用/上限$300 / $300', '融券 可用/上限$200 / $200',
+        ]);
+    });
+    it('模擬環境查不到餘額與保證金：列名留著，寫明無法查詢', async () => {
+        fixture.simulation = true;
+        await mount(0, { yesterday_balance: 0, today_balance: 0, equity: 0, initial_margin: 0, maintenance_margin: 0, available_margin: 0, risk_indicator: 0, plus_margin_indicator: 0, future_settle_profitloss: 0 });
+        expect(rows().slice(0, 2)).toEqual(['證券交割帳戶模擬模式無法查詢', '期貨帳務模擬模式無法查詢']);
     });
 });
