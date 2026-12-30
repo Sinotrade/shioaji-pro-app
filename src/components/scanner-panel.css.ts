@@ -1,6 +1,6 @@
 // src/components/scanner-panel.css.ts
 
-import { createContainer, style, styleVariants } from '@vanilla-extract/css';
+import { createContainer, globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 
 export const switcher = style({
@@ -36,11 +36,16 @@ export const sw = styleVariants({
     ],
 });
 
+// 榜別列：按鈕的字不拆成兩行。放不下時整顆換到下一列，排在最後的更新鈕先換
+export const modeSwitcher = style({ flexWrap: 'wrap' });
+globalStyle(`${modeSwitcher} > button`, { whiteSpace: 'nowrap' });
+
 // 排行列：每列固定兩行，所有列共用同一組欄寬，各欄上下對齊。
 //   寬面板 第 1 行：名次｜代號 6ch｜產業（欄寬≥標籤寬＋彈性空白，標籤靠左）｜價格｜漲跌幅
 //          第 2 行：　　｜名稱（跨代號＋產業＋空白，截斷…）｜量（跨價格＋漲跌幅）
 //   窄面板（放不下產業欄）：產業隱藏，代號／名稱占彈性欄，其餘不變
 //   極窄（代號欄放不下 6 字）：漲跌幅改到第 2 行取代量，量隱藏
+//   量榜、額榜：量／額是排名依據，字和價格一樣大；極窄時不隱藏，多第 3 行放它
 // 數字欄用 ch（列字型為 mono）：價格最長 6 字（≥500 不帶小數），漲跌幅 7 字；
 // 代號欄保底 6 字（6 碼 ETF）。產業欄寬 = 最長「電子零組件」5 字 + padding/border。
 // 門檻依欄寬加總（2ch + 6ch + 產業 + 6ch + 7ch + gaps + padding）量測取整：
@@ -92,15 +97,34 @@ export const rowPicked = style({
     background: vars.color.accentDim,
 });
 
+// 量榜、額榜的列（列上的 data-mode）：第 2 行的量／額就是排名依據
+const RANK_BASIS = ['vol', 'amt'].map((mode) => `${row}[data-mode="${mode}"] &`).join(', ');
+
 export const scSub = style({
     gridRow: 2,
     gridColumn: '4 / 6',
     textAlign: 'right',
     color: vars.color.mutedForeground,
     fontSize: '0.62rem',
+    selectors: {
+        [RANK_BASIS]: { color: vars.color.foreground, fontSize: 'inherit', fontWeight: 600 },
+    },
     '@container': {
         [NARROW]: { gridColumn: '3 / 5' },
-        [COMPACT]: { display: 'none' },
+        [COMPACT]: {
+            display: 'none',
+            // 字級放大後各欄加起來會比面板寬，這一行的寬度跟著面板（cqw）、不跟著欄，
+            // 靠右的數字才留在看得到的範圍內
+            selectors: {
+                [RANK_BASIS]: {
+                    display: 'block',
+                    gridRow: 3,
+                    gridColumn: '1 / -1',
+                    justifySelf: 'start',
+                    width: `calc(100cqw - 2 * ${vars.space.sm})`,
+                },
+            },
+        },
     },
 });
 
@@ -148,6 +172,14 @@ export const retryBtn = style({
     borderRadius: vars.radius.sm,
     padding: '2px 12px',
     cursor: 'pointer',
+});
+
+// 讀取失敗的說明：流量用完的那一句很長，要能換行，整句讀得到
+export const errorText = style({
+    color: vars.color.mutedForeground,
+    fontFamily: vars.font.body,
+    fontSize: vars.fontSize[2],
+    textAlign: 'center',
 });
 
 export const rank = style({
