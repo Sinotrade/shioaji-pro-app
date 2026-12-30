@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ lists: vi.fn(), ensure: vi.fn() }));
 vi.mock('../lib/shioaji', async (orig) => ({ ...await orig<object>(), fetchWatchlists: mocks.lists, fetchSnapshots: async () => [] }));
 vi.mock('../lib/contracts-cache', async (orig) => ({ ...await orig<object>(), ensureContract: mocks.ensure }));
+// 走勢格一掛上就會開行情串流；測試不連線
+vi.mock('../hooks/use-stream', async (orig) => ({ ...await orig<object>(), useQuote: () => undefined }));
 
 import { emitListRenamed } from '../lib/watchlist-sync';
 import { IntradayWallPanel } from './intraday-wall';
