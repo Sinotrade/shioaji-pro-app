@@ -27,7 +27,7 @@ export interface VolBook {
     /** 股票：已經算到交易所累計量的哪裡 */
     covered: number;
     /** 期貨、選擇權：已經算到哪一個成交時間（微秒）；同一個時間還要跳過幾筆 */
-    upto: number;
+    uptoMicros: number;
     skip: number;
 }
 
@@ -35,7 +35,7 @@ export interface VolBook {
 export const PENDING_MAX = 20_000;
 
 export function newVolBook(cumulative: boolean): VolBook {
-    return { levels: new Map(), cumulative, merged: false, pending: [], sum: 0, covered: 0, upto: -Infinity, skip: 0 };
+    return { levels: new Map(), cumulative, merged: false, pending: [], sum: 0, covered: 0, uptoMicros: -Infinity, skip: 0 };
 }
 
 function add(book: VolBook, price: number, vol: number, tickType: number): void {
@@ -79,13 +79,13 @@ export function addLive(book: VolBook, tick: SseTick): boolean {
         book.covered = total;
     } else {
         const t = tickMicros(tick.date, tick.time);
-        if (!Number.isFinite(t) || t < book.upto) return false;
-        if (t === book.upto && book.skip > 0) {
+        if (!Number.isFinite(t) || t < book.uptoMicros) return false;
+        if (t === book.uptoMicros && book.skip > 0) {
             book.skip -= 1;
             return false;
         }
-        if (t > book.upto) {
-            book.upto = t;
+        if (t > book.uptoMicros) {
+            book.uptoMicros = t;
             book.skip = 0;
         }
     }
@@ -107,7 +107,7 @@ export function mergeHistory(book: VolBook, h: HistoryTicks | null): void {
             } else if (t === last) same += 1;
         }
         book.covered = book.sum;
-        book.upto = last;
+        book.uptoMicros = last;
         book.skip = same;
     }
     book.merged = true;
