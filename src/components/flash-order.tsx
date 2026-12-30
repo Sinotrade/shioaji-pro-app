@@ -73,6 +73,7 @@ import type { Account, AccountedPosition } from '../lib/types/portfolio';
 import { fmtClock, fmtCompactInt, fmtInt, fmtNum, fmtPrice, fmtSigned, fmtStockLots } from '../lib/utils/format';
 import { clampLotQuantity, CREDIT_TEXT, creditLabel, isOddLot, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT } from '../lib/odd-lot';
 import { triggerCreditFields, triggerCreditText } from '../lib/trigger-credit';
+import { ladderPriceDecimals } from '../lib/utils/price-decimals';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import { contractMarket, hasMarketLevel, isWarrantContract } from '../lib/contract-market';
 import { MARKET_ROW_NO_DATA, marketRowTitle } from '../lib/market-order-text';
@@ -830,6 +831,9 @@ function FlashOrderTw({
     const centerPrice = last ?? lotLast;
     // 選擇權夜盤不知道漲跌停：0＝不限制（#659）
     const { up: limitUp, down: limitDown, reference: sessionRef } = useSessionValues(contract);
+    const priceText = (p: number) => fmtPrice(p, ladderPriceDecimals(contract, p));
+    // 價格欄寬看這個商品最長的價格，不看畫面上的列：捲動時欄位不會在游標下移動
+    const priceChars = Math.max(...[limitUp, limitDown, sessionRef, last].map(p => (p ? priceText(p).length : 0)));
 
     // refs so hot-path callbacks stay referentially stable (rows are memo'd)
     const contractRef = useRef(contract);
@@ -1937,9 +1941,11 @@ function FlashOrderTw({
         <><span className={styles.headWide}>{wide}</span><span className={styles.headShort[side]}>{short}</span></>
     );
     const trigColumns = triggerLayout === 'columns';
+    const longPrice = priceChars > 6 && !cellsMode.split; // 分段的價格欄較寬，放得下
 
     return (
-        <div ref={wrapRef} className={`${styles.wrap}${collapseTriggers ? ` ${styles.triggersCollapsed}` : ''}`}>
+        <div ref={wrapRef} className={`${styles.wrap}${collapseTriggers ? ` ${styles.triggersCollapsed}` : ''}${longPrice ? ` ${styles.longPrice}` : ''}`}
+            style={longPrice ? { ['--flash-price-chars' as string]: String(priceChars) } : undefined}>
             {paused ? (
                 <div className={styles.symbolRow}><span className={styles.symbolName}>{paused}</span></div>
             ) : (
@@ -2339,7 +2345,7 @@ function FlashOrderTw({
                         <FlashRow
                             key={key}
                             price={price}
-                            text={fmtPrice(price)}
+                            text={priceText(price)}
                             isLast={key === lastKey}
                             lastVol={key === lastKey ? lastVol : 0}
                             bid={lv?.bid}
@@ -2386,7 +2392,7 @@ function FlashOrderTw({
                         }
                         onClick={recenter}
                     >
-                        {lastAbove ? '▲' : '▼'} 現價 {fmtPrice(last)}
+                        {lastAbove ? '▲' : '▼'} 現價 {priceText(last)}
                     </button>
                 )}
             </div>

@@ -33,11 +33,13 @@ import {
 } from '../lib/us/us-tape';
 import { fmtInt, fmtPrice } from '../lib/utils/format';
 import { dateStrOffset } from '../lib/utils/kbars';
+import { priceDecimals } from '../lib/utils/price-decimals';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
 import * as chrome from './panel-chrome.css';
 import * as styles from './tick-tape.css';
 import { useNumberGrouping } from '../lib/number-format-prefs';
+import { useTickBandsVersion } from '../lib/tick-bands';
 
 const MAX_ROWS = 120;
 const BIG_LOT_FACTOR = 3;
@@ -78,6 +80,7 @@ const TapeRowView = memo(function TapeRowView({
     tickType,
     big,
     us,
+    contract,
 }: {
     time: string;
     close: number | string;
@@ -85,17 +88,19 @@ const TapeRowView = memo(function TapeRowView({
     tickType: number;
     big: boolean;
     us: boolean;
+    contract: ContractBase;
 }) {
     useNumberGrouping(); // 「數字千分位」切換時重畫（memo 不跟著父層重畫）
+    useTickBandsVersion(); // 級距表到了，小數位跟著更新
     const dir = tickType === 1 ? 'up' : tickType === 2 ? 'down' : 'flat';
     return (
         <div className={big ? styles.tapeRowBig : styles.tapeRow}>
-            <span className={styles.time}>{time}</span>
+            <span className={styles.timeCell} title={time}>{time}</span>
             <span
                 className={panel.dirText[dir]}
                 style={{ textAlign: 'right' }}
             >
-                {us ? fmtUsPrice(close) : fmtPrice(close)}
+                {us ? fmtUsPrice(close) : fmtPrice(close, priceDecimals(contract, Number(close)))}
             </span>
             <span className={big ? styles.volBig : styles.vol}>
                 {fmtInt(volume)}
@@ -277,6 +282,7 @@ export function TickTape({ contract }: { contract: ContractBase }) {
                             tickType={t.tick_type}
                             big={t.volume >= bigThreshold}
                             us={isUs}
+                            contract={contract}
                         />
                     );
                     const day = dayBreaks?.get(i);

@@ -3,13 +3,18 @@
 import { style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 
-// 最小欄寬放得下六個字：價格「369.50」「23,456」，量「12,345」。
-// 量欄最寬 3.2rem；放不下最小欄寬時（約 180 px 的面板）改用窄版字級與間距。
-const LADDER_COLUMNS = 'minmax(2.5rem, 3.2rem) minmax(3.1rem, 1fr) minmax(3.1rem, 1fr) minmax(2.5rem, 3.2rem)';
+// 價格欄放得下最長的價格：六個字以內（「369.50」「23,456」）是 base，再長（電子期「1,205.35」）每多一個字加
+// char（字級的 0.6），多幾個字由元件給 --depth-price-extra。寬度不夠時先縮量欄（最寬 3.2rem，FitVol 會改寫成萬），價格不切。
+// 約 180 px 的面板改用窄版字級與間距。
+const columns = (base: string, char: string) => {
+    const price = `minmax(calc(${base} + var(--depth-price-extra, 0) * ${char}), 1fr)`;
+    return `minmax(0.5rem, 3.2rem) ${price} ${price} minmax(0.5rem, 3.2rem)`;
+};
+const LADDER_COLUMNS = columns('3.1rem', '0.444rem');
 const COMPACT = '(max-width: 12rem)';
 const COMPACT_FONT = '0.56rem';
 const COMPACT_ROW = {
-    gridTemplateColumns: 'minmax(2.05rem, 3.2rem) minmax(2.15rem, 1fr) minmax(2.15rem, 1fr) minmax(2.05rem, 3.2rem)',
+    gridTemplateColumns: columns('2.15rem', '0.336rem'),
     columnGap: '1px',
 };
 
@@ -106,6 +111,7 @@ export const headerRow = style({
     fontWeight: 500,
     letterSpacing: '0.06em',
     textTransform: 'uppercase',
+    whiteSpace: 'nowrap', // 量欄縮到比「買量」窄時不折成兩行
     color: vars.color.mutedForeground,
     padding: '2px 0',
     '@container': { [COMPACT]: COMPACT_ROW },

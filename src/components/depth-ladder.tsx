@@ -16,8 +16,10 @@ import type { ContractBase, ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { depthTotalTitle, marketRowTitle } from '../lib/market-order-text';
 import { setPickedPrice } from '../lib/price-sync';
+import { useTickBandsVersion } from '../lib/tick-bands';
 import { fmtUsChange, fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
 import { fmtPrice } from '../lib/utils/format';
+import { priceDecimals } from '../lib/utils/price-decimals';
 import { BookLockLabel, TrialBadge } from './book-lock-label';
 import * as lockStyles from './book-lock-label.css';
 import { FitVol } from './fit-vol';
@@ -53,7 +55,9 @@ export function DepthLadder({ code, snapshot, contract, oddLot = false, onPickPr
     // 零股不判定鎖漲跌停（同閃電下單：沒有市價委託，試撮的五檔會被誤標）
     // 鎖漲停／鎖跌停（同閃電下單的判定）；呼叫端傳的是完整合約才有漲跌停與參考價
     const lock = useBookLock(oddLot ? undefined : book, contract && 'limit_up' in contract ? (contract as ContractInfo) : undefined, quote, baseline);
-    const fmt = (v: number) => (isUs ? fmtUsPrice(v) : fmtPrice(v));
+    useTickBandsVersion(); // 級距表到了，小數位跟著更新（盤後沒有新行情觸發重畫）
+    const digits = (v: number) => (contract ? priceDecimals(contract, v) : undefined);
+    const fmt = (v: number) => (isUs ? fmtUsPrice(v) : fmtPrice(v, digits(v)));
 
     const { bids, asks, maxVol, totalBid, totalAsk, spread, spreadRef } = useMemo(() => {
         const priced = { bids: book?.bids ?? [], asks: book?.asks ?? [] };
@@ -72,7 +76,8 @@ export function DepthLadder({ code, snapshot, contract, oddLot = false, onPickPr
         // 價差照有價格的買一、賣一
         const b1 = priced.bids[0] && priced.bids[0].vol > 0 ? priced.bids[0].price : undefined;
         const a1 = priced.asks[0] && priced.asks[0].vol > 0 ? priced.asks[0].price : undefined;
-        const digits = isUs ? usPriceDecimals(b1 ?? a1) : 2;
+        // 台股只消浮點誤差，顯示幾位跟著價格
+        const digits = isUs ? usPriceDecimals(b1 ?? a1) : 8;
         const spread =
             b1 !== undefined && a1 !== undefined && a1 > b1
                 ? Number((a1 - b1).toFixed(digits))
@@ -86,6 +91,8 @@ export function DepthLadder({ code, snapshot, contract, oddLot = false, onPickPr
             ? (totalBid / (totalBid + totalAsk)) * 100
             : 50;
     const levels = isUs ? US_LEVELS : TW_LEVELS;
+    // 最長的價格比六個字多幾個字：價格欄照這個加寬（depth-ladder.css.ts），量欄讓出寬度
+    const extraChars = Math.max(0, ...[...bids, ...asks].map((r) => fmt(r.price).length - 6));
     const bookLabel = book?.source === 'snapshot' ? '快照一檔' : isUs ? '最佳一檔' : '五檔';
     // 量欄放不下時改寫成萬或「…」（不切最高位），tooltip 寫完整數字與單位
     const unit = isUs || oddLot ? '股' : contractMarket(contract?.security_type) === 'F' ? '口' : '張';
@@ -93,7 +100,7 @@ export function DepthLadder({ code, snapshot, contract, oddLot = false, onPickPr
     const askTotalTitle = isUs ? undefined : depthTotalTitle('sell', totalAsk, book?.askMarket ?? 0, unit);
 
     return (
-        <div className={styles.grid} data-levels={levels.length}>
+        <div className={styles.grid} data-levels={levels.length} style={{ ['--depth-price-extra' as string]: String(extraChars) }}>
                 {book?.source === 'snapshot' && <span title={book.time}>快照一檔</span>}
                 <div className={styles.headerRow}>
                     <span>買量</span>
@@ -157,9 +164,9 @@ export function DepthLadder({ code, snapshot, contract, oddLot = false, onPickPr
                     <span className={styles.totLabel}>{isUs ? '買' : 'Σ買'}&nbsp;</span>
                     <FitVol value={totalBid} align='start' label='買量合計' unit={unit} tip={bidTotalTitle} hug />
                 </span>
-                {spread !== null && (
+                {spread !== null && spreadRef !== undefined && (
                     <span className={styles.spread} title='買一賣一價差'>
-                        價差 {isUs ? fmtUsChange(spread, spreadRef) : fmtPrice(spread)}
+                        價差 {isUs ? fmtUsChange(spread, spreadRef) : fmtPrice(spread, digits(spreadRef))}
                     </span>
                 )}
                 <span className={`${styles.totSide.ask} ${panel.dirText.down}`} title={askTotalTitle}>
