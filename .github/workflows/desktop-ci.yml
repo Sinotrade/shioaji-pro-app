@@ -110,6 +110,9 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck + build (with private modules)
+        env:
+          # 型別檢查要的記憶體超過 Node 在 7 GB 機器上的預設上限（約 2 GB）
+          NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm run build
 
       - name: Unit tests

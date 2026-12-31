@@ -148,6 +148,9 @@ jobs:
           Copy-Item "$env:SystemRoot/System32/where.exe" "src-tauri/binaries/${{ matrix.mkcert }}"
 
       - name: Frontend production build
+        env:
+          # 型別檢查要的記憶體超過 Node 在 7 GB 機器上的預設上限（約 2 GB）
+          NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm build
 
       - name: Frontend tests
