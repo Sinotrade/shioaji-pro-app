@@ -140,14 +140,18 @@ interface WatchedOrder {
     dirSummary: string;
 }
 
+// 前一筆可能已送出時到哪裡核對。IOC 成交或取消後不在「在途組合單」裡，
+// 那裡沒有不代表沒送出；有沒有成交要看更新後的持倉
+const CHECK_POSITIONS = '「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC';
+
 const watchChangedMessage = (what: string) => ({
     body: `監控中${what}已變更，沒有再送單；確認後請重新啟動`,
-    sentBody: `監控中${what}已變更，已停止監控；前一筆可能已送出，請先到委託確認`,
+    sentBody: `監控中${what}已變更，已停止監控；前一筆可能已送出，請到${CHECK_POSITIONS}`,
 });
 // 共用的 AUTO_SEND_MODE_CHANGED 不知道有沒有送出中的委託，這裡自己補
 const WATCH_MODE_CHANGED = {
     body: AUTO_SEND_MODE_CHANGED,
-    sentBody: '伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出，請先到原本環境的委託確認',
+    sentBody: `伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出，請到原本環境的${CHECK_POSITIONS}`,
 };
 
 // 手動送單與到價監控共用；空白或不是數字回 null
@@ -705,7 +709,7 @@ export function ComboTicket() {
                 }
                 // 結果不確定：停止到價監看，避免下一個報價再觸發一次（可能重複下單）；
                 // 金鑰沒有交易權限（403）也停止：之後每次觸發都會被擋
-                const guidance = watchedRef.current ? `${OUTCOME_UNKNOWN_GUIDANCE}到價監控已停止，確認後請重新啟動。` : undefined;
+                const guidance = watchedRef.current ? `${OUTCOME_UNKNOWN_GUIDANCE}到價監控已停止，請到${CHECK_POSITIONS}。確認後請重新啟動。` : undefined;
                 if (reportOrderError('組合單到價下單', e, notify, guidance) === 'unknown' || isNoTradePermissionError(e)) endWatch();
             } finally {
                 w.firing = false;
@@ -1089,7 +1093,7 @@ export function ComboTicket() {
                         setAttempts(0);
                         if (watchOn) {
                             // 使用者自己停的不用說明，除非前一筆可能已送出
-                            if (watchRef.current.dispatched) stopWatch({ body: '已停止監控；前一筆可能已送出，請先到委託確認', kind: 'info' });
+                            if (watchRef.current.dispatched) stopWatch({ body: `已停止監控；前一筆可能已送出，請到${CHECK_POSITIONS}`, kind: 'info' });
                             else endWatch();
                             return;
                         }

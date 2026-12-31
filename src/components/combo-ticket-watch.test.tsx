@@ -303,11 +303,11 @@ describe('前一筆已送出、還沒回覆', () => {
         expect(sent).toEqual([ORIGINAL]);
     };
     const cases: Record<string, [() => void | Promise<void>, string]> = {
-        改口數: [() => act(async () => type(field('input[inputmode="numeric"]'), '3')), '監控中數量已變更，已停止監控；前一筆可能已送出，請先到委託確認'],
-        改方向: [() => act(async () => press('s')), '監控中買賣方向已變更，已停止監控；前一筆可能已送出，請先到委託確認'],
-        換腳: [() => setLeg(0, 'TXO17200J6'), '監控中兩腳合約已變更，已停止監控；前一筆可能已送出，請先到委託確認'],
-        換環境: [() => act(async () => setMode(false)), '伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出，請先到原本環境的委託確認'],
-        按停止: [() => click(/監控中/), '已停止監控；前一筆可能已送出，請先到委託確認'],
+        改口數: [() => act(async () => type(field('input[inputmode="numeric"]'), '3')), '監控中數量已變更，已停止監控；前一筆可能已送出，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
+        改方向: [() => act(async () => press('s')), '監控中買賣方向已變更，已停止監控；前一筆可能已送出，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
+        換腳: [() => setLeg(0, 'TXO17200J6'), '監控中兩腳合約已變更，已停止監控；前一筆可能已送出，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
+        換環境: [() => act(async () => setMode(false)), '伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出，請到原本環境的「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
+        按停止: [() => click(/監控中/), '已停止監控；前一筆可能已送出，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
     };
     it.each(Object.keys(cases))('%s：停止通知說明前一筆可能已送出', async what => {
         const [apply, body] = cases[what]!;
@@ -335,7 +335,7 @@ describe('前一筆已送出、還沒回覆', () => {
         await act(async () => answer(Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true })));
         expect(watching()).toBe(false);
         expect(m.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([
-            ['組合單到價下單結果不確定', expect.stringContaining('到價監控已停止，確認後請重新啟動。')]]);
+            ['組合單到價下單結果不確定', expect.stringContaining('到價監控已停止，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC。確認後請重新啟動。')]]);
         vi.setSystemTime(Date.now() + 6_000);
         await quote({ TXO17100J6: bidask(63, 65) });
         expect(sent).toEqual([ORIGINAL]);
