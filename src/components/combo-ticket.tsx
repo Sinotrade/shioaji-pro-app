@@ -85,6 +85,7 @@ const EMPTY_LEG: LegState = {
 
 // 兩腳解析後的組合判定結果
 interface ComboResolution {
+    legKey: string; // 這是哪兩腳的結果；兩腳換掉的當下就不能再用
     kind: 'fut' | 'opt';
     combo: ManagedComboContract | null; // fut：server 驗證回的 canonical 合約
     comboType: ComboType | null; // opt：client 推導（曖昧時 null）
@@ -240,7 +241,7 @@ export function ComboTicket() {
     const [strategy, setStrategy] = useState<Strategy>('vertical');
     // 兩腳最後是策略快建帶入的，還是之後又手動、T 字、列表改過；改過就不再讓晚到的快建結果蓋掉
     const strategyOwnsLegs = useRef(true);
-    const [resolution, setResolution] = useState<ComboResolution | null>(null);
+    const [resolved, setResolution] = useState<ComboResolution | null>(null);
     const [comboError, setComboError] = useState<string | null>(null);
     // 曖昧型別（同履約價 C+P）由使用者明選 — 跨式與轉換/逆轉的腳方向
     // 完全不同，絕不能替使用者猜
@@ -415,6 +416,8 @@ export function ComboTicket() {
     const legKey = legs
         .map((l) => `${l.contract?.security_type ?? ''}${l.contract?.code ?? ''}`)
         .join('|');
+    // 換腳後到 effect 清掉之前還留著前一組的結果，用它會拿前一組的型別算新的兩腳
+    const resolution = resolved?.legKey === legKey ? resolved : null;
     // server 說反序的自動換序每組腳只試一次（key 為無序腳對）
     const swapTried = useRef(new Set<string>());
     useEffect(() => {
@@ -444,6 +447,7 @@ export function ComboTicket() {
                 return;
             }
             setResolution({
+                legKey,
                 kind: 'opt',
                 combo: null,
                 comboType: shape.comboType,
@@ -465,6 +469,7 @@ export function ComboTicket() {
                 ]);
                 if (stale) return;
                 setResolution({
+                    legKey,
                     kind: 'fut',
                     combo,
                     comboType: combo.combo_type,
@@ -522,18 +527,14 @@ export function ComboTicket() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [legKey]);
 
-    // 跨式↔轉逆：策略按鈕與「型別」按鈕共用。型別不同淨價就不同，手動或自動
-    // 帶入的都不沿用；單邊報價算不出新的就保持空白。第一次選（原本沒有型別）
-    // 和重按同一個都不清
+    // 跨式↔轉逆：策略按鈕與「型別」按鈕共用。型別不同淨價就不同，手動打的也不
+    // 沿用；第一次選（原本沒有型別）和重按同一個都不清手動打的
     const changeType = (pair: string, type: ComboType | null) => {
         const before = typePick?.pair === pair ? typePick.type : null;
         if (before === type) return;
         setTypePick(type && { pair, type });
         setArmed(false);
-        if (before) {
-            setPriceTouched(false);
-            setPrice('');
-        }
+        if (before) setPriceTouched(false);
     };
     // 策略快建的選擇有變、或再按一次策略：帶入兩腳與型別。plan 是 null 表示
     // 選的內容湊不出兩腳，清空，不留著前一組
@@ -588,6 +589,7 @@ export function ComboTicket() {
     const opened = legContract ? lastOpen(legContract) : 0;
     const reopened = [nativeQuote, leg0Quote, leg1Quote].some(q => sessionOpened(q, undefined, opened));
     const snapL1 =
+        resolution &&
         comboSnapshot &&
         // 已經開盤就不用上一個時段的帶價
         !(reopened && marketTime(comboSnapshot.datetime) < opened) &&
@@ -607,6 +609,12 @@ export function ComboTicket() {
     const decimals = hasOpt ? 1 : 0;
     // autofill price from reference mid until the user edits it
     const [priceTouched, setPriceTouched] = useState(false);
+    // 自動帶入的淨價只對算出它的那組兩腳與型別有效：換腳時上面的 legKey effect
+    // 會清掉，換型別在這裡清，之後等新的報價，沒有就留白。要排在帶入的 effect 前面
+    useEffect(() => {
+        if (!priceTouched) setPrice('');
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [effectiveType]);
     useEffect(() => {
         if (!priceTouched && refQuote) {
             setPrice(((refQuote.bid + refQuote.ask) / 2).toFixed(decimals));

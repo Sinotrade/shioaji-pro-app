@@ -11,7 +11,7 @@ import type { ServerInfo } from '../lib/shioaji';
 vi.mock('../ui', () => import('../ui/test-double'));
 const m = vi.hoisted(() => ({
     place: vi.fn(), build: vi.fn(), notify: vi.fn(), accounts: vi.fn(), options: vi.fn(),
-    lookup: vi.fn(), quotes: {} as Record<string, unknown>,
+    lookup: vi.fn(), snapshot: vi.fn(), quotes: {} as Record<string, unknown>,
     onCommit: undefined as undefined | (() => void),
     combo: null as unknown, option: null as unknown, listeners: new Set<() => void>(),
 }));
@@ -24,7 +24,7 @@ vi.mock('../lib/combo-pick', async () => ({ useComboPick: await pickStore('combo
 vi.mock('../lib/option-pick', async () => ({ useOptionLegPick: await pickStore('option') }));
 vi.mock('../lib/shioaji', () => ({
     fetchAccounts: m.accounts, fetchInfo: vi.fn().mockRejectedValue(new Error('down')), placeComboOrder: m.place, buildComboContract: m.build, cancelComboOrder: vi.fn(),
-    comboLegReq: (c: ContractInfo) => ({ code: c.code }), fetchComboSnapshot: async () => null, fetchComboTrades: vi.fn(), isUsContract: () => false,
+    comboLegReq: (c: ContractInfo) => ({ code: c.code }), fetchComboSnapshot: m.snapshot, fetchComboTrades: vi.fn(), isUsContract: () => false,
     fetchOptionRoots: async () => [{ root: 'TXO', name: '臺指選擇權' }, { root: 'TX4', name: '週選擇權' }], fetchOptions: m.options,
 }));
 vi.mock('../lib/stream', () => ({ getStreamStatus: () => 'live' }));
@@ -155,6 +155,7 @@ beforeEach(async () => {
     m.quotes = Object.fromEntries(Object.keys(contracts).map(c => [c, bidask(/[VW]6$/.test(c) ? 60 : 100, /[VW]6$/.test(c) ? 62 : 102)]));
     m.lookup.mockImplementation(async (code: string) => { if (!contracts[code]) throw new Error('404'); return contracts[code]; });
     m.options.mockImplementation(async (r: string) => chain(r));
+    m.snapshot.mockImplementation(async () => null);
     m.build.mockImplementation(async (l: { code: string }[]) => ({ code: l.map(x => x.code).join('/'), combo_type: 'TimeSpread', legs: l }));
     m.place.mockResolvedValue({ order: { id: 'c', seqno: '1' }, status: { status: 'Submitted' } });
     m.accounts.mockResolvedValue([account]);
@@ -287,6 +288,120 @@ describe('策略快建：按鈕、型別、確認文字、送出內容一致', (
             await quote({ [C]: ASK_ONLY });
             await change(0);
             expect([pickedType(), price().value]).toEqual(['Straddle', source === '手動輸入' ? '170' : '162.0']);
+        });
+    });
+
+    describe('自動帶入的淨價只對算出它的兩腳與型別有效', () => {
+        /** 連動 T 字換掉第一個沒鎖的腳：直接換成新的合約，中間沒有空白 */
+        const swapLeg = async (from: [string, string], to: string) => {
+            await mount();
+            for (const [i, code] of from.entries()) await setLeg(i, code);
+            await click(/連動 T 字/);
+            await act(async () => pickOptionLeg(to));
+        };
+
+        it.each<[string, [string, string], string, 0 | 1, string, string, string]>([
+            ['勒式換成同履約後選轉換／逆轉', ['TXO17200J6', P], C, 1, 'ConversionReversal', '82.0', '-40.0'],
+            ['價差換成同履約後選跨式', ['TXO17000V6', P], C, 0, 'Straddle', '30.0', '162.0'],
+        ])('%s：沒有新的合成報價就留白，不能送出', async (_name, from, to, pick, type, before, after) => {
+            m.quotes = { ...m.quotes, TXO17200J6: bidask(20, 22), TXO17000V6: bidask(30, 32) }; // 每個合約報價不同，換腳才看得出來
+            await mount();
+            for (const [i, code] of from.entries()) await setLeg(i, code);
+            expect(price().value).toBe(before);
+            await click(/連動 T 字/);
+            await act(async () => pickOptionLeg(to));
+            expect([legs(), pickedType(), price().value]).toEqual([[C, P], '', '']);
+            await quote({ [C]: ASK_ONLY });
+            await act(async () => typeButton(pick).click());
+            expect([pickedType(), price().value]).toEqual([type, '']);
+            await send();
+            expect(m.place).not.toHaveBeenCalled();
+            await quote({ [C]: bidask(100, 102) });
+            expect(price().value).toBe(after);
+        });
+
+        it('只換腳、型別不變（選擇權價差），新的一腳是單邊報價：留白，不能送出', async () => {
+            m.quotes = { ...m.quotes, TXO17200J6: bidask(20, 22), TXO17000J6: ASK_ONLY };
+            await swapLeg(['TXO17200J6', C], 'TXO17000J6');
+            expect(price().value).toBe('');
+            await send();
+            expect(m.place).not.toHaveBeenCalled();
+        });
+
+        it('只換腳、型別不變（期貨跨月），新的組合沒有報價：不留前一個組合的淨價', async () => {
+            m.quotes = { 'TXFJ6/TXFK6': bidask(29, 31) };
+            await mount();
+            await setLeg(0, 'TXFJ6');
+            await setLeg(1, 'TXFK6');
+            expect(price().value).toBe('30');
+            await click(/連動 T 字/);
+            await act(async () => pickOptionLeg('TXFL6')); // 換掉第一腳
+            expect([legs(), exec().textContent, price().value]).toEqual([['TXFK6', 'TXFL6'], '買進組合下單', '']);
+            await send();
+            expect(m.place).not.toHaveBeenCalled();
+            await quote({ 'TXFK6/TXFL6': bidask(9, 11) });
+            expect(price().value).toBe('10');
+        });
+
+        it('只換腳、型別不變（期貨跨月），新的組合沒有快照：不留前一個組合的快照價', async () => {
+            m.quotes = {};
+            m.snapshot.mockImplementation(async (combo: { code: string }) => combo.code === 'TXFJ6/TXFK6' ? { buy_price: 29, sell_price: 31, buy_volume: 5, sell_volume: 5, total_volume: 0, datetime: '' } : null);
+            await mount();
+            await setLeg(0, 'TXFJ6');
+            await setLeg(1, 'TXFK6');
+            expect(price().value).toBe('30');
+            const wrong: string[] = [];
+            m.onCommit = () => { if (legs().includes('TXFL6') && price().value === '30' && exec().textContent === '買進組合下單') wrong.push(legs().join()); };
+            await click(/連動 T 字/);
+            await act(async () => buttons().find(b => b.title === '鎖定此腳')!.click()); // 換第二腳
+            let build!: () => void;
+            const reply = m.build.getMockImplementation()!;
+            m.build.mockImplementationOnce(async (l: unknown) => { await new Promise<void>(resolve => { build = resolve; }); return reply(l); });
+            await act(async () => pickOptionLeg('TXFL6'));
+            expect(price().value).toBe(''); // 伺服器還在驗證新的組合
+            await act(async () => build());
+            expect([legs(), price().value, wrong]).toEqual([['TXFJ6', 'TXFL6'], '', []]);
+        });
+
+        it('兩種型別算出的買賣價剛好相同：換型別後照樣帶入', async () => {
+            m.quotes = { ...m.quotes, [C]: bidask(0, 0) };
+            await open(/^跨式$/);
+            expect(price().value).toBe('61.0');
+            await act(async () => typeButton(1).click());
+            expect([pickedType(), price().value]).toEqual(['ConversionReversal', '61.0']);
+        });
+
+        it('換走又換回，都是單邊報價：不拿之前帶入的淨價', async () => {
+            await open(/^跨式$/);
+            await quote({ [C]: ASK_ONLY });
+            await act(async () => typeButton(1).click());
+            await act(async () => typeButton(0).click());
+            expect([pickedType(), price().value]).toEqual(['Straddle', '']);
+        });
+
+        it('兩腳與型別都沒變，報價變成單邊：保留原本帶入的淨價', async () => {
+            await open(/^跨式$/);
+            await quote({ [C]: ASK_ONLY });
+            expect(price().value).toBe('162.0');
+        });
+
+        it('手動打的淨價在換腳後清掉，新的兩腳沒有報價就留白', async () => {
+            m.quotes = { ...m.quotes, TXO17000J6: ASK_ONLY };
+            await mount();
+            await setLeg(0, 'TXO17200J6');
+            await setLeg(1, C);
+            await typeIn(price(), '5');
+            await click(/連動 T 字/);
+            await act(async () => pickOptionLeg('TXO17000J6'));
+            expect(price().value).toBe('');
+        });
+
+        it('換腳不影響監控的目標淨價', async () => {
+            await open(/^跨式$/);
+            await watch('10');
+            await act(async () => typeButton(1).click());
+            await setLeg(0, 'TXO17200J6');
+            expect(field('input[placeholder="目標淨價"]').value).toBe('10');
         });
     });
 
