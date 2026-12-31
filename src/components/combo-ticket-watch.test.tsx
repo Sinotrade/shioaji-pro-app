@@ -11,6 +11,7 @@ vi.mock('../ui', () => import('../ui/test-double'));
 const m = vi.hoisted(() => ({
     accounts: vi.fn(), info: vi.fn(), place: vi.fn(), build: vi.fn(), notify: vi.fn(),
     quotes: {} as Record<string, unknown>,
+    onCommit: undefined as undefined | (() => void),
     strategy: undefined as undefined | ((codes: [string, string], type: string | null) => void),
 }));
 vi.mock('../lib/shioaji', () => ({
@@ -26,7 +27,11 @@ vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: undefined, book: undefined }) }));
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
 vi.mock('./combo-strategy', () => ({ OptionStrategyBuilder: ({ onBuild }: { onBuild: typeof m.strategy }) => { m.strategy = onBuild; return null; } }));
-vi.mock('./refresh-button', () => ({ RefreshButton: () => null }));
+// 每次畫面更新完、effect 還沒跑的那一刻呼叫 onCommit
+vi.mock('./refresh-button', async () => {
+    const { useLayoutEffect } = await import('react');
+    return { RefreshButton: () => { useLayoutEffect(() => m.onCommit?.()); return null; } };
+});
 import { ComboTicket } from './combo-ticket';
 import { useHotkeys } from '../hooks/use-hotkeys';
 import { refreshAccounts, selectAccount } from '../lib/account-store';
@@ -94,6 +99,7 @@ beforeEach(async () => {
     vi.clearAllMocks();
     localStorage.clear();
     sent.length = 0;
+    m.onCommit = undefined;
     // 17100/17000 合成 買 48／賣 52；17200/17000 合成 買 78／賣 82；17050/17000 合成 買 28／賣 32
     m.quotes = {
         TXO17100J6: bidask(50, 52), TXO17000J6: bidask(100, 102), TXO17200J6: bidask(20, 22), TXO17050J6: bidask(70, 72), TXO17000V6: bidask(60, 62),
@@ -279,6 +285,129 @@ describe('到價後、送出前的最後比對', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
+});
+
+describe('前一筆已送出、還沒回覆', () => {
+    let answer!: (error?: Error) => void;
+    /** 到價，請求已送出，伺服器還沒回覆 */
+    const inFlight = async () => {
+        const send = m.place.getMockImplementation()!;
+        m.place.mockImplementationOnce(async (...args) => {
+            const trade = await send(...args);
+            await new Promise<void>((resolve, reject) => { answer = e => (e ? reject(e) : resolve()); });
+            return trade;
+        });
+        await mount();
+        await start(40);
+        await reach();
+        expect(sent).toEqual([ORIGINAL]);
+    };
+    const cases: Record<string, [() => void | Promise<void>, string]> = {
+        改口數: [() => act(async () => type(field('input[inputmode="numeric"]'), '3')), '監控中數量已變更，已停止監控；前一筆可能已送出，請先到委託確認'],
+        改方向: [() => act(async () => press('s')), '監控中買賣方向已變更，已停止監控；前一筆可能已送出，請先到委託確認'],
+        換腳: [() => setLeg(0, 'TXO17200J6'), '監控中兩腳合約已變更，已停止監控；前一筆可能已送出，請先到委託確認'],
+        換環境: [() => act(async () => setMode(false)), '伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出，請先到原本環境的委託確認'],
+        按停止: [() => click(/監控中/), '已停止監控；前一筆可能已送出，請先到委託確認'],
+    };
+    it.each(Object.keys(cases))('%s：停止通知說明前一筆可能已送出', async what => {
+        const [apply, body] = cases[what]!;
+        await inFlight();
+        await apply();
+        expect(watching()).toBe(false);
+        expect(stops()).toEqual([body]);
+        await act(async () => answer());
+        expect(stops()).toHaveLength(1);
+    });
+
+    it('回覆之後才改內容，用原本的文字', async () => {
+        await inFlight();
+        await act(async () => answer());
+        await act(async () => press('s'));
+        expect(stops()).toEqual(['監控中買賣方向已變更，沒有再送單；確認後請重新啟動']);
+    });
+
+    it('重新啟動後前一筆結果不明：停止新的監控，通知寫出監控已停止', async () => {
+        await inFlight();
+        await act(async () => type(field('input[inputmode="numeric"]'), '3'));
+        await click(/^啟動監控$/);
+        expect(watching()).toBe(true);
+        m.notify.mockClear();
+        await act(async () => answer(Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true })));
+        expect(watching()).toBe(false);
+        expect(m.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([
+            ['組合單到價下單結果不確定', expect.stringContaining('到價監控已停止，確認後請重新啟動。')]]);
+        vi.setSystemTime(Date.now() + 6_000);
+        await quote({ TXO17100J6: bidask(63, 65) });
+        expect(sent).toEqual([ORIGINAL]);
+    });
+
+    it('監控已經停了才得知結果不明，不寫監控停止', async () => {
+        await inFlight();
+        await click(/監控中/);
+        await act(async () => answer(Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true })));
+        expect(m.notify.mock.calls.at(-1)![0].title).toBe('組合單到價下單結果不確定');
+        expect(m.notify.mock.calls.at(-1)![0].body).not.toContain('到價監控已停止');
+    });
+});
+
+describe('畫面已更新、effect 還沒跑的空檔', () => {
+    it('內容已變更：這筆不送出', async () => {
+        let dispatch!: () => void;
+        const send = m.place.getMockImplementation()!;
+        m.place.mockImplementationOnce((...args) => new Promise((resolve, reject) => { dispatch = () => { send(...args).then(resolve, reject); }; }));
+        await mount();
+        await start(40);
+        await reach();
+        expect(m.place).toHaveBeenCalledTimes(1);
+        let inGap = false;
+        m.onCommit = () => {
+            m.onCommit = undefined;
+            inGap = field('input[inputmode="numeric"]').value === '3' && watching() && !stops().length;
+            dispatch();
+        };
+        await act(async () => type(field('input[inputmode="numeric"]'), '3'));
+        expect(inGap).toBe(true);
+        expect(sent).toEqual([]);
+        expect(stops()).toEqual(['監控中數量已變更，沒有再送單；確認後請重新啟動']);
+    });
+
+    it('自動停止後馬上重新啟動：新的監控照常運作', async () => {
+        await mount();
+        await start(60 - 100); // 不會到價
+        let restarted = false;
+        m.onCommit = () => {
+            if (restarted || watching()) return;
+            restarted = true;
+            button(/^啟動監控$/).click();
+        };
+        await act(async () => press('s'));
+        m.onCommit = undefined;
+        expect(restarted).toBe(true);
+        expect(watching()).toBe(true);
+        expect(sent).toEqual(['Sell TXO17100J6+TXO17000J6 1 @ -40 IOC 1111111']);
+        await act(async () => press('b'));
+        expect(watching()).toBe(false);
+        expect(stops()).toHaveLength(2);
+    });
+});
+
+describe('目標淨價', () => {
+    it.each([' ', '\u3000', 'abc', '-', '1,2'])('「%s」不能啟動監控', async value => {
+        await mount();
+        await act(async () => press('s')); // 買價 48：當成 0 就會到價
+        await act(async () => type(field('input[placeholder="目標淨價"]'), value));
+        await click(/^啟動監控$/);
+        expect(watching()).toBe(false);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(m.notify.mock.calls.map(([n]) => n)).toEqual([{ kind: 'err', title: '到價監控未啟動', body: '請輸入有效的目標淨價（可為 0 或負值）' }]);
+    });
+
+    it.each(['0', '-5'])('%s 是合法的淨價', async value => {
+        await mount();
+        await start(Number(value));
+        await quote({ TXO17100J6: bidask(120, 122) }); // 賣價 -18
+        expect(sent).toEqual([ORIGINAL.replace('@ 40', `@ ${value}`)]);
+    });
 });
 
 describe('帳戶固定用啟動時的（#139）', () => {

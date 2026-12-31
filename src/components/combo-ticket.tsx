@@ -2,7 +2,7 @@ import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder } from '../lib/shared-order';
 import { AsyncStatus } from './async-status';
 import { RefreshButton } from './refresh-button';
-import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
+import { classifyOrderError, OUTCOME_UNKNOWN_GUIDANCE, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { useDisplayBook } from '../hooks/use-display-book';
 // src/components/combo-ticket.tsx — 期貨/選擇權組合單（managed 語意，issue #32）
@@ -140,7 +140,21 @@ interface WatchedOrder {
     dirSummary: string;
 }
 
-const watchChangedMessage = (what: string) => `監控中${what}已變更，沒有再送單；確認後請重新啟動`;
+const watchChangedMessage = (what: string) => ({
+    body: `監控中${what}已變更，沒有再送單；確認後請重新啟動`,
+    sentBody: `監控中${what}已變更，已停止監控；前一筆可能已送出，請先到委託確認`,
+});
+// 共用的 AUTO_SEND_MODE_CHANGED 不知道有沒有送出中的委託，這裡自己補
+const WATCH_MODE_CHANGED = {
+    body: AUTO_SEND_MODE_CHANGED,
+    sentBody: '伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出，請先到原本環境的委託確認',
+};
+
+// 淨價可為 0 或負，但空白/非數字不可默默變 0 — LMT 0 在多數組合是會成交的價位
+const parseNetPrice = (text: string): number | null => {
+    const price = Number(text);
+    return text.trim() && Number.isFinite(price) ? price : null;
+};
 
 // 組合淨價可以是 0 或負值，價格本身不能當「這一側存在」的訊號 —
 // 用掛量判斷（空側量為 0）
@@ -245,16 +259,19 @@ export function ComboTicket() {
     const [watchOn, setWatchOn] = useState(false);
     const [watchPrice, setWatchPrice] = useState('');
     const [attempts, setAttempts] = useState(0);
-    const watchRef = useRef({ lastFire: 0, firing: false });
+    const watchRef = useRef({ lastFire: 0, firing: false, dispatched: false }); // dispatched：請求可能已送出、還沒回覆
     // 按下「啟動監控」時的委託內容；監控只送這一份，停止後清掉。
     // 帳戶也固定用當時的（#139），之後改選帳戶不影響監控
     const watchedRef = useRef<WatchedOrder | null>(null);
-    // 停止監控並說明原因；已經停了就不重複通知
-    const stopWatch = (body: string, kind: 'info' | 'err' = 'err') => {
-        if (!watchedRef.current) return;
+    const endWatch = () => {
         watchedRef.current = null;
         setWatchOn(false);
-        notify({ kind, title: '🎯 到價監控停止', body });
+    };
+    // 停止監控並說明原因；已經停了就不重複通知。前一筆可能已送出、還沒回覆時用 sentBody
+    const stopWatch = ({ body, sentBody = body, kind = 'err' }: { body: string; sentBody?: string; kind?: 'info' | 'err' }) => {
+        if (!watchedRef.current) return;
+        endWatch();
+        notify({ kind, title: '🎯 到價監控停止', body: watchRef.current.dispatched ? sentBody : body });
     };
     // same account, for display next to the toggle while the watch runs
     const [watchAccount, setWatchAccount] = useState<Account | undefined>(undefined);
@@ -269,18 +286,20 @@ export function ComboTicket() {
         if (!watchOn) return;
         const pin = pinAutoSendMode(state => {
             setWatchPaused(state === 'unknown');
-            if (state === 'changed') stopWatch(AUTO_SEND_MODE_CHANGED);
+            if (state === 'changed') stopWatch(WATCH_MODE_CHANGED);
             else if (state === 'same' && watchHeldRef.current) {
                 setWatchResumed((n) => n + 1);
             }
         });
+        const watched = watchedRef.current;
         watchModeRef.current = pin;
         watchHeldRef.current = false;
         setWatchPaused(pin.state() === 'unknown');
         return () => {
             pin.stop();
             watchModeRef.current = null;
-            watchedRef.current = null;
+            // 只清自己那一份：清除之前可能已經重新啟動
+            if (watchedRef.current === watched) watchedRef.current = null;
             setWatchPaused(false);
         };
     }, [watchOn]);
@@ -618,7 +637,6 @@ export function ComboTicket() {
         }
         if (!watchQuote || !ready) return;
         const { target } = watched;
-        if (!Number.isFinite(target)) return;
         const hit =
             watched.action === 'Buy'
                 ? watchQuote.ask <= target
@@ -634,17 +652,17 @@ export function ComboTicket() {
         const w = watchRef.current;
         if (w.firing || Date.now() - w.lastFire < COOLDOWN_MS) return;
         if (attempts >= MAX_ATTEMPTS) {
-            stopWatch(`已達 ${MAX_ATTEMPTS} 次嘗試上限，請確認成交狀況`, 'info');
+            stopWatch({ body: `已達 ${MAX_ATTEMPTS} 次嘗試上限，請確認成交狀況`, kind: 'info' });
             return;
         }
         if (!usableCapturedAccount(watched.account)) {
-            stopWatch('監控啟動時的帳戶已不可用，未送單');
+            stopWatch({ body: '監控啟動時的帳戶已不可用，未送單' });
             return;
         }
         // 共用風控（#150）：Kill Switch／單筆上限／當日虧損上限，被擋就停監控
         const blocked = checkOrderAllowed(watched.quantity);
         if (blocked) {
-            stopWatch(`風控阻擋：${blocked}，未送單`);
+            stopWatch({ body: `風控阻擋：${blocked}，未送單` });
             return;
         }
         w.firing = true;
@@ -667,6 +685,7 @@ export function ComboTicket() {
                     if (changedNow) stopWatch(watchChangedMessage(changedNow));
                     stopped = watchedRef.current !== watched;
                     if (stopped) throw Object.assign(new Error(ORDER_INPUT_CHANGED_MESSAGE), { mutationNotStarted: true as const });
+                    w.dispatched = true;
                 } });
                 notify({
                     kind: 'ok',
@@ -686,9 +705,11 @@ export function ComboTicket() {
                 }
                 // 結果不確定：停止到價監看，避免下一個報價再觸發一次（可能重複下單）；
                 // 金鑰沒有交易權限（403）也停止：之後每次觸發都會被擋
-                if (reportOrderError('組合單到價下單', e, notify) === 'unknown' || isNoTradePermissionError(e)) setWatchOn(false);
+                const guidance = watchedRef.current ? `${OUTCOME_UNKNOWN_GUIDANCE}到價監控已停止，確認後請重新啟動。` : undefined;
+                if (reportOrderError('組合單到價下單', e, notify, guidance) === 'unknown' || isNoTradePermissionError(e)) endWatch();
             } finally {
-                watchRef.current.firing = false;
+                w.firing = false;
+                w.dispatched = false;
             }
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -705,10 +726,8 @@ export function ComboTicket() {
         }
         setArmed(false);
         if (!ready) return;
-        // 淨價可為 0 或負，但空白/非數字不可默默變 0 — LMT 0 在多數
-        // 組合是會成交的價位
-        const p = Number(price);
-        if (!price.trim() || !Number.isFinite(p)) {
+        const p = parseNetPrice(price);
+        if (p === null) {
             notify({
                 kind: 'err',
                 title: '組合單未送出',
@@ -1067,7 +1086,14 @@ export function ComboTicket() {
                     onClick={() => {
                         setAttempts(0);
                         if (watchOn) {
-                            setWatchOn(false);
+                            // 使用者自己停的不用說明，除非前一筆可能已送出
+                            if (watchRef.current.dispatched) stopWatch({ body: '已停止監控；前一筆可能已送出，請先到委託確認', kind: 'info' });
+                            else endWatch();
+                            return;
+                        }
+                        const target = parseNetPrice(watchPrice);
+                        if (target === null) {
+                            notify({ kind: 'err', title: '到價監控未啟動', body: '請輸入有效的目標淨價（可為 0 或負值）' });
                             return;
                         }
                         const account = captureSelectedAccount('F');
@@ -1085,7 +1111,7 @@ export function ComboTicket() {
                             combo: buildOrderCombo(),
                             action,
                             quantity: qty,
-                            target: Number(watchPrice),
+                            target,
                             account,
                             dirSummary,
                         };
