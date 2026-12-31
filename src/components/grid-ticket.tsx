@@ -71,6 +71,24 @@ const keyOf = (p: number) => p.toFixed(2);
 // 永遠不會被跟隨撤掉或取代。
 let gridInstanceSeq = 0;
 
+// 動態跟隨撤補用的參數；和啟動時不同就停止跟隨
+interface FollowParams {
+    startOff: number;
+    levels: number;
+    step: number;
+    qtyPer: number;
+}
+
+const FOLLOW_PARAM_LABEL: Record<keyof FollowParams, string> = {
+    startOff: '起始檔距',
+    levels: '檔數',
+    step: '間隔',
+    qtyPer: '每檔量',
+};
+const FOLLOW_PARAMS = Object.keys(FOLLOW_PARAM_LABEL) as (keyof FollowParams)[];
+
+const followChangedMessage = (what: string) => `跟隨中${what}已變更，沒有再送單；已掛出的委託沒有刪除。確認後請重新啟動`;
+
 export type GridBaseQuote = OddBaseQuote;
 
 /** 鋪單基準價：整股取整股成交價（沒有則參考價）；盤中零股只看零股行情
@@ -153,6 +171,14 @@ export function GridTicket({
     sideRef.current = side;
     const paramsRef = useRef({ startOff, levels, step, qtyPer, odd });
     paramsRef.current = { startOff, levels, step, qtyPer, odd };
+    // 按下「動態跟隨現價」時的參數；跟隨只用這一份
+    const followedRef = useRef<FollowParams | null>(null);
+    const stopFollowRef = useRef<((body: string) => void) | null>(null);
+    const followParamChanged = (): string | undefined => {
+        const followed = followedRef.current;
+        const field = followed && FOLLOW_PARAMS.find(k => paramsRef.current[k] !== followed[k]);
+        return field ? FOLLOW_PARAM_LABEL[field] : undefined;
+    };
     const onChangedRef = useRef(onOrdersChanged);
     onChangedRef.current = onOrdersChanged;
     const cycleBusy = useRef(false);
@@ -217,9 +243,8 @@ export function GridTicket({
     );
     const gridOrders = gridOrdersOf(trades, matched.owned);
 
-    const desiredPrices = (base: number): number[] => {
+    const desiredPrices = (base: number, p: FollowParams = paramsRef.current): number[] => {
         const c = contractRef.current;
-        const p = paramsRef.current;
         const s = sideRef.current;
         const out: number[] = [];
         const limits = sessionLimits(c);
@@ -458,6 +483,8 @@ export function GridTicket({
         const isContextCurrent = captureContext();
         const followContract = contractRef.current;
         const followOdd = paramsRef.current.odd;
+        const followed = followedRef.current;
+        if (!followed) return;
         const followAccount = captureSelectedAccount(
             isFuturesContract(contractRef.current) ? 'F' : 'S',
         );
@@ -471,6 +498,7 @@ export function GridTicket({
             stop('缺少有效的下單帳戶');
             return;
         }
+        stopFollowRef.current = stop;
         setFollowAccountShown(followAccount);
         missingSince.current.clear();
         // 換時段就停：新時段的第一筆成交可能離很遠，不自動照它撤補，由使用者重新啟動
@@ -498,14 +526,19 @@ export function GridTicket({
             }
             const base = lastRef.current;
             if (base === null) return;
-            // 每個週期固定單位／數量／方向（#204）；進行中若使用者改了單位或
-            // 方向，這個週期立刻停止，不以新單位送出任何一筆
-            const cycle = { qtyPer: paramsRef.current.qtyPer, odd: paramsRef.current.odd, side: sideRef.current };
+            // 檔位與數量用啟動時的參數，單位／方向每個週期固定（#204）；進行中
+            // 若使用者改了任何一項就立刻停止，不以新的內容送出任何一筆
+            const cycle = { qtyPer: followed.qtyPer, odd: paramsRef.current.odd, side: sideRef.current };
             if (cycle.odd !== followOdd) return;
             const changed = () => {
                 if (!active || sessionOver() || mode.state() !== 'same') return true;
                 if (!isContextCurrent() || paramsRef.current.odd !== cycle.odd || sideRef.current !== cycle.side) {
                     stop(ORDER_CONTEXT_CHANGED_MESSAGE);
+                    return true;
+                }
+                const param = followParamChanged();
+                if (param) {
+                    stop(followChangedMessage(param));
                     return true;
                 }
                 if (!isSelectedAccountUnchanged(followAccount)) {
@@ -528,7 +561,7 @@ export function GridTicket({
             }
             cycleBusy.current = true;
             try {
-                const desired = new Set(desiredPrices(base).map(keyOf));
+                const desired = new Set(desiredPrices(base, followed).map(keyOf));
                 const c = followContract;
                 const { owned, missing } = matchGridOrders(tradesRef.current, sent.current);
                 // 自己送的單一定要在委託列表看得到，才知道哪些檔位已經有了。看不到就不補；
@@ -618,7 +651,10 @@ export function GridTicket({
                         const failure = await placeAt(Number(k), followAccount, { ...cycle, contract: c, beforeDispatch }).then(x => { id = x; return null; }, (e: unknown) => e);
                         if (failure === null && !id) {
                             markUnsure(c.code, cycle.side, Number(k), true);
-                            stop(`@${fmtPrice(Number(k))} 已送出，但伺服器沒有回委託編號，之後認不出這一筆，已停止跟隨；請到委託面板核對`);
+                            const body = `@${fmtPrice(Number(k))} 已送出，但伺服器沒有回委託編號，之後認不出這一筆，已停止跟隨；請到委託面板核對`;
+                            // 等回應時跟隨已經停了，也要提醒核對
+                            if (active) stop(body);
+                            else notify({ kind: 'err', title: '鋪單跟隨已停止', body });
                             break;
                         }
                         // 送出前模式變成未知：沒有送，恢復後要能馬上補這一檔
@@ -641,6 +677,7 @@ export function GridTicket({
         }, FOLLOW_INTERVAL_MS);
         return () => {
             active = false;
+            stopFollowRef.current = null;
             clearInterval(timer);
             mode.stop();
             setFollowPaused(false);
@@ -648,6 +685,12 @@ export function GridTicket({
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [follow, armed, contract.code, futures, lot]);
+
+    // 參數一變更就停，不等下一輪：改了又改回也算變更
+    useEffect(() => {
+        const param = followParamChanged();
+        if (param) stopFollowRef.current?.(followChangedMessage(param));
+    }, [startOff, levels, step, qtyPer]);
 
     const preview = last !== null ? desiredPrices(last) : [];
     const numField = (
@@ -807,7 +850,10 @@ export function GridTicket({
                 className={flash.followBtn[follow ? 'on' : 'off']}
                 disabled={!armed || (!follow && !shownAccount)}
                 title='價格移動時自動撤舊補新，維持與現價的相對距離'
-                onClick={() => setFollow((f) => !f)}
+                onClick={() => {
+                    if (!follow) followedRef.current = { startOff, levels, step, qtyPer };
+                    setFollow((f) => !f);
+                }}
             >
                 {follow ? (
                     <>

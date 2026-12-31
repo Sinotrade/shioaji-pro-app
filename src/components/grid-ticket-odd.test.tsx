@@ -118,9 +118,10 @@ it('a follow cycle in flight when the unit is switched sends nothing in the new 
     await act(async () => { view.root.findAll(n => n.type === 'button' && n.props.role === 'radio' && text(n) === '整股')[0]!.props.onClick(); });
     await act(async () => { release(); await vi.advanceTimersByTimeAsync(3000); });
     expect(m.stock).not.toHaveBeenCalled();
+    expect(m.notify).not.toHaveBeenCalled(); // 每檔量跟著單位回 1，不算參數變更
 });
 
-it('a follow cycle uses the quantity it started with', async () => {
+it('a follow cycle sends nothing more once the quantity is edited', async () => {
     await act(async () => { view = create(createElement(GridTicket, { contract, trades: [] })); });
     await act(async () => { btn('盤中零股').props.onClick(); });
     await act(async () => { view.root.findAllByType('input')[3]!.props.onChange({ target: { value: '300' } }); });
@@ -131,7 +132,7 @@ it('a follow cycle uses the quantity it started with', async () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
     await act(async () => { view.root.findAllByType('input')[3]!.props.onChange({ target: { value: '5' } }); });
     await act(async () => { first(); await vi.advanceTimersByTimeAsync(10); });
-    expect(m.stock.mock.calls.slice(0, 4).map(c => [c[1].quantity, c[1].order_lot])).toEqual(Array(4).fill([300, 'IntradayOdd']));
+    expect(m.stock.mock.calls.map(c => [c[1].quantity, c[1].order_lot])).toEqual([[300, 'IntradayOdd']]);
 });
 
 it.each(['switch', 'switch back', 'unmount', 'stop', 'account'])(
@@ -159,6 +160,7 @@ it.each(['switch', 'switch back', 'unmount', 'stop', 'account'])(
         }
         await act(async () => { release(); await vi.advanceTimersByTimeAsync(6000); });
         expect(m.stock).not.toHaveBeenCalled();
+        expect(m.notify.mock.calls.filter(([n]) => n.body.includes('已變更，沒有再送單'))).toEqual([]);
         if (change !== 'unmount') expect(text(btn('動態跟隨'))).toBe('動態跟隨現價');
     },
 );
