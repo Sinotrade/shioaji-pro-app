@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuote } from '../hooks/use-stream';
+import { comboPairKey } from '../lib/combo';
 import {
     fetchOptionRoots,
     fetchOptions,
@@ -56,7 +57,7 @@ async function loadOptRoot(root: string): Promise<OptLite[]> {
     return p;
 }
 
-type Strategy = 'vertical' | 'straddle' | 'strangle' | 'convrev' | 'calendar';
+export type Strategy = 'vertical' | 'straddle' | 'strangle' | 'convrev' | 'calendar';
 
 const STRATEGY_LABEL: Record<Strategy, string> = {
     vertical: '價差',
@@ -66,13 +67,30 @@ const STRATEGY_LABEL: Record<Strategy, string> = {
     calendar: '跨月',
 };
 
+// 停止選擇這麼久才查兩腳 — 連續切履約不狂打 API
+const RESOLVE_DELAY_MS = 300;
+
 const SB_ROOT_KEY = 'sj-pro-combo-sb-root';
 
 export function OptionStrategyBuilder({
+    strategy,
+    onStrategy,
+    ticketKey,
     onBuild,
 }: {
-    // codes 已是 canonical 腳序；intended 為曖昧型別（跨式/轉逆）的明確意圖
-    onBuild: (codes: [string, string], intended: ComboType | null) => void;
+    // 由組合單保管：在組合單改型別（跨式/轉逆）時，這裡的策略要跟著改
+    strategy: Strategy;
+    onStrategy: (strategy: Strategy) => void;
+    /** 組合單目前的兩腳與型別（格式同 planKey），空白時是空字串 */
+    ticketKey: string;
+    // codes 已是 canonical 腳序；intended 為曖昧型別（跨式/轉逆）的明確意圖；
+    // null 表示目前的選擇湊不出兩腳。byUser：由使用者在這裡的操作引起，
+    // 不是合約清單晚到。delayMs：等這麼久再查兩腳
+    onBuild: (
+        plan: { codes: [string, string]; intended: ComboType | null } | null,
+        byUser: boolean,
+        delayMs: number,
+    ) => void;
 }) {
     const [roots, setRoots] = useState<ContractRoot[]>([]);
     const [root, setRoot] = useState(
@@ -81,11 +99,13 @@ export function OptionStrategyBuilder({
     const [contracts, setContracts] = useState<OptLite[] | null>(null);
     const [contractError, setContractError] = useState(false);
     const [month, setMonth] = useState('');
-    const [strategy, setStrategy] = useState<Strategy>('vertical');
     const [right, setRight] = useState<'C' | 'P'>('C');
     const [k1, setK1] = useState<number | null>(null); // 主/低履約
     const [k2, setK2] = useState<number | null>(null); // 第二/高履約
     const [farMonth, setFarMonth] = useState('');
+    // 使用者在這裡選了幾次；再按一次同一個策略也算，組合單被改過時才帶得回來
+    const [choices, setChoices] = useState(0);
+    const choose = () => setChoices((n) => n + 1);
 
     useEffect(() => {
         fetchOptionRoots()
@@ -158,7 +178,7 @@ export function OptionStrategyBuilder({
     // nearestIdx 由 ref 讀當下值，不進 deps。
     const nearestIdxRef = useRef(nearestIdx);
     nearestIdxRef.current = nearestIdx;
-    useEffect(() => {
+    const resetStrikes = () => {
         const idx = nearestIdxRef.current;
         if (idx < 0) {
             setK1(null);
@@ -167,8 +187,11 @@ export function OptionStrategyBuilder({
         }
         setK1(strikes[idx] ?? null);
         setK2(strikes[Math.min(idx + 1, strikes.length - 1)] ?? null);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [root, month, strategy, strikes.length === 0]);
+    };
+    // 換策略的那一次在按鈕的 onClick 重設：在組合單改型別也會換策略，
+    // 那時履約價不能動
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(resetStrikes, [root, month, strikes.length === 0]);
 
     useEffect(() => {
         const later = months.filter((m) => m > month);
@@ -228,17 +251,21 @@ export function OptionStrategyBuilder({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contracts, month, farMonth, strategy, right, k1, k2]);
 
-    // 選擇完整就帶入（300ms debounce — 連續切履約不狂打 API）。
+    // 選擇一變就交給組合單，不留著前一組；兩腳的查詢由組合單延後送。
     // key 含意圖型別 — 跨式↔轉逆兩腳代碼相同，只換意圖也要重帶
     const planKey = plan
-        ? `${plan.codes.join('|')}:${plan.intended ?? ''}`
+        ? `${comboPairKey(plan.codes)}:${plan.intended ?? ''}`
         : '';
+    const builtChoices = useRef(0);
     useEffect(() => {
-        if (!plan) return;
-        const t = setTimeout(() => onBuild(plan.codes, plan.intended), 300);
-        return () => clearTimeout(t);
+        const byUser = choices !== builtChoices.current;
+        builtChoices.current = choices;
+        // 剛打開、還沒選過也湊不出兩腳：不動組合單
+        if (plan || choices > 0) onBuild(plan, byUser, RESOLVE_DELAY_MS);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [planKey]);
+    }, [planKey, choices]);
+    // 組合單的內容已經不是這裡帶入的，策略就不亮
+    const inTicket = !ticketKey || ticketKey === planKey;
 
     const needK2 = strategy === 'vertical' || strategy === 'strangle';
     const needRight = strategy === 'vertical' || strategy === 'calendar';
@@ -251,7 +278,10 @@ export function OptionStrategyBuilder({
             className={dx.select}
             aria-label={label}
             value={value ?? ''}
-            onChange={(e) => onChange(Number(e.target.value))}
+            onChange={(e) => {
+                onChange(Number(e.target.value));
+                choose();
+            }}
         >
             {strikes.map((s) => (
                 <option key={s} value={s}>
@@ -273,6 +303,8 @@ export function OptionStrategyBuilder({
                     value={root}
                     onChange={(e) => {
                         setRoot(e.target.value);
+                        setContracts(null);
+                        choose();
                         localStorage.setItem(SB_ROOT_KEY, e.target.value);
                     }}
                 >
@@ -289,7 +321,10 @@ export function OptionStrategyBuilder({
                     className={dx.select}
                     aria-label='月份'
                     value={month}
-                    onChange={(e) => setMonth(e.target.value)}
+                    onChange={(e) => {
+                        setMonth(e.target.value);
+                        choose();
+                    }}
                 >
                     {months.map((m) => (
                         <option key={m} value={m}>
@@ -304,7 +339,8 @@ export function OptionStrategyBuilder({
                     {(Object.keys(STRATEGY_LABEL) as Strategy[]).map((s) => (
                         <button
                             key={s}
-                            className={styles.seg[strategy === s ? 'on' : 'off']}
+                            className={styles.seg[inTicket && strategy === s ? 'on' : 'off']}
+                            aria-pressed={inTicket && strategy === s}
                             title={
                                 s === 'vertical'
                                     ? '垂直價差：同月同權利、不同履約'
@@ -316,7 +352,13 @@ export function OptionStrategyBuilder({
                                           ? '轉換/逆轉：同履約 Call、Put 反向'
                                           : '時間價差：同履約同權利、跨月'
                             }
-                            onClick={() => setStrategy(s)}
+                            onClick={() => {
+                                if (s !== strategy) {
+                                    onStrategy(s);
+                                    resetStrikes();
+                                }
+                                choose();
+                            }}
                         >
                             {STRATEGY_LABEL[s]}
                         </button>
@@ -330,7 +372,10 @@ export function OptionStrategyBuilder({
                             <button
                                 key={r}
                                 className={styles.seg[right === r ? 'on' : 'off']}
-                                onClick={() => setRight(r)}
+                                onClick={() => {
+                                    setRight(r);
+                                    choose();
+                                }}
                             >
                                 {r === 'C' ? 'Call' : 'Put'}
                             </button>
@@ -354,7 +399,10 @@ export function OptionStrategyBuilder({
                                 className={dx.select}
                                 aria-label='遠月'
                                 value={farMonth}
-                                onChange={(e) => setFarMonth(e.target.value)}
+                                onChange={(e) => {
+                                    setFarMonth(e.target.value);
+                                    choose();
+                                }}
                             >
                                 {months
                                     .filter((m) => m > month)

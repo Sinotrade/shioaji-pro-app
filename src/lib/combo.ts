@@ -27,6 +27,9 @@ export const COMBO_TYPE_LABEL: Record<ComboType, string> = {
     WeeklyTimeSpread: '週選跨月價差',
 };
 
+/** 兩腳代碼 → 不分順序的 key，比對「是不是同一組腳」用。 */
+export const comboPairKey = (codes: readonly string[]) => [...codes].sort().join('|');
+
 /** canonical 腳係數：淨價 = Σ coef×腳價。 */
 export function comboCoefs(type: ComboType): [number, number] {
     return type === 'Straddle' || type === 'Strangle' ? [1, 1] : [-1, 1];

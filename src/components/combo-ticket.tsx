@@ -24,6 +24,7 @@ import {
     COMBO_TYPE_LABEL,
     comboContractInfo,
     comboMonthsLabel,
+    comboPairKey,
     deriveOptionShape,
     legActionsFor,
     orderFuturesLegs,
@@ -60,7 +61,7 @@ import { marketTime } from '../lib/display-book';
 import { sessionOpened } from '../lib/session-price';
 import { lastOpen } from '../lib/limit-state';
 import * as dock from './bottom-dock.css';
-import { OptionStrategyBuilder } from './combo-strategy';
+import { OptionStrategyBuilder, type Strategy } from './combo-strategy';
 import * as css from './combo-ticket.css';
 import { DepthLadder } from './depth-ladder';
 import * as styles from './order-ticket.css';
@@ -236,15 +237,15 @@ export function ComboTicket() {
     const [orderType, setOrderType] = useState<'IOC' | 'FOK' | 'ROD'>('IOC');
     const [linkChain, setLinkChain] = useState(false); // 連動 T 字
     const [sbOpen, setSbOpen] = useState(false); // 選擇權策略快建
-    // 策略快建帶入時的型別意圖（曖昧 C+P 直接落 pickType，不用再手選）
-    const intentRef = useRef<{ key: string; type: ComboType | null } | null>(
-        null,
-    );
+    const [strategy, setStrategy] = useState<Strategy>('vertical');
+    // 兩腳最後是策略快建帶入的，還是之後又手動、T 字、列表改過；改過就不再讓晚到的快建結果蓋掉
+    const strategyOwnsLegs = useRef(true);
     const [resolution, setResolution] = useState<ComboResolution | null>(null);
     const [comboError, setComboError] = useState<string | null>(null);
     // 曖昧型別（同履約價 C+P）由使用者明選 — 跨式與轉換/逆轉的腳方向
     // 完全不同，絕不能替使用者猜
-    const [pickType, setPickType] = useState<ComboType | null>(null);
+    // 選的型別連同兩腳一起記，只對那一組有效；手動選與策略快建帶入共用
+    const [typePick, setTypePick] = useState<{ pair: string; type: ComboType } | null>(null);
     const [comboSnapshot, setComboSnapshot] = useState<Snapshot | null>(null);
     const live = useTradingLive();
     const optPick = useOptionLegPick();
@@ -323,13 +324,24 @@ export function ComboTicket() {
             prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)),
         );
 
-    // 每腳一個 epoch — 快速連按策略/列表時同腳可能有多個解析在途，
-    // 只有最新那筆能落地（否則慢的舊解析會蓋出 A/B 混腳）
-    const legEpochs = useRef([0, 0]);
-    const resolveCode = async (i: number, raw: string) => {
+    // 每腳在途的查詢 — 快速連按策略/列表、或查詢中又改打代碼時，只有最新
+    // 那筆能落地（否則慢的舊查詢會蓋掉新的輸入）；換序時跟著腳一起換
+    const lookups = useRef<({ code: string } | null)[]>([null, null]);
+    const resolveCode = async (i: number, raw: string, delayMs = 0) => {
         const code = raw.trim().toUpperCase();
         if (!code) return;
-        const epoch = ++legEpochs.current[i]!;
+        const lookup = { code };
+        lookups.current[i] = lookup;
+        const land = (patch: Partial<LegState>) => {
+            const at = lookups.current.indexOf(lookup);
+            if (at < 0) return; // 已被較新的查詢或輸入取代
+            lookups.current[at] = null;
+            setLeg(at, patch);
+        };
+        if (delayMs) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            if (!lookups.current.includes(lookup)) return;
+        }
         try {
             let c = await ensureContract(code);
             if (c.security_type !== 'FUT' && c.security_type !== 'OPT') {
@@ -340,12 +352,14 @@ export function ComboTicket() {
             if (/R[12]$/.test(c.code) && c.target_code) {
                 c = await ensureContract(c.target_code);
             }
-            if (epoch !== legEpochs.current[i]) return; // 已被較新解析取代
-            setLeg(i, { contract: c, error: false, input: c.code });
+            land({ contract: c, error: false, input: c.code });
         } catch {
-            if (epoch !== legEpochs.current[i]) return;
-            setLeg(i, { contract: null, error: true });
+            land({ contract: null, error: true });
         }
+    };
+    const swapLegs = () => {
+        lookups.current.reverse();
+        setLegs((prev) => [prev[1]!, prev[0]!]);
     };
     const resolveLeg = (i: number) => resolveCode(i, legs[i]!.input);
 
@@ -367,6 +381,7 @@ export function ComboTicket() {
             { ...EMPTY_LEG, input: l1.code },
         ]);
         setArmed(false);
+        strategyOwnsLegs.current = false;
         void resolveCode(0, l0.code);
         void resolveCode(1, l1.code);
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -378,6 +393,7 @@ export function ComboTicket() {
         let target = cur.findIndex((l) => !l.locked && !l.contract);
         if (target < 0) target = cur.findIndex((l) => !l.locked);
         if (target < 0) return; // both locked
+        strategyOwnsLegs.current = false;
         void resolveCode(target, optPick.code);
         setArmed(false);
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -413,7 +429,7 @@ export function ComboTicket() {
             }
             if (shape.swapped) {
                 // 換成 canonical 腳序（effect 會因 legKey 變動重跑一次）
-                setLegs((prev) => [prev[1]!, prev[0]!]);
+                swapLegs();
                 return;
             }
             setResolution({
@@ -427,7 +443,7 @@ export function ComboTicket() {
         // FUT：先本地近月在前，再交給 server 驗 canonical＋家族
         const { swapped } = orderFuturesLegs(a, b);
         if (swapped) {
-            setLegs((prev) => [prev[1]!, prev[0]!]);
+            swapLegs();
             return;
         }
         (async () => {
@@ -455,7 +471,7 @@ export function ComboTicket() {
                     // — 每組腳只自動換一次，換過還被拒就直接顯示錯誤，
                     // 避免對無解訊息無限 ping-pong
                     swapTried.current.add(pairKey);
-                    setLegs((prev) => [prev[1]!, prev[0]!]);
+                    swapLegs();
                 } else {
                     setComboError(msg);
                 }
@@ -473,35 +489,66 @@ export function ComboTicket() {
         return retainContractQuotes({ security_type: 'FUT', exchange: 'TAIFEX', code: combo.code, target_code: null, combo } as import('../lib/types/contract').ContractBase);
     }, [resolution?.combo]);
 
+    // 兩腳都查到時的 key；還沒齊是空字串
+    const legPair = legs.every((l) => l.contract)
+        ? comboPairKey(legs.map((l) => l.contract!.code))
+        : '';
+    const pickType = legPair && typePick?.pair === legPair ? typePick.type : null;
     // 生效的組合型別：期貨由 server、選擇權由推導、曖昧由使用者選
     const effectiveType: ComboType | null =
         resolution?.comboType ??
         (resolution?.ambiguous ? pickType : null) ??
         null;
     useEffect(() => {
-        // 策略快建帶入的曖昧型別意圖：兩腳（不論順序）與意圖相符就
-        // 直接套用，使用者不用再點一次跨式/轉逆。兩腳先後解析，
-        // 過渡態（只解析一腳）不清 intent — 等兩腳齊了才判斷
-        const codes = legs
-            .map((l) => l.contract?.code)
-            .filter((c): c is string => !!c)
-            .sort();
-        const intent = intentRef.current;
-        if (intent && codes.length === 2) {
-            if (intent.key === codes.join('|')) {
-                setPickType(intent.type);
-            } else {
-                setPickType(null);
-                intentRef.current = null;
-            }
-        } else {
-            setPickType(null);
+        // 換成另一組腳就忘掉選過的型別。兩腳先後查到，只齊一腳時不清，
+        // 等兩腳齊了才判斷
+        if (legPair && typePick?.pair !== legPair) {
+            setTypePick(null);
         }
         // 換組合後淨價回到自動帶入 — 殘留上一組的手動價會誤導
         setPriceTouched(false);
         setPrice('');
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [legKey]);
+
+    // 策略快建的選擇有變、或再按一次策略：帶入兩腳與型別。plan 是 null 表示
+    // 選的內容湊不出兩腳，清空，不留著前一組
+    const applyStrategy = (
+        plan: { codes: [string, string]; intended: ComboType | null } | null,
+        byUser: boolean,
+        delayMs: number,
+    ) => {
+        if (byUser) strategyOwnsLegs.current = true;
+        else if (!strategyOwnsLegs.current) return;
+        const pair = plan ? comboPairKey(plan.codes) : '';
+        const nextType = plan?.intended ? { pair, type: plan.intended } : null;
+        const current = legs.map((l, i) => lookups.current[i]?.code ?? l.contract?.code ?? '');
+        if (plan && comboPairKey(current) === pair) {
+            // 兩腳相同（跨式↔轉逆、重複按同一個策略）：只換型別，不重查兩腳
+            if ((typePick?.pair === pair ? typePick.type : null) === plan.intended) return;
+            setTypePick(nextType);
+            setArmed(false);
+            // 型別不同淨價就不同，手動價不沿用
+            if (priceTouched) {
+                setPriceTouched(false);
+                setPrice('');
+            }
+            return;
+        }
+        setTypePick(nextType);
+        setArmed(false);
+        lookups.current = [null, null];
+        setLegs([
+            { ...EMPTY_LEG, input: plan?.codes[0] ?? '' },
+            { ...EMPTY_LEG, input: plan?.codes[1] ?? '' },
+        ]);
+        plan?.codes.forEach((code, i) => void resolveCode(i, code, delayMs));
+    };
+    // 面板上的兩腳與型別，給策略快建比對要不要亮；兩腳都空白時是空字串
+    const inputPair = comboPairKey(legs.map((l) => l.input));
+    const ticketKey = legs.some((l) => l.input)
+        ? `${inputPair}:${typePick?.pair === inputPair ? typePick.type : ''}`
+        : '';
 
     const nativeQuote = useQuote(resolution?.combo?.code ?? null);
     // 即時原生 L1（雙邊都有掛量才算）— 到價監控只吃這個或合成，
@@ -819,7 +866,11 @@ export function ComboTicket() {
                 <button
                     className={styles.iconToggle[sbOpen ? 'on' : 'off']}
                     title='選擇權策略快建：選策略與履約價，兩腳自動帶入'
-                    onClick={() => setSbOpen((v) => !v)}
+                    onClick={() => {
+                        setSbOpen((v) => !v);
+                        setStrategy('vertical');
+                        strategyOwnsLegs.current = true;
+                    }}
                     style={{ width: 'auto', padding: '2px 8px', gap: '4px' }}
                 >
                     <Zap size={11} /> 策略快建
@@ -840,19 +891,10 @@ export function ComboTicket() {
             </div>
             {sbOpen && (
                 <OptionStrategyBuilder
-                    onBuild={(codes, intended) => {
-                        intentRef.current = {
-                            key: [...codes].sort().join('|'),
-                            type: intended,
-                        };
-                        setLegs([
-                            { ...EMPTY_LEG, input: codes[0] },
-                            { ...EMPTY_LEG, input: codes[1] },
-                        ]);
-                        setArmed(false);
-                        void resolveCode(0, codes[0]);
-                        void resolveCode(1, codes[1]);
-                    }}
+                    strategy={strategy}
+                    onStrategy={setStrategy}
+                    ticketKey={ticketKey}
+                    onBuild={applyStrategy}
                 />
             )}
             <div className={css.section}>
@@ -886,9 +928,14 @@ export function ComboTicket() {
                                 placeholder='代碼 如 TXFF6 / TX417000C6'
                                 value={leg.input}
                                 style={leg.error ? { borderColor: vars.color.danger } : undefined}
-                                onChange={(e) => setLeg(i, { input: e.target.value, contract: null })}
+                                onChange={(e) => {
+                                    lookups.current[i] = null; // 還在查的是改之前的內容
+                                    strategyOwnsLegs.current = false;
+                                    setLeg(i, { input: e.target.value, contract: null });
+                                }}
                                 onKeyDown={(e) => e.key === 'Enter' && resolveLeg(i)}
-                                onBlur={() => resolveLeg(i)}
+                                // 已經查到、或正在查（可能是 T 字帶入的）就不用再查一次欄位裡的內容
+                                onBlur={() => !leg.contract && !lookups.current[i] && resolveLeg(i)}
                             />
                             {linkChain && (
                                 <button
@@ -925,9 +972,14 @@ export function ComboTicket() {
                             <button
                                 key={t}
                                 className={styles.seg[pickType === t ? 'on' : 'off']}
+                                aria-pressed={pickType === t}
                                 onClick={() => {
-                                    setPickType(t);
+                                    setTypePick({ pair: legPair, type: t });
                                     setArmed(false);
+                                    // 策略按鈕跟著改，之後換履約價才不會又變回原本的型別
+                                    if (strategyOwnsLegs.current && (strategy === 'straddle' || strategy === 'convrev')) {
+                                        setStrategy(t === 'Straddle' ? 'straddle' : 'convrev');
+                                    }
                                 }}
                             >
                                 {COMBO_TYPE_LABEL[t]}

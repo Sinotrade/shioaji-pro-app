@@ -12,7 +12,7 @@ const m = vi.hoisted(() => ({
     accounts: vi.fn(), info: vi.fn(), place: vi.fn(), build: vi.fn(), notify: vi.fn(),
     quotes: {} as Record<string, unknown>,
     onCommit: undefined as undefined | (() => void),
-    strategy: undefined as undefined | ((codes: [string, string], type: string | null) => void),
+    strategy: undefined as undefined | ((plan: { codes: [string, string]; intended: null }, byUser: boolean, delayMs: number) => void),
 }));
 vi.mock('../lib/shioaji', () => ({
     fetchAccounts: m.accounts, fetchInfo: m.info, placeComboOrder: m.place, buildComboContract: m.build, cancelComboOrder: vi.fn(),
@@ -136,7 +136,7 @@ const changes: Record<string, Case> = {
     換掉一腳: { apply: () => setLeg(0, 'TXO17200J6'), reason: '兩腳合約' },
     '連動 T 字換腳': { apply: async () => { await click(/連動 T 字/); await act(async () => pickOptionLeg('TXO17200J6')); }, reason: '兩腳合約' },
     組合商品列表帶入: { apply: () => act(async () => pickCombo({ code: 'TXFJ6/TXFK6', combo_type: 'TimeSpread', legs: [{ code: 'TXFJ6' }, { code: 'TXFK6' }] } as never)), reason: '兩腳合約' },
-    策略快建帶入: { apply: async () => { await click(/策略快建/); await act(async () => m.strategy!(['TXO17200J6', 'TXO17000J6'], null)); }, reason: '兩腳合約' },
+    策略快建帶入: { apply: async () => { await click(/策略快建/); await act(async () => m.strategy!({ codes: ['TXO17200J6', 'TXO17000J6'], intended: null }, true, 0)); }, reason: '兩腳合約' },
     口數增加: { apply: () => act(async () => type(field('input[inputmode="numeric"]'), '3')), reason: '數量' },
     目標價: { apply: () => act(async () => type(field('input[placeholder="目標淨價"]'), '60')), reason: '目標淨價' },
     模擬換成正式: { apply: () => act(async () => setMode(false)), reason: '模式' },
