@@ -326,11 +326,15 @@ export function ComboTicket() {
 
     // 每腳在途的查詢 — 快速連按策略/列表、或查詢中又改打代碼時，只有最新
     // 那筆能落地（否則慢的舊查詢會蓋掉新的輸入）；換序時跟著腳一起換
-    const lookups = useRef<({ code: string } | null)[]>([null, null]);
+    const lookups = useRef<({ code: string; tries: number } | null)[]>([null, null]);
     const resolveCode = async (i: number, raw: string, delayMs = 0) => {
         const code = raw.trim().toUpperCase();
         if (!code) return;
-        const lookup = { code };
+        // 同一個代碼還沒回就再查一次：先查到的就採用，失敗只看最後一次。
+        // 是不是真的再送一次請求由 ensureContract 決定（剛送出的會共用）
+        const current = lookups.current[i];
+        const lookup = current?.code === code ? current : { code, tries: 0 };
+        const attempt = ++lookup.tries;
         lookups.current[i] = lookup;
         const land = (patch: Partial<LegState>) => {
             const at = lookups.current.indexOf(lookup);
@@ -354,7 +358,7 @@ export function ComboTicket() {
             }
             land({ contract: c, error: false, input: c.code });
         } catch {
-            land({ contract: null, error: true });
+            if (attempt === lookup.tries) land({ contract: null, error: true });
         }
     };
     const swapLegs = () => {
@@ -362,6 +366,13 @@ export function ComboTicket() {
         setLegs((prev) => [prev[1]!, prev[0]!]);
     };
     const resolveLeg = (i: number) => resolveCode(i, legs[i]!.input);
+    // 離開欄位：還沒查到就查；正在查的重查同一個代碼（可能是 T 字帶入的，
+    // 和欄位裡的不同）
+    const resolveOnBlur = (i: number) => {
+        const pending = lookups.current[i];
+        if (pending) void resolveCode(i, pending.code);
+        else if (!legs[i]!.contract) void resolveLeg(i);
+    };
 
     // 連動 T 字 (issue #1): a click in the 選擇權 T 字 fills the next
     // unlocked leg, alternating — lock a leg to pin it while you pick the
@@ -511,6 +522,19 @@ export function ComboTicket() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [legKey]);
 
+    // 跨式↔轉逆：策略按鈕與「型別」按鈕共用。型別不同淨價就不同，手動或自動
+    // 帶入的都不沿用；單邊報價算不出新的就保持空白。第一次選（原本沒有型別）
+    // 和重按同一個都不清
+    const changeType = (pair: string, type: ComboType | null) => {
+        const before = typePick?.pair === pair ? typePick.type : null;
+        if (before === type) return;
+        setTypePick(type && { pair, type });
+        setArmed(false);
+        if (before) {
+            setPriceTouched(false);
+            setPrice('');
+        }
+    };
     // 策略快建的選擇有變、或再按一次策略：帶入兩腳與型別。plan 是 null 表示
     // 選的內容湊不出兩腳，清空，不留著前一組
     const applyStrategy = (
@@ -521,21 +545,14 @@ export function ComboTicket() {
         if (byUser) strategyOwnsLegs.current = true;
         else if (!strategyOwnsLegs.current) return;
         const pair = plan ? comboPairKey(plan.codes) : '';
-        const nextType = plan?.intended ? { pair, type: plan.intended } : null;
         const current = legs.map((l, i) => lookups.current[i]?.code ?? l.contract?.code ?? '');
         if (plan && comboPairKey(current) === pair) {
-            // 兩腳相同（跨式↔轉逆、重複按同一個策略）：只換型別，不重查兩腳
-            if ((typePick?.pair === pair ? typePick.type : null) === plan.intended) return;
-            setTypePick(nextType);
-            setArmed(false);
-            // 型別不同淨價就不同，手動價不沿用
-            if (priceTouched) {
-                setPriceTouched(false);
-                setPrice('');
-            }
+            // 兩腳相同（跨式↔轉逆、重複按同一個策略）：只換型別；還沒查到的再查一次
+            changeType(pair, plan.intended);
+            if (byUser) lookups.current.forEach((lookup, i) => lookup && void resolveCode(i, lookup.code, delayMs));
             return;
         }
-        setTypePick(nextType);
+        setTypePick(plan?.intended ? { pair, type: plan.intended } : null);
         setArmed(false);
         lookups.current = [null, null];
         setLegs([
@@ -594,7 +611,7 @@ export function ComboTicket() {
         if (!priceTouched && refQuote) {
             setPrice(((refQuote.bid + refQuote.ask) / 2).toFixed(decimals));
         }
-    }, [refQuote?.bid, refQuote?.ask, priceTouched, decimals]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [refQuote?.bid, refQuote?.ask, priceTouched, decimals, effectiveType]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 組合五檔梯點價 → 直接帶入淨價（比照一般下單面板的點價行為）
     const picked = usePickedPrice(resolution?.combo?.code ?? null);
@@ -934,8 +951,7 @@ export function ComboTicket() {
                                     setLeg(i, { input: e.target.value, contract: null });
                                 }}
                                 onKeyDown={(e) => e.key === 'Enter' && resolveLeg(i)}
-                                // 已經查到、或正在查（可能是 T 字帶入的）就不用再查一次欄位裡的內容
-                                onBlur={() => !leg.contract && !lookups.current[i] && resolveLeg(i)}
+                                onBlur={() => resolveOnBlur(i)}
                             />
                             {linkChain && (
                                 <button
@@ -974,7 +990,7 @@ export function ComboTicket() {
                                 className={styles.seg[pickType === t ? 'on' : 'off']}
                                 aria-pressed={pickType === t}
                                 onClick={() => {
-                                    setTypePick({ pair: legPair, type: t });
+                                    changeType(legPair, t);
                                     setArmed(false);
                                     // 策略按鈕跟著改，之後換履約價才不會又變回原本的型別
                                     if (strategyOwnsLegs.current && (strategy === 'straddle' || strategy === 'convrev')) {

@@ -12,6 +12,7 @@ vi.mock('../ui', () => import('../ui/test-double'));
 const m = vi.hoisted(() => ({
     place: vi.fn(), build: vi.fn(), notify: vi.fn(), accounts: vi.fn(), options: vi.fn(),
     lookup: vi.fn(), quotes: {} as Record<string, unknown>,
+    onCommit: undefined as undefined | (() => void),
     combo: null as unknown, option: null as unknown, listeners: new Set<() => void>(),
 }));
 // 真的模組會記住上一次點的，跨測試殘留；這裡每個測試重來
@@ -34,7 +35,11 @@ vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ data: [], loading: fal
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code ? m.quotes[code] : undefined), useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: undefined, book: undefined }) }));
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
-vi.mock('./refresh-button', () => ({ RefreshButton: () => null }));
+// 組合單每次畫面更新完、effect 還沒跑的那一刻呼叫 onCommit
+vi.mock('./refresh-button', async () => {
+    const { useLayoutEffect } = await import('react');
+    return { RefreshButton: () => { useLayoutEffect(() => { m.onCommit?.(); }); return null; } };
+});
 
 import { refreshAccounts, selectAccount } from '../lib/account-store';
 import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
@@ -107,6 +112,9 @@ const mount = async () => {
     root = createRoot(document.body.appendChild(document.createElement('div')));
     await act(async () => root!.render(<ComboTicket />));
 };
+const quote = (quotes: Record<string, unknown>) => act(async () => { Object.assign(m.quotes, quotes); root!.render(<ComboTicket />); });
+/** 只有賣方掛單，算不出合成報價 */
+const ASK_ONLY = { bidask: { bid_price: [0], ask_price: [102], bid_volume: [0], ask_volume: [5] } };
 const open = async (label: RegExp) => {
     await mount();
     await click(/策略快建/);
@@ -128,12 +136,21 @@ const watch = async (target: string) => {
 const FUTURES = { code: 'TXFJ6/TXFK6', combo_type: 'TimeSpread', legs: [{ code: 'TXFJ6' }, { code: 'TXFK6' }] };
 
 let rootSeq = 0;
+/** 換到沒載入過的商品（合約清單會留在模組裡，每個測試用不同的代碼） */
+const chooseFreshRoot = () => act(async () => {
+    const select = document.querySelector('select')!;
+    const value = `NEW${rootSeq}`;
+    select.append(Object.assign(document.createElement('option'), { value }));
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+});
 beforeEach(async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.clearAllMocks();
     slow.clear();
     m.combo = m.option = null;
+    m.onCommit = undefined;
     localStorage.clear();
     m.quotes = Object.fromEntries(Object.keys(contracts).map(c => [c, bidask(/[VW]6$/.test(c) ? 60 : 100, /[VW]6$/.test(c) ? 62 : 102)]));
     m.lookup.mockImplementation(async (code: string) => { if (!contracts[code]) throw new Error('404'); return contracts[code]; });
@@ -185,6 +202,16 @@ describe('策略快建：按鈕、型別、確認文字、送出內容一致', (
         expect([strategy(), legs()]).toEqual(['價差', ['TXO17200J6', C]]);
     });
 
+    it('按第一下後換成兩腳不同的策略，要重新確認', async () => {
+        await open(/^跨式$/);
+        await act(async () => exec().click());
+        await click(/^價差$/);
+        await settle();
+        expect([exec().textContent, legs()]).toEqual(['買進組合下單', ['TXO17200J6', C]]);
+        await act(async () => exec().click());
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
     it.each(['策略按鈕', '型別按鈕'])('按第一下後用%s改成轉逆，要重新確認', async how => {
         await open(/^跨式$/);
         await act(async () => exec().click());
@@ -230,13 +257,64 @@ describe('策略快建：按鈕、型別、確認文字、送出內容一致', (
         expect(exec().textContent).toMatch(/^確認/);
     });
 
-    it('換策略後手動淨價回到自動帶入', async () => {
-        await open(/^跨式$/);
-        expect(price().value).toBe('162.0');
+    describe.each(['策略按鈕', '型別按鈕'])('用%s從跨式改成轉逆', how => {
+        const change = (to: 0 | 1) => act(async () => (how === '策略按鈕' ? button([/^跨式$/, /^轉逆$/][to]!) : typeButton(to)).click());
+
+        it.each(['自動帶入', '手動輸入'])('%s的淨價換成新型別的', async source => {
+            await open(/^跨式$/);
+            expect(price().value).toBe('162.0');
+            if (source === '手動輸入') await typeIn(price(), '170');
+            await change(1);
+            expect(price().value).toBe('-40.0');
+        });
+
+        it.each(['自動帶入', '手動輸入'])('單邊報價時%s的淨價清成空白，不能送出；報價齊了才帶入', async source => {
+            await open(/^跨式$/);
+            if (source === '手動輸入') await typeIn(price(), '170');
+            await quote({ [C]: ASK_ONLY });
+            expect(price().value).toBe(source === '手動輸入' ? '170' : '162.0');
+            await change(1);
+            expect([pickedType(), price().value]).toEqual(['ConversionReversal', '']);
+            await send();
+            expect(m.place).not.toHaveBeenCalled();
+            await quote({ [C]: bidask(100, 102) });
+            expect(price().value).toBe('-40.0');
+        });
+
+        it.each(['自動帶入', '手動輸入'])('單邊報價時重按同一個，%s的淨價不變', async source => {
+            await open(/^跨式$/);
+            if (source === '手動輸入') await typeIn(price(), '170');
+            await quote({ [C]: ASK_ONLY });
+            await change(0);
+            expect([pickedType(), price().value]).toEqual(['Straddle', source === '手動輸入' ? '170' : '162.0']);
+        });
+    });
+
+    it('還沒選型別時打的淨價，第一次選型別保留', async () => {
+        await mount();
+        await setLeg(0, C);
+        await setLeg(1, P);
         await typeIn(price(), '170');
-        await click(/^轉逆$/);
-        await settle();
-        expect(price().value).toBe('-40.0');
+        await act(async () => typeButton(0).click());
+        expect([pickedType(), price().value]).toEqual(['Straddle', '170']);
+    });
+
+    it('選過的型別只對那一組腳有效：換成別組、再換回來都要重選', async () => {
+        await mount();
+        await setLeg(0, C);
+        await setLeg(1, P);
+        await act(async () => typeButton(0).click());
+        const other = ['TXO17200J6', 'TXO17200V6'];
+        const seen: string[] = [];
+        m.onCommit = () => { if (legs().join() === other.join()) seen.push(`${exec().textContent}${pickedType()}`); };
+        // 合約都查過時，兩腳一次換完，中間沒有空白
+        await act(async () => pickCombo({ legs: other.map(code => ({ code })) }));
+        expect([legs(), pickedType(), exec().textContent]).toEqual([other, '', '先選擇組合型別']);
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen.filter(x => /組合下單|Straddle/.test(x))).toEqual([]);
+        await setLeg(0, C);
+        await setLeg(1, P);
+        expect([legs(), pickedType(), exec().textContent]).toEqual([[C, P], '', '先選擇組合型別']);
     });
 
     it.each<[string, () => Promise<void>, string[]]>([
@@ -261,6 +339,18 @@ describe('策略快建：按鈕、型別、確認文字、送出內容一致', (
         expect(legs()).toEqual(['', '']);
         await send();
         expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it('兩腳手動換掉後換商品：舊商品的策略兩腳不會又出現', async () => {
+        await open(/^跨式$/);
+        await setLeg(1, 'TXO17200J6');
+        const seen: string[] = [];
+        m.onCommit = () => seen.push(legs().join());
+        m.options.mockImplementation(async () => chain('TX4'));
+        await chooseFreshRoot();
+        await settle();
+        expect(seen).not.toContain([C, P].join());
+        expect(legs()).toEqual(['TX417100J6', 'TX417100V6']);
     });
 
     it('按完策略馬上收起快建，兩腳照樣帶入', async () => {
@@ -397,19 +487,98 @@ describe('較早的查詢不蓋掉較晚的輸入', () => {
         expect(legs()).toEqual(['TX1J6', 'TXFL6']);
     });
 
-    it('策略快建的合約清單還在載入時已手動輸入：載入後不蓋掉', async () => {
+    it.each<[string, () => Promise<void>, string[]]>([
+        ['手動輸入', () => setLeg(0, C), [C, '']],
+        ['連動 T 字', async () => { await click(/連動 T 字/); await act(async () => pickOptionLeg(C)); }, [C, '']],
+        ['組合商品列表', () => act(async () => pickCombo(FUTURES)), ['TXFJ6', 'TXFK6']],
+    ])('策略快建的合約清單還在載入時已用%s帶入：載入後不蓋掉', async (_how, change, expected) => {
         let load!: () => void;
         await mount();
         await click(/策略快建/);
         await settle();
         m.options.mockImplementation(async (r: string) => { await new Promise<void>(resolve => { load = resolve; }); return chain(r); });
-        const select = document.querySelector('select')!;
-        const fresh = `TXO${rootSeq}`; // 每次用沒載入過的商品
-        select.append(Object.assign(document.createElement('option'), { value: fresh }));
-        await act(async () => { select.value = fresh; select.dispatchEvent(new Event('change', { bubbles: true })); });
-        await setLeg(0, C);
+        await chooseFreshRoot();
+        await change();
         await act(async () => load());
         await settle();
-        expect(leg(0).value).toBe(C);
+        expect(legs()).toEqual(expected);
+    });
+
+    describe('查詢一直沒有回覆', () => {
+        /** 這個代碼的每一次查詢，回覆或失敗由測試決定 */
+        const calls: { answer: () => void; fail: () => void }[] = [];
+        const hang = (code: string) => {
+            calls.length = 0;
+            m.lookup.mockImplementation((c: string) => c !== code ? Promise.resolve(contracts[c]) : new Promise((resolve, reject) => {
+                calls.push({ answer: () => resolve(contracts[c]), fail: () => reject(new Error('timeout')) });
+            }));
+        };
+        const reply = (i: number, how: 'answer' | 'fail') => act(async () => calls[i]![how]());
+
+        const retries: Record<string, () => Promise<void>> = {
+            再按同一個策略: async () => { await click(/^價差$/); await settle(); },
+            離開欄位: () => blur(0),
+        };
+        const stuck = async (retry: string) => {
+            await open(/^跨式$/);
+            hang(NEW);
+            await click(/^價差$/);
+            await settle();
+            expect(calls).toHaveLength(1);
+            await retries[retry]!();
+            expect(calls).toHaveLength(2);
+        };
+
+        it.each(Object.keys(retries))('%s會重查，查到就能下單；較早那次晚回也不影響', async retry => {
+            await stuck(retry);
+            await reply(1, 'answer');
+            expect([legs(), exec().textContent]).toEqual([[NEW, C], '買進組合下單']);
+            await reply(0, 'fail');
+            expect([legs(), exec().textContent, leg(0).style.borderColor]).toEqual([[NEW, C], '買進組合下單', '']);
+        });
+
+        it.each(Object.keys(retries))('%s重查後較早那次先失敗：等重查的結果，不標成錯誤', async retry => {
+            await stuck(retry);
+            await reply(0, 'fail');
+            expect(leg(0).style.borderColor).toBe('');
+            await reply(1, 'answer');
+            expect(exec().textContent).toBe('買進組合下單');
+        });
+
+        it.each(Object.keys(retries))('%s重查後較早那次先查到：直接採用', async retry => {
+            await stuck(retry);
+            await reply(0, 'answer');
+            expect([legs(), exec().textContent]).toEqual([[NEW, C], '買進組合下單']);
+        });
+
+        it.each(Object.keys(retries))('%s重查後又改打別的代碼：兩次結果都不蓋掉', async retry => {
+            await stuck(retry);
+            await typeIn(leg(0), OLD);
+            await reply(0, 'answer');
+            await reply(1, 'answer');
+            expect(leg(0).value).toBe(OLD);
+        });
+
+        it('查到之後又改打別的代碼：較早那次晚回也不蓋掉', async () => {
+            await stuck('離開欄位');
+            await reply(1, 'answer');
+            await typeIn(leg(0), OLD);
+            await reply(0, 'answer');
+            expect(leg(0).value).toBe(OLD);
+        });
+
+        it('T 字帶入一直沒回，離開那一腳的欄位：重查 T 字選的，不是欄位裡的舊代碼', async () => {
+            await mount();
+            await setLeg(0, C);
+            await setLeg(1, OLD);
+            await click(/連動 T 字/);
+            hang(NEW);
+            await act(async () => pickOptionLeg(NEW));
+            const at = legs().indexOf(C) === 0 ? 0 : 1; // 第一個沒鎖的腳
+            await blur(at);
+            expect(calls).toHaveLength(2);
+            await reply(1, 'answer');
+            expect(legs()).toContain(NEW);
+        });
     });
 });
