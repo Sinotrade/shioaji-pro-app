@@ -442,13 +442,27 @@ let positionReadTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingDeals = new Map<string, OrderEventReport>();
 const pendingDealVersions = new Map<string, number>();
 const pendingContracts = new Map<string, number>();
-const orderTimes = new Map<string, number>();
+/** `ts`：委託最後一則回報的時間。`ahead`：那則回報標在未來時的原始時間，這時 `ts` 改記收到的時間。 */
+const orderTimes = new Map<string, { ts: number; ahead?: number }>();
+/** 期權回報比現在晚這麼多秒以內，當成時鐘誤差；再晚就是標在未來。 */
+const REPORT_AHEAD_SEC = 5;
+const isAhead = (report: OrderReport) => report.market === 'futures' && (report.ts ?? 0) > Date.now() / 1000 + REPORT_AHEAD_SEC;
 function noteOrderTime(key: string, report: OrderReport) {
     // 期權預約與預約中的改單，時間可能標在未來，不能擋住放單與刪單。
     const ref = report.market === 'futures' ? (reportBody(report)?.order as { account?: Account })?.account : undefined;
     if (!report.ts || isFuturesReservation(report) || (ref && state.trades.some(t => t.order.id === report.id
         && t.status.status === 'PreSubmitted' && t.account && accountKey(t.account) === accountKey(ref)))) return;
-    orderTimes.set(key, report.ts);
+    // 更新委託後，預約單可能已是 Submitted，上面認不出來：改記收到的時間，更早的舊回報仍會被擋掉。
+    orderTimes.set(key, isAhead(report)
+        ? { ts: Math.max(orderTimes.get(key)?.ts ?? 0, Date.now() / 1000 - REPORT_AHEAD_SEC), ahead: report.ts }
+        : { ts: report.ts });
+}
+/** 比這筆委託已收到的回報還舊。都標在未來的改單，照原始時間互相比。 */
+function isLateReport(key: string, report: OrderReport): boolean {
+    const last = orderTimes.get(key);
+    if (!last || !report.ts) return false;
+    const edit = report.opType === 'UpdatePrice' || report.opType === 'UpdateQty';
+    return report.ts < (edit && isAhead(report) ? last.ahead ?? last.ts : last.ts);
 }
 const pendingOrders = new Map<string, OrderReport>();
 // Reject can precede the order itself. Keep the paired reports only until
@@ -1841,7 +1855,7 @@ function start() {
         const pendingOrder = pendingOrders.get(pendingKey);
         if (pendingOrder && !old
             && ['PendingSubmit', 'PreSubmitted', 'Inactive'].includes(trade.status.status)
-            && (!pendingOrder.ts || pendingOrder.ts >= (orderTimes.get(pendingKey) ?? 0))) {
+            && !isLateReport(pendingKey, pendingOrder)) {
             const body = reportBody(pendingOrder);
             const eventContract = body?.contract as { code?: string; full_code?: string } | undefined;
             const canonical = trade.contract.target_code || trade.contract.code;
@@ -1939,7 +1953,7 @@ function start() {
             const ended = returned || (report.market === 'futures' && report.opType === 'Cancel' && report.opCode === '00');
             const owner = ended ? tradableAccounts().find(a => a.account_type === 'F' && a.broker_id === ref?.broker_id && a.account_id === ref.account_id) : undefined;
             const returnKey = owner && report.id && report.ordno ? `${orderKey(owner, report.id)}:${report.ordno}` : '';
-            if (report.ts && report.ts < (orderTimes.get(key) ?? 0) && !returned && !pendingReturns.has(returnKey)) {
+            if (isLateReport(key, report) && !returned && !pendingReturns.has(returnKey)) {
                 // Its price is superseded, its lots are not.
                 if (isFuturesReduction(report)) { raise('orders', 'projection-failed', '減量回報晚到，剩餘數量待手動對帳'); schedulePublish(); }
                 return;

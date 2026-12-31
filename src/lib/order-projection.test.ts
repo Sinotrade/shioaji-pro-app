@@ -101,6 +101,30 @@ describe('#561 ordinary and simulation reports', () => {
             expect(result[0]!.status.deals).toHaveLength(1);
         }
     });
+    describe('a Filled row whose fills and cancelled lots fall short', () => {
+        /** 成交 1 口後被交易所退單，讀回 Filled 但還沒有取消量 */
+        const short = (cancelled = 0) => projectTradeDeal(project([], accepted), deal(future))!
+            .map(t => ({ ...t, status: { ...t.status, status: 'Filled' as const, cancel_quantity: cancelled } }));
+        const cut = (n: number, f: Record<string, unknown> = {}, code = '00') => order(future, 'Cancel', { quantity: n, ...f }, { cancel_quantity: n }, {}, code);
+        it.each([['Reject then Cancel', [reject, cancel]], ['Cancel then Reject', [cancel, reject]]] as const)('takes the exact balance: %s', (_name, reports) => {
+            const rows = reports.reduce<AccountedTrade[]>(project, short());
+            expect(rows[0]!.status).toMatchObject({ status: 'Filled', deal_quantity: 1, cancel_quantity: 2 });
+            for (const again of [cancel, reject]) expect(project(rows, again)).toBe(rows);
+        });
+        it('counts lots taken off earlier', () => {
+            expect(project(short(1), cut(1))[0]!.status.cancel_quantity).toBe(2);
+        });
+        it.each([1, 3])('leaves a Cancel of %i lots, not the exact balance, to reconcile', n => {
+            expect(projectOrderReport(short(), cut(n), [future])).toBeNull();
+        });
+        it('does not take a refused Cancel, another order or a fully filled order', () => {
+            const rows = short();
+            expect(project(rows, cut(2, {}, '9910'))).toBe(rows);
+            expect(projectOrderReport(rows, cut(2, { ordno: 'ord-2' }), [future])).toBeNull();
+            const full = projectTradeDeal(project([], accepted), deal(future, { quantity: 3 }))!;
+            expect(project(full, cancel)).toBe(full);
+        });
+    });
     it.each([['Cancel', '刪單被拒'], ['UpdatePrice', '改價被拒'], ['UpdateQty', '減量被拒']])('names the failed %s', (op, title) => {
         for (const code of ['9910', '88']) {
             const failed = order(future, op, {}, {}, {}, code);

@@ -250,13 +250,13 @@ describe('#561 returns and cancellations settle and clear', () => {
         await emit(deal('D1', 1, { trade_id: shared.id, seqno: shared.seqno, ordno: 'a0002K1Y' }));
         await wait(20_000);
         const reads = mocks.trades.mock.calls.length;
-        await wait(60_000);
+        await wait(90_000);
         expect(mocks.trades.mock.calls.length).toBe(reads);
         expect(reads).toBeLessThan(8);
         await refresh('orders');
         await wait(20_000);
         const after = mocks.trades.mock.calls.length;
-        await wait(60_000);
+        await wait(90_000);
         expect(mocks.trades.mock.calls.length).toBe(after);
     });
     it('#563 refused orders without a book number stay one row each', async () => {
@@ -356,6 +356,68 @@ describe('#561 reservations', () => {
         mocks.trades.mockResolvedValue([queried()]);
         await refresh('orders');
         expect(row().status.status).toBe('Submitted');
+    });
+    describe('edited after a read shows it as Submitted', () => {
+        const future = 86400 * 2 + 60;
+        /** 預約、更新委託（變成 Submitted）、再改單；改單回報的時間在未來 */
+        async function edited(edit: OrderEventReport, read: AccountedTrade = queried()) {
+            await emit(reserved());
+            mocks.trades.mockResolvedValue([read]);
+            await refresh('orders');
+            await emit(edit);
+            await wait(90_000);
+        }
+        const repriced = () => order('UpdatePrice', { price: 90 }, { ts: future });
+        const reduced = () => order('UpdateQty', { quantity: 1 }, { ts: future, cancel: 1 });
+        /** 改單之後才發生的回報 */
+        const later = 70;
+        it('a price change does not block the release or a later Cancel', async () => {
+            await edited(repriced());
+            expect(row()).toMatchObject({ order: { price: 90 }, status: { status: 'Submitted' } });
+            await emit(order('New', { price: 90 }, { ts: later, msg: '放單' }));
+            expect(row()).toMatchObject({ order: { price: 90 }, status: { status: 'Submitted', msg: '放單' } });
+            await emit(order('Cancel', { price: 90 }, { ts: later + 5, cancel: 3 }));
+            expect(row().status).toMatchObject({ status: 'Cancelled', cancel_quantity: 3 });
+            expect(orders().needsReconcile).toBe(false);
+        });
+        it('a price change does not block a refusal', async () => {
+            await edited(repriced());
+            await emit(order('New', { price: 90 }, { ts: later, code: '99Q9', msg: '可委託金額不足' }));
+            expect(row().status).toMatchObject({ status: 'Failed', msg: '可委託金額不足' });
+        });
+        it('a reduction does not block the release or a later Cancel', async () => {
+            await edited(reduced());
+            expect(row().status).toMatchObject({ status: 'Submitted', cancel_quantity: 1 });
+            await emit(order('New', {}, { ts: later, msg: '放單' }));
+            expect(row().status).toMatchObject({ status: 'Submitted', msg: '放單', cancel_quantity: 1 });
+            await emit(order('Cancel', { quantity: 2 }, { ts: later + 5, cancel: 2 }));
+            expect(row().status).toMatchObject({ status: 'Cancelled', cancel_quantity: 3 });
+            expect(orders().needsReconcile).toBe(false);
+        });
+        it('a reduction does not block a refusal', async () => {
+            await edited(reduced());
+            await emit(order('New', {}, { ts: later, code: '99Q9', msg: '可委託金額不足' }));
+            expect(row().status.status).toBe('Failed');
+        });
+        it('reports from before the change are still dropped', async () => {
+            await edited(repriced());
+            const before = row();
+            await emit(order('UpdatePrice', { price: 80 }, { ts: -30 }), order('New', { price: 100 }, { ts: -60 }),
+                order('New', { price: 100 }, { ts: -60, code: '99Q9', msg: '舊的' }));
+            expect(row()).toEqual(before);
+        });
+        it('of two changes stamped in the future, the older one arriving late is dropped', async () => {
+            await edited(repriced());
+            await emit(order('UpdatePrice', { price: 80 }, { ts: future - 1 }));
+            expect(row().order.price).toBe(90);
+        });
+        it('an ordinary change still blocks an older one, also right after a future one', async () => {
+            await edited(repriced());
+            await emit(order('UpdatePrice', { price: 95 }, { ts: later }), order('UpdatePrice', { price: 80 }, { ts: later - 1 }));
+            expect(row().order.price).toBe(95);
+            await emit(order('UpdatePrice', { price: 96 }, { ts: future }), order('UpdatePrice', { price: 80 }, { ts: later - 1 }));
+            expect(row().order.price).toBe(96);
+        });
     });
 });
 
