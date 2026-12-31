@@ -2,7 +2,7 @@ import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder } from '../lib/shared-order';
 import { AsyncStatus } from './async-status';
 import { RefreshButton } from './refresh-button';
-import { classifyOrderError, OUTCOME_UNKNOWN_GUIDANCE, reportOrderError } from '../lib/order-outcome';
+import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { useDisplayBook } from '../hooks/use-display-book';
 // src/components/combo-ticket.tsx — 期貨/選擇權組合單（managed 語意，issue #32）
@@ -140,18 +140,26 @@ interface WatchedOrder {
     dirSummary: string;
 }
 
-// 前一筆可能已送出時到哪裡核對。IOC 成交或取消後不在「在途組合單」裡，
-// 那裡沒有不代表沒送出；有沒有成交要看更新後的持倉
-const CHECK_POSITIONS = '「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC';
+// 組合單到哪裡核對（手動送單與到價監控共用）。「委託」分頁不讀組合委託；IOC 成交或取消後
+// 也不在「在途組合單」裡；口數沒變可能是沒成交或還沒更新到，所以都不能當成沒送出
+const CHECK_POSITIONS = '到「持倉」按「更新持倉」核對口數，無法確認時先不要重送；口數沒變或「在途組合單」查不到，都不代表沒送出';
+
+// 組合單送出失敗或結果不確定的通知。分類、停止與自動更新都照共用的，只換說明文字
+const reportComboError = (label: string, e: unknown, watching = false) => {
+    // 逾時的共用說明會叫人查詢委託，改寫原因；其他標記原樣保留
+    const timedOut = classifyOrderError(e) === 'unknown' && (e as { requestTimedOut?: unknown } | null)?.requestTimedOut === true;
+    return reportOrderError(label, timedOut ? Object.assign(new Error('連線逾時，沒有收到回覆'), e) : e, notify,
+        `${watching ? '到價監控已停止，' : ''}委託可能已經成立。請${CHECK_POSITIONS}。`);
+};
 
 const watchChangedMessage = (what: string) => ({
     body: `監控中${what}已變更，沒有再送單；確認後請重新啟動`,
-    sentBody: `監控中${what}已變更，已停止監控；前一筆可能已送出，請到${CHECK_POSITIONS}`,
+    sentBody: `監控中${what}已變更，已停止監控；前一筆可能已送出。請${CHECK_POSITIONS}`,
 });
 // 共用的 AUTO_SEND_MODE_CHANGED 不知道有沒有送出中的委託，這裡自己補
 const WATCH_MODE_CHANGED = {
     body: AUTO_SEND_MODE_CHANGED,
-    sentBody: `伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出，請到原本環境的${CHECK_POSITIONS}`,
+    sentBody: `伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出。請在原本的環境${CHECK_POSITIONS}`,
 };
 
 // 手動送單與到價監控共用；空白或不是數字回 null
@@ -656,7 +664,7 @@ export function ComboTicket() {
         const w = watchRef.current;
         if (w.firing || Date.now() - w.lastFire < COOLDOWN_MS) return;
         if (attempts >= MAX_ATTEMPTS) {
-            stopWatch({ body: `已達 ${MAX_ATTEMPTS} 次嘗試上限，請確認成交狀況`, kind: 'info' });
+            stopWatch({ body: `已達 ${MAX_ATTEMPTS} 次嘗試上限。請${CHECK_POSITIONS}`, kind: 'info' });
             return;
         }
         if (!usableCapturedAccount(watched.account)) {
@@ -694,7 +702,7 @@ export function ComboTicket() {
                 notify({
                     kind: 'ok',
                     title: `🎯 到價觸發第 ${attempts + 1} 次`,
-                    body: `${watched.action === 'Buy' ? '買進' : '賣出'}組合（${watched.dirSummary}）${watched.quantity} @ ${target}（${orderStatusWithNumber(trade)}）— 請確認成交，避免重複下單`,
+                    body: `${watched.action === 'Buy' ? '買進' : '賣出'}組合（${watched.dirSummary}）${watched.quantity} @ ${target}（${orderStatusWithNumber(trade)}）。請${CHECK_POSITIONS}`,
                 });
                 // Active reports update normal orders; combo state can be reconciled manually.
             } catch (e) {
@@ -709,8 +717,7 @@ export function ComboTicket() {
                 }
                 // 結果不確定：停止到價監看，避免下一個報價再觸發一次（可能重複下單）；
                 // 金鑰沒有交易權限（403）也停止：之後每次觸發都會被擋
-                const guidance = watchedRef.current ? `${OUTCOME_UNKNOWN_GUIDANCE}到價監控已停止，請到${CHECK_POSITIONS}。確認後請重新啟動。` : undefined;
-                if (reportOrderError('組合單到價下單', e, notify, guidance) === 'unknown' || isNoTradePermissionError(e)) endWatch();
+                if (reportComboError('組合單到價下單', e, watchedRef.current !== null) === 'unknown' || isNoTradePermissionError(e)) endWatch();
             } finally {
                 w.firing = false;
                 w.dispatched = false;
@@ -774,7 +781,7 @@ export function ComboTicket() {
             });
             // Active reports update normal orders; combo state can be reconciled manually.
         } catch (e) {
-            reportOrderError('組合單', e, notify);
+            reportComboError('組合單', e);
         } finally {
             setBusy(false);
         }
@@ -1093,7 +1100,7 @@ export function ComboTicket() {
                         setAttempts(0);
                         if (watchOn) {
                             // 使用者自己停的不用說明，除非前一筆可能已送出
-                            if (watchRef.current.dispatched) stopWatch({ body: `已停止監控；前一筆可能已送出，請到${CHECK_POSITIONS}`, kind: 'info' });
+                            if (watchRef.current.dispatched) stopWatch({ body: `已停止監控；前一筆可能已送出。請${CHECK_POSITIONS}`, kind: 'info' });
                             else endWatch();
                             return;
                         }

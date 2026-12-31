@@ -54,7 +54,7 @@
   不經過 `placeQuickOrder` 與「手動下單確認」（判斷：背景執行是否檢查風控，程式不在本 repo，沒有核對）。
 - 「手動下單確認」預設關閉（`src/lib/risk.ts` 的預設值 `confirmManualOrders: false`），所以經 `placeQuickOrder` 接上確認的入口預設不跳確認視窗。`requestOrderConfirm` 本身不看這個設定，自己呼叫時要先判斷 `getRiskSettings().confirmManualOrders`（例：`order-ticket.tsx`）。這個設定在設定視窗叫「手動下單確認」，在條件單設定裡的名稱是「下單確認（含平倉）」（`src/components/conditional-dialogs.tsx`），兩處名稱不同。
 - 結果不明（UX-TRADE-8）：手動單由 `src/lib/order-outcome.ts` 的 `reportOrderError` 跳錯誤通知，內容是 `OUTCOME_UNKNOWN_GUIDANCE`
-  （請到「委託」分頁確認，確認前請勿重新下單），並自動更新委託一次；本視窗的觸價單改成結果未知狀態並跳通知
+  （請到「委託」分頁確認，確認前請勿重新下單），並自動更新委託一次；組合單（`combo-ticket.tsx`）用自己的說明，請使用者到「持倉」按「更新持倉」核對，因為「委託」分頁不讀組合委託；本視窗的觸價單改成結果未知狀態並跳通知
   （`src/lib/trigger-engine.ts` 的 `exitUnknown`，通知寫「系統不會自動重送」）；「委託待確認」（`src/lib/execution/pending-confirm.ts`）只接背景執行的單。
 - 證券下單回應 `PendingSubmit`／`"0"`／書號 `00000`：預約單與被風控擋下的單欄位相同，只看 `msg`。`src/lib/order-status-label.ts` 的 `unbookedKind` 只認得預約單的固定文字；其他文字一律當結果不明，顯示原文，由回報或更新委託決定；在那之前委託可能還在，照樣計入未成交、佔可賣數量、可以刪單。更新完仍沒有結果時，由使用者按「我已核對，釋放股數」（`trading-state.ts` 的 `releaseUnconfirmedOrder`）放開，不會自動賣出；委託的交易日結束後也不再計入。
 - 手動下單確認：[`requestOrderConfirm`](../../src/lib/order-confirm.ts)，一次只處理一筆。上面用 `source: 'auto'` 的單、背景執行送出的單、

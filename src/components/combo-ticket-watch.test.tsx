@@ -287,6 +287,55 @@ describe('到價後、送出前的最後比對', () => {
 
 });
 
+const CHECK = '請到「持倉」按「更新持倉」核對口數，無法確認時先不要重送；口數沒變或「在途組合單」查不到，都不代表沒送出';
+// 組合單的通知都不叫人看「委託」分頁，也不說會自動更新委託
+const ORDERS_TAB = /「委託」分頁|自動更新委託|查詢委託/;
+afterEach(() => { for (const [n] of m.notify.mock.calls) expect(n.body).not.toMatch(ORDERS_TAB); });
+
+describe('組合單自己的核對說明', () => {
+    // api.ts 逾時的共用說明
+    const timedOut = () => Object.assign(new Error('連線忙碌，委託送出結果未確認；請求可能已送達，請先查詢委託，勿直接重送'), { mutationOutcomeUnknown: true, requestTimedOut: true });
+    const manual = async () => {
+        await mount();
+        await click(/組合下單$/);
+        await click(/^確認/);
+        expect(m.place).toHaveBeenCalledTimes(1);
+    };
+
+    it.each([['伺服器回覆不確定', () => Object.assign(new Error('委託結果不確定（HTTP 409）：x'), { mutationOutcomeUnknown: true }), '委託結果不確定（HTTP 409）：x'],
+        ['逾時', timedOut, '連線逾時，沒有收到回覆']])('手動送單：%s', async (_name, error, detail) => {
+        m.place.mockRejectedValue(error());
+        await manual();
+        expect(m.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([['組合單結果不確定', `委託可能已經成立。${CHECK}。（${detail}）`]]);
+    });
+
+    it('手動送單被拒絕：照原本顯示原因', async () => {
+        m.place.mockRejectedValue(new Error('400 價格超過漲跌停'));
+        await manual();
+        expect(m.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([['組合單失敗', '400 價格超過漲跌停']]);
+    });
+
+    it('監控中逾時：停止監控，不自動重送', async () => {
+        m.place.mockRejectedValue(timedOut());
+        await mount();
+        await start(40);
+        await reach();
+        expect(watching()).toBe(false);
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([
+            ['組合單到價下單結果不確定', `到價監控已停止，委託可能已經成立。${CHECK}。（連線逾時，沒有收到回覆）`]]);
+    });
+
+    it('到價送出成功', async () => {
+        await mount();
+        await start(40);
+        await reach();
+        const [n] = m.notify.mock.calls.at(-1)!;
+        expect(n.title).toBe('🎯 到價觸發第 1 次');
+        expect(n.body.endsWith(`。${CHECK}`)).toBe(true);
+    });
+});
+
 describe('前一筆已送出、還沒回覆', () => {
     let answer!: (error?: Error) => void;
     /** 到價，請求已送出，伺服器還沒回覆 */
@@ -303,11 +352,11 @@ describe('前一筆已送出、還沒回覆', () => {
         expect(sent).toEqual([ORIGINAL]);
     };
     const cases: Record<string, [() => void | Promise<void>, string]> = {
-        改口數: [() => act(async () => type(field('input[inputmode="numeric"]'), '3')), '監控中數量已變更，已停止監控；前一筆可能已送出，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
-        改方向: [() => act(async () => press('s')), '監控中買賣方向已變更，已停止監控；前一筆可能已送出，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
-        換腳: [() => setLeg(0, 'TXO17200J6'), '監控中兩腳合約已變更，已停止監控；前一筆可能已送出，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
-        換環境: [() => act(async () => setMode(false)), '伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出，請到原本環境的「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
-        按停止: [() => click(/監控中/), '已停止監控；前一筆可能已送出，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC'],
+        改口數: [() => act(async () => type(field('input[inputmode="numeric"]'), '3')), `監控中數量已變更，已停止監控；前一筆可能已送出。${CHECK}`],
+        改方向: [() => act(async () => press('s')), `監控中買賣方向已變更，已停止監控；前一筆可能已送出。${CHECK}`],
+        換腳: [() => setLeg(0, 'TXO17200J6'), `監控中兩腳合約已變更，已停止監控；前一筆可能已送出。${CHECK}`],
+        換環境: [() => act(async () => setMode(false)), `伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出。${CHECK.replace('請', '請在原本的環境')}`],
+        按停止: [() => click(/監控中/), `已停止監控；前一筆可能已送出。${CHECK}`],
     };
     it.each(Object.keys(cases))('%s：停止通知說明前一筆可能已送出', async what => {
         const [apply, body] = cases[what]!;
@@ -335,7 +384,7 @@ describe('前一筆已送出、還沒回覆', () => {
         await act(async () => answer(Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true })));
         expect(watching()).toBe(false);
         expect(m.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([
-            ['組合單到價下單結果不確定', expect.stringContaining('到價監控已停止，請到「持倉」分頁按「更新持倉」，核對是否成交；「在途組合單」不會列出已成交或已取消的 IOC。確認後請重新啟動。')]]);
+            ['組合單到價下單結果不確定', `到價監控已停止，委託可能已經成立。${CHECK}。（timeout）`]]);
         vi.setSystemTime(Date.now() + 6_000);
         await quote({ TXO17100J6: bidask(63, 65) });
         expect(sent).toEqual([ORIGINAL]);
@@ -346,7 +395,7 @@ describe('前一筆已送出、還沒回覆', () => {
         await click(/監控中/);
         await act(async () => answer(Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true })));
         expect(m.notify.mock.calls.at(-1)![0].title).toBe('組合單到價下單結果不確定');
-        expect(m.notify.mock.calls.at(-1)![0].body).not.toContain('到價監控已停止');
+        expect(m.notify.mock.calls.at(-1)![0].body).toBe(`委託可能已經成立。${CHECK}。（timeout）`);
     });
 });
 
@@ -475,7 +524,7 @@ describe('重新啟動監控，嘗試次數從 0 算起', () => {
         }
         await quote(quotes);
         expect(sent).toEqual([result, result, result]);
-        expect(stops().at(-1)).toContain('已達 3 次嘗試上限');
+        expect(stops().at(-1)).toBe(`已達 3 次嘗試上限。${CHECK}`);
     });
 });
 

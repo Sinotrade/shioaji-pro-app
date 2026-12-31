@@ -149,8 +149,7 @@ describe('orderErrorNotice / reportOrderError (#249)', () => {
         const notice = orderErrorNotice('⚡ 閃電下單', unknown);
         expect(notice.title).toBe('⚡ 閃電下單結果不確定');
         expect(notice.title + notice.body).not.toContain('失敗');
-        expect(notice.body).toContain('委託');
-        expect(notice.body).toContain('請勿重新下單');
+        expect(notice.body).toBe('委託可能已經成立。請等待委託回報，或到「委託」分頁確認；確認前請勿重新下單。系統會自動更新委託一次。（委託結果不確定（HTTP 409 OrderOutcomeUnknown）：x）');
         const notify = vi.fn();
         expect(reportOrderError('圖表下單', unknown, notify)).toBe('unknown');
         expect(reportOrderError('組合單', unknown, notify)).toBe('unknown');
