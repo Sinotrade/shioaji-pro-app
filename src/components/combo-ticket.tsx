@@ -19,7 +19,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
 import { useQuery } from '../hooks/use-query';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
-import { getAccountState, useAccounts } from '../lib/account-store';
+import { useAccounts } from '../lib/account-store';
 import {
     COMBO_TYPE_LABEL,
     comboContractInfo,
@@ -31,7 +31,6 @@ import {
 } from '../lib/combo';
 import { useComboPick } from '../lib/combo-pick';
 import { ensureContract } from '../lib/contracts-cache';
-import { accountMatches } from '../lib/flash-account';
 import { useOptionLegPick } from '../lib/option-pick';
 import { usePickedPrice } from '../lib/price-sync';
 import { retainContractQuotes } from '../lib/quote-ownership';
@@ -247,7 +246,8 @@ export function ComboTicket() {
     const [watchPrice, setWatchPrice] = useState('');
     const [attempts, setAttempts] = useState(0);
     const watchRef = useRef({ lastFire: 0, firing: false });
-    // 按下「啟動監控」時的委託內容與帳戶（#139）；監控只送這一份，停止後清掉
+    // 按下「啟動監控」時的委託內容；監控只送這一份，停止後清掉。
+    // 帳戶也固定用當時的（#139），之後改選帳戶不影響監控
     const watchedRef = useRef<WatchedOrder | null>(null);
     // 停止監控並說明原因；已經停了就不重複通知
     const stopWatch = (body: string, kind: 'info' | 'err' = 'err') => {
@@ -600,11 +600,7 @@ export function ComboTicket() {
     const changedSince = (w: WatchedOrder): string | undefined => {
         const now = watchContentRef.current;
         const field = WATCH_FIELDS.find((k) => now[k] !== w.content[k]);
-        if (field) return WATCH_FIELD_LABEL[field];
-        const { selectedFutures: selected } = getAccountState();
-        // 模式未知時帳戶選擇可能暫時是空的，確認後再比
-        if (!selected && watchModeRef.current?.state() === 'unknown') return undefined;
-        return accountMatches(selected, w.account) ? undefined : '帳戶';
+        return field && WATCH_FIELD_LABEL[field];
     };
 
     // watcher: buy when the ASK drops to target; sell when the BID rises.
@@ -696,7 +692,7 @@ export function ComboTicket() {
             }
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [watchQuote?.bid, watchQuote?.ask, watchOn, legKey, effectiveType, action, qty, watchPrice, selectedFuturesKey, ready, attempts, watchResumed]);
+    }, [watchQuote?.bid, watchQuote?.ask, watchOn, legKey, effectiveType, action, qty, watchPrice, ready, attempts, watchResumed]);
 
     // 使用者選的內容（自動帶入的淨價不算）：等 /info 期間改了就不送
     const inputKey = [legKey, effectiveType, action, qty, orderType, priceTouched ? price : ''].join('|');

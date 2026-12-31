@@ -133,7 +133,6 @@ const changes: Record<string, Case> = {
     策略快建帶入: { apply: async () => { await click(/策略快建/); await act(async () => m.strategy!(['TXO17200J6', 'TXO17000J6'], null)); }, reason: '兩腳合約' },
     口數增加: { apply: () => act(async () => type(field('input[inputmode="numeric"]'), '3')), reason: '數量' },
     目標價: { apply: () => act(async () => type(field('input[placeholder="目標淨價"]'), '60')), reason: '目標淨價' },
-    帳戶: { apply: () => act(async () => selectAccount(accountB)), reason: '帳戶' },
     模擬換成正式: { apply: () => act(async () => setMode(false)), reason: '模式' },
     '連線中斷後換成正式': { apply: async () => { await act(async () => forgetServerInfo(getApiBase())); await act(async () => setMode(false)); }, reason: '模式' },
 };
@@ -208,7 +207,6 @@ describe('監控中內容變更', () => {
 
     it.each([
         ['方向', () => press('s'), () => press('b')],
-        ['帳戶', () => selectAccount(accountB), () => selectAccount(accountA)],
         ['環境', () => setMode(false), () => setMode(true)],
     ])('%s換走又換回也算變更', async (_what, away, back) => {
         await mount();
@@ -258,7 +256,6 @@ describe('到價後、送出前的最後比對', () => {
         換腳: () => type(leg(0), 'TXO17200J6'),
         口數: () => type(field('input[inputmode="numeric"]'), '3'),
         目標價: () => type(field('input[placeholder="目標淨價"]'), '41'),
-        帳戶: () => selectAccount(accountB),
         環境: () => setMode(false),
         按停止: () => button(/監控中/).click(),
         關掉面板: () => { root!.unmount(); root = undefined; },
@@ -282,14 +279,74 @@ describe('到價後、送出前的最後比對', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
-    it('帳戶換了但畫面還沒更新，也不送出', async () => {
+});
+
+describe('帳戶固定用啟動時的（#139）', () => {
+    it('換帳戶後到價，仍用啟動時的帳戶送一次，面板照樣顯示那個帳戶', async () => {
+        await mount();
+        await start(40);
+        const shown = () => document.querySelector('[title="監控啟動時固定的下單帳戶"]')!.textContent;
+        const before = shown();
+        await act(async () => selectAccount(accountB));
+        expect(watching()).toBe(true);
+        expect(shown()).toBe(before);
+        await reach();
+        expect(sent).toEqual([ORIGINAL]);
+        expect(stops()).toEqual([]);
+    });
+
+    it('到價後、送出前才換帳戶，也用啟動時的帳戶送', async () => {
         const send = m.place.getMockImplementation()!;
         m.place.mockImplementation(async (...args) => { selectAccount(accountB); return send(...args); });
         await mount();
         await start(40);
         await reach();
-        expect(sent).toEqual([]);
-        expect(stops()).toEqual([expect.stringContaining('帳戶')]);
+        expect(sent).toEqual([ORIGINAL]);
+    });
+
+    it('啟動時的帳戶不可用：到價不送並停止，也不改用別的帳戶', async () => {
+        await mount();
+        await start(40);
+        m.accounts.mockResolvedValue([accountB]);
+        await act(async () => { await refreshAccounts(); selectAccount(accountB); });
+        await reach();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(watching()).toBe(false);
+        expect(stops()).toEqual(['監控啟動時的帳戶已不可用，未送單']);
+    });
+});
+
+describe('重新啟動監控，嘗試次數從 0 算起', () => {
+    const count = () => button(/監控中/).textContent!.trim();
+    const restarts: Record<string, { stop: () => void | Promise<void>; quotes: Record<string, unknown>; result: string }> = {
+        按停止: { stop: () => click(/監控中/), quotes: { TXO17100J6: bidask(63, 65) }, result: ORIGINAL },
+        換掉一腳: { stop: () => setLeg(0, 'TXO17200J6'), quotes: { TXO17200J6: bidask(63, 65) }, result: ORIGINAL.replace('TXO17100J6', 'TXO17200J6') },
+    };
+    it.each(Object.keys(restarts))('%s後重新啟動', async what => {
+        const { stop, quotes, result } = restarts[what]!;
+        await mount();
+        await start(40);
+        for (let i = 0; i < 2; i += 1) {
+            await quote({ TXO17100J6: bidask(62 + i, 64 + i) });
+            vi.setSystemTime(Date.now() + 6_000);
+        }
+        expect(count()).toBe('監控中 2/3');
+        await stop();
+        expect(watching()).toBe(false);
+        sent.length = 0;
+        await quote({ TXO17100J6: bidask(50, 52) });
+        await start(40);
+        expect(count()).toBe('監控中 0/3');
+        // 重新算滿 3 次才停
+        for (let i = 0; i < 3; i += 1) {
+            await quote(quotes);
+            expect(count()).toBe(`監控中 ${i + 1}/3`);
+            vi.setSystemTime(Date.now() + 6_000);
+            await quote({ TXO17100J6: bidask(50, 52), TXO17200J6: bidask(20, 22) });
+        }
+        await quote(quotes);
+        expect(sent).toEqual([result, result, result]);
+        expect(stops().at(-1)).toContain('已達 3 次嘗試上限');
     });
 });
 
