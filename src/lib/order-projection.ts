@@ -67,9 +67,9 @@ export function projectOrderReport(rows: AccountedTrade[], report: OrderEventRep
             status: 'Cancelled', msg: ['交易所退單', report.opMsg].filter(Boolean).join(' ') } });
     }
     if (old && report.quantity !== quantity && !futuresOperationQuantity) return null;
-    if (old?.status.status === 'Filled') return rows;
-    if (old?.status.status === 'Cancelled') {
+    if (old?.status.status === 'Cancelled' || old?.status.status === 'Filled') {
         // The accompanying Cancel may arrive second. Only accept the exact balance once.
+        // A read in between can list a part-filled order as Filled before its cancelled lots.
         if (report.market !== 'futures' || report.opType !== 'Cancel' || report.opCode !== '00' || deals + cancelled === quantity) return rows;
         if ((bookNo(old.order) && bookNo(old.order) !== report.ordno) || deals + cancelled + report.cancelQuantity !== quantity) return null;
         return rows.map(t => t !== old ? t : { ...t, status: { ...t.status, cancel_quantity: cancelled + report.cancelQuantity } });
