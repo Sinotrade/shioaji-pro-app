@@ -150,7 +150,7 @@ const WATCH_MODE_CHANGED = {
     sentBody: '伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出，請先到原本環境的委託確認',
 };
 
-// 淨價可為 0 或負，但空白/非數字不可默默變 0 — LMT 0 在多數組合是會成交的價位
+// 手動送單與到價監控共用；空白或不是數字回 null
 const parseNetPrice = (text: string): number | null => {
     const price = Number(text);
     return text.trim() && Number.isFinite(price) ? price : null;
@@ -726,6 +726,8 @@ export function ComboTicket() {
         }
         setArmed(false);
         if (!ready) return;
+        // 淨價可為 0 或負，但空白/非數字不可默默變 0 — LMT 0 在多數
+        // 組合是會成交的價位
         const p = parseNetPrice(price);
         if (p === null) {
             notify({
