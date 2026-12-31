@@ -60,6 +60,7 @@
 - 手動下單確認：[`requestOrderConfirm`](../../src/lib/order-confirm.ts)，一次只處理一筆。上面用 `source: 'auto'` 的單、背景執行送出的單、
   Agent 下單（[order-confirm-split.md](order-confirm-split.md)）不經過它：Agent 的下單、刪單、改單在獨立的核可視窗（`src/approval/main.tsx`）同意或拒絕，按鈕呼叫 Tauri 命令 `agent_approval_respond`。另外：
   - 組合單（`src/components/combo-ticket.tsx`）手動送出用自己的兩段式按鈕，到價監控自動送出，都不經過它。
+    到價監控只送按下「啟動監控」時的內容；監控中兩腳、組合型別、買賣方向、數量、目標淨價、帳戶或環境有變更就停止監控並通知，要重新啟動。
   - 網格（`grid-ticket.tsx`）、整零價差（`odd-spread.tsx`）、股票股數平倉（`placeStockExitByShares`）在送出前整批確認一次，之後各筆不再確認。
   - 「全平並取消」在條件單面板按下時有自己的兩段式確認；「收盤前平倉」到時間直接執行，另一個平倉還在執行就排隊，等到收盤仍沒輪到就不送出並警告；「再平倉剩餘部位」按一次就送出。
 - 改量（減量）結果不明後，同一筆委託先不能再改量（`src/lib/qty-change-guard.ts`，台股與美股共用、每個視窗都有效），到收到這筆的減量或刪單回報，或更新委託有結果為止（看到已取消量改變，或查詢在結果不明 5 秒後才開始）；刪單隨時可以。送出的是「要減掉多少」，用舊的剩餘量再算一次會減兩次。

@@ -19,7 +19,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
 import { useQuery } from '../hooks/use-query';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
-import { useAccounts } from '../lib/account-store';
+import { getAccountState, useAccounts } from '../lib/account-store';
 import {
     COMBO_TYPE_LABEL,
     comboContractInfo,
@@ -31,6 +31,7 @@ import {
 } from '../lib/combo';
 import { useComboPick } from '../lib/combo-pick';
 import { ensureContract } from '../lib/contracts-cache';
+import { accountMatches } from '../lib/flash-account';
 import { useOptionLegPick } from '../lib/option-pick';
 import { usePickedPrice } from '../lib/price-sync';
 import { retainContractQuotes } from '../lib/quote-ownership';
@@ -110,6 +111,37 @@ function LegQuoteRow({ contract }: { contract: ContractInfo }) {
         </span>
     );
 }
+
+// 到價監控會送出的內容；和啟動時不同就停止監控
+interface WatchContent {
+    legs: string;
+    comboType: ComboType | null;
+    action: 'Buy' | 'Sell';
+    quantity: number;
+    target: string;
+}
+
+const WATCH_FIELD_LABEL: Record<keyof WatchContent, string> = {
+    legs: '兩腳合約',
+    comboType: '組合型別',
+    action: '買賣方向',
+    quantity: '數量',
+    target: '目標淨價',
+};
+const WATCH_FIELDS = Object.keys(WATCH_FIELD_LABEL) as (keyof WatchContent)[];
+
+// 按下「啟動監控」時記下的一份
+interface WatchedOrder {
+    content: WatchContent;
+    combo: { legs: ReturnType<typeof comboLegReq>[]; combo_type: ComboType | null };
+    action: 'Buy' | 'Sell';
+    quantity: number;
+    target: number;
+    account: Account;
+    dirSummary: string;
+}
+
+const watchChangedMessage = (what: string) => `監控中${what}已變更，沒有再送單；確認後請重新啟動`;
 
 // 組合淨價可以是 0 或負值，價格本身不能當「這一側存在」的訊號 —
 // 用掛量判斷（空側量為 0）
@@ -215,8 +247,15 @@ export function ComboTicket() {
     const [watchPrice, setWatchPrice] = useState('');
     const [attempts, setAttempts] = useState(0);
     const watchRef = useRef({ lastFire: 0, firing: false });
-    // 監控啟動時固定的帳戶（#139）— 每次觸發都用它，不隨之後的選擇改變
-    const watchAccountRef = useRef<Account | undefined>(undefined);
+    // 按下「啟動監控」時的委託內容與帳戶（#139）；監控只送這一份，停止後清掉
+    const watchedRef = useRef<WatchedOrder | null>(null);
+    // 停止監控並說明原因；已經停了就不重複通知
+    const stopWatch = (body: string, kind: 'info' | 'err' = 'err') => {
+        if (!watchedRef.current) return;
+        watchedRef.current = null;
+        setWatchOn(false);
+        notify({ kind, title: '🎯 到價監控停止', body });
+    };
     // same account, for display next to the toggle while the watch runs
     const [watchAccount, setWatchAccount] = useState<Account | undefined>(undefined);
     const priv = usePrivacyMode();
@@ -230,10 +269,8 @@ export function ComboTicket() {
         if (!watchOn) return;
         const pin = pinAutoSendMode(state => {
             setWatchPaused(state === 'unknown');
-            if (state === 'changed') {
-                setWatchOn(false);
-                notify({ kind: 'err', title: '🎯 到價監控停止', body: AUTO_SEND_MODE_CHANGED });
-            } else if (state === 'same' && watchHeldRef.current) {
+            if (state === 'changed') stopWatch(AUTO_SEND_MODE_CHANGED);
+            else if (state === 'same' && watchHeldRef.current) {
                 setWatchResumed((n) => n + 1);
             }
         });
@@ -243,6 +280,7 @@ export function ComboTicket() {
         return () => {
             pin.stop();
             watchModeRef.current = null;
+            watchedRef.current = null;
             setWatchPaused(false);
         };
     }, [watchOn]);
@@ -550,18 +588,45 @@ export function ComboTicket() {
                   : null,
     });
 
+    const watchContent: WatchContent = {
+        legs: legKey,
+        comboType: effectiveType,
+        action,
+        quantity: qty,
+        target: watchPrice,
+    };
+    const watchContentRef = useRef(watchContent);
+    watchContentRef.current = watchContent;
+    const changedSince = (w: WatchedOrder): string | undefined => {
+        const now = watchContentRef.current;
+        const field = WATCH_FIELDS.find((k) => now[k] !== w.content[k]);
+        if (field) return WATCH_FIELD_LABEL[field];
+        const { selectedFutures: selected } = getAccountState();
+        // 模式未知時帳戶選擇可能暫時是空的，確認後再比
+        if (!selected && watchModeRef.current?.state() === 'unknown') return undefined;
+        return accountMatches(selected, w.account) ? undefined : '帳戶';
+    };
+
     // watcher: buy when the ASK drops to target; sell when the BID rises.
     // 只認即時資料（原生簿或合成）— 快照殘值絕不當觸發依據
     useEffect(() => {
-        if (!watchOn || !watchQuote || !ready) return;
-        const target = Number(watchPrice);
-        if (!Number.isFinite(target)) return;
-        const hit =
-            action === 'Buy'
-                ? watchQuote.ask <= target
-                : watchQuote.bid >= target;
+        const watched = watchedRef.current;
+        if (!watchOn || !watched) return;
         const mode = watchModeRef.current;
         if (!mode || mode.state() === 'changed') return;
+        // 一定要在判斷到價之前
+        const changed = changedSince(watched);
+        if (changed) {
+            stopWatch(watchChangedMessage(changed));
+            return;
+        }
+        if (!watchQuote || !ready) return;
+        const { target } = watched;
+        if (!Number.isFinite(target)) return;
+        const hit =
+            watched.action === 'Buy'
+                ? watchQuote.ask <= target
+                : watchQuote.bid >= target;
         if (mode.state() === 'unknown') {
             // 不算一次嘗試；問一次 /info，確認後再判斷
             watchHeldRef.current = hit;
@@ -573,57 +638,49 @@ export function ComboTicket() {
         const w = watchRef.current;
         if (w.firing || Date.now() - w.lastFire < COOLDOWN_MS) return;
         if (attempts >= MAX_ATTEMPTS) {
-            setWatchOn(false);
-            notify({
-                kind: 'info',
-                title: '🎯 到價監控停止',
-                body: `已達 ${MAX_ATTEMPTS} 次嘗試上限，請確認成交狀況`,
-            });
+            stopWatch(`已達 ${MAX_ATTEMPTS} 次嘗試上限，請確認成交狀況`, 'info');
             return;
         }
-        const watchAccount = usableCapturedAccount(watchAccountRef.current);
-        if (!watchAccount) {
-            setWatchOn(false);
-            notify({
-                kind: 'err',
-                title: '🎯 到價監控停止',
-                body: '監控啟動時的帳戶已不可用，未送單',
-            });
+        if (!usableCapturedAccount(watched.account)) {
+            stopWatch('監控啟動時的帳戶已不可用，未送單');
             return;
         }
         // 共用風控（#150）：Kill Switch／單筆上限／當日虧損上限，被擋就停監控
-        const blocked = checkOrderAllowed(qty);
+        const blocked = checkOrderAllowed(watched.quantity);
         if (blocked) {
-            setWatchOn(false);
-            notify({
-                kind: 'err',
-                title: '🎯 到價監控停止',
-                body: `風控阻擋：${blocked}，未送單`,
-            });
+            stopWatch(`風控阻擋：${blocked}，未送單`);
             return;
         }
         w.firing = true;
         w.lastFire = Date.now();
         setAttempts((a) => a + 1);
         (async () => {
+            let stopped = false;
             try {
-                const trade = await placeComboOrder(buildOrderCombo(), {
-                    action,
+                const trade = await placeComboOrder(watched.combo, {
+                    action: watched.action,
                     price: target,
-                    quantity: qty,
+                    quantity: watched.quantity,
                     price_type: 'LMT',
                     order_type: 'IOC',
                     octype: 'Auto',
-                }, watchAccount, { beforeDispatch: () => {
+                }, watched.account, { beforeDispatch: () => {
                     if (mode.state() !== 'same') throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+                    // 送出前最後一次比對：監控已停止或內容不同就不送
+                    const changedNow = watchedRef.current === watched ? changedSince(watched) : undefined;
+                    if (changedNow) stopWatch(watchChangedMessage(changedNow));
+                    stopped = watchedRef.current !== watched;
+                    if (stopped) throw Object.assign(new Error(ORDER_INPUT_CHANGED_MESSAGE), { mutationNotStarted: true as const });
                 } });
                 notify({
                     kind: 'ok',
                     title: `🎯 到價觸發第 ${attempts + 1} 次`,
-                    body: `${action === 'Buy' ? '買進' : '賣出'}組合（${dirSummary}）${qty} @ ${target}（${orderStatusWithNumber(trade)}）— 請確認成交，避免重複下單`,
+                    body: `${watched.action === 'Buy' ? '買進' : '賣出'}組合（${watched.dirSummary}）${watched.quantity} @ ${target}（${orderStatusWithNumber(trade)}）— 請確認成交，避免重複下單`,
                 });
                 // Active reports update normal orders; combo state can be reconciled manually.
             } catch (e) {
+                // 監控已停止，這筆沒有送出（原因已通知）
+                if (stopped) return;
                 // 送出前模式變成未知或換了：沒有送出，不算一次嘗試（原因已顯示在面板或停止通知）
                 if (mode.state() !== 'same' && (e as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) {
                     watchRef.current.lastFire = 0;
@@ -639,14 +696,7 @@ export function ComboTicket() {
             }
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [watchQuote?.bid, watchQuote?.ask, watchOn, watchPrice, action, qty, ready, attempts, watchResumed]);
-
-    // disarm the watcher when the combo changes
-    useEffect(() => {
-        setWatchOn(false);
-        setAttempts(0);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [legKey, effectiveType]);
+    }, [watchQuote?.bid, watchQuote?.ask, watchOn, legKey, effectiveType, action, qty, watchPrice, selectedFuturesKey, ready, attempts, watchResumed]);
 
     // 使用者選的內容（自動帶入的淨價不算）：等 /info 期間改了就不送
     const inputKey = [legKey, effectiveType, action, qty, orderType, priceTouched ? price : ''].join('|');
@@ -1034,7 +1084,15 @@ export function ComboTicket() {
                             notify({ kind: 'err', title: '到價監控未啟動', body: `風控阻擋：${blocked}` });
                             return;
                         }
-                        watchAccountRef.current = account;
+                        watchedRef.current = {
+                            content: watchContent,
+                            combo: buildOrderCombo(),
+                            action,
+                            quantity: qty,
+                            target: Number(watchPrice),
+                            account,
+                            dirSummary,
+                        };
                         setWatchAccount(account);
                         setWatchOn(true);
                     }}
