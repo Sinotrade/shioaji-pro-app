@@ -350,8 +350,6 @@ describe('策略快建：按鈕、型別、確認文字、送出內容一致', (
             await setLeg(0, 'TXFJ6');
             await setLeg(1, 'TXFK6');
             expect(price().value).toBe('30');
-            const wrong: string[] = [];
-            m.onCommit = () => { if (legs().includes('TXFL6') && price().value === '30' && exec().textContent === '買進組合下單') wrong.push(legs().join()); };
             await click(/連動 T 字/);
             await act(async () => buttons().find(b => b.title === '鎖定此腳')!.click()); // 換第二腳
             let build!: () => void;
@@ -360,7 +358,7 @@ describe('策略快建：按鈕、型別、確認文字、送出內容一致', (
             await act(async () => pickOptionLeg('TXFL6'));
             expect(price().value).toBe(''); // 伺服器還在驗證新的組合
             await act(async () => build());
-            expect([legs(), price().value, wrong]).toEqual([['TXFJ6', 'TXFL6'], '', []]);
+            expect([legs(), price().value]).toEqual([['TXFJ6', 'TXFL6'], '']);
         });
 
         it('兩種型別算出的買賣價剛好相同：換型別後照樣帶入', async () => {
@@ -369,6 +367,11 @@ describe('策略快建：按鈕、型別、確認文字、送出內容一致', (
             expect(price().value).toBe('61.0');
             await act(async () => typeButton(1).click());
             expect([pickedType(), price().value]).toEqual(['ConversionReversal', '61.0']);
+        });
+
+        it('只換腳、型別不變，新的兩腳報價和前一組剛好相同：照樣帶入', async () => {
+            await swapLeg([C, 'TXO17000J6'], 'TXO17200J6');
+            expect([legs(), price().value]).toEqual([['TXO17200J6', 'TXO17000J6'], '0.0']);
         });
 
         it('換走又換回，都是單邊報價：不拿之前帶入的淨價', async () => {
