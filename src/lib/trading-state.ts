@@ -442,27 +442,61 @@ let positionReadTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingDeals = new Map<string, OrderEventReport>();
 const pendingDealVersions = new Map<string, number>();
 const pendingContracts = new Map<string, number>();
-/** `ts`：委託最後一則回報的時間。`ahead`：那則回報標在未來時的原始時間，這時 `ts` 改記收到的時間。 */
-const orderTimes = new Map<string, { ts: number; ahead?: number }>();
-/** 期權回報比現在晚這麼多秒以內，當成時鐘誤差；再晚就是標在未來。 */
+const orderTimes = new Map<string, number>();
+/** 確定是預約單的期權委託（收過「預約完成」、看過 PreSubmitted），更新委託變成 Submitted 後仍認得。
+ * `edit`：標在未來的改單裡最晚的原始時間。`clock`：放單回報的時間 `ts` 與收到時這台電腦的時間 `at`。 */
+interface Reservation { edit?: number; clock?: { ts: number; at: number } }
+const reservations = new Map<string, Reservation>();
+const RESERVATION_LIMIT = 500;
+/** 預約單的改單比現在晚這麼多秒以內，不算標在未來。 */
 const REPORT_AHEAD_SEC = 5;
-const isAhead = (report: OrderReport) => report.market === 'futures' && (report.ts ?? 0) > Date.now() / 1000 + REPORT_AHEAD_SEC;
+let reservationModeVersion = getServerModeVersion();
+/** 換伺服器或模擬／正式切換後，同一個編號可能是別張單：先清掉舊的。 */
+function currentReservations() {
+    const version = getServerModeVersion();
+    if (version !== reservationModeVersion) { reservationModeVersion = version; reservations.clear(); }
+    return reservations;
+}
+function rememberReservation(key: string) {
+    const known = currentReservations();
+    if (known.has(key)) return;
+    if (known.size >= RESERVATION_LIMIT) known.delete(known.keys().next().value!);
+    known.set(key, {});
+}
+/** 查詢或下單回應裡認得出的預約單。只剩 Submitted、訊息也不是「預約完成」的認不出來，照一般委託處理。 */
+function noteReservedRow(account: Account, t: Trade) {
+    if (account.account_type === 'F' && (t.status.status === 'PreSubmitted' || t.status.msg?.trim() === '預約完成'))
+        rememberReservation(`futures:${account.broker_id}:${account.account_id}:${orderRowId({ ...t, account })}`);
+}
+const isEdit = (report: OrderReport) => report.opType === 'UpdatePrice' || report.opType === 'UpdateQty';
+/** 預約單標在未來的改單。放單後改用「放單時間＋經過的時間」一起判斷，電腦時間慢也不會把正常改單當成未來。 */
+function isAheadEdit(reserved: Reservation | undefined, report: OrderReport): boolean {
+    if (!reserved || !report.ts || !isEdit(report)) return false;
+    const now = Date.now() / 1000;
+    const { clock } = reserved;
+    return report.ts > Math.max(now, clock ? clock.ts + now - clock.at : 0) + REPORT_AHEAD_SEC;
+}
 function noteOrderTime(key: string, report: OrderReport) {
+    if (!report.ts || isFuturesReservation(report)) return;
     // 期權預約與預約中的改單，時間可能標在未來，不能擋住放單與刪單。
     const ref = report.market === 'futures' ? (reportBody(report)?.order as { account?: Account })?.account : undefined;
-    if (!report.ts || isFuturesReservation(report) || (ref && state.trades.some(t => t.order.id === report.id
-        && t.status.status === 'PreSubmitted' && t.account && accountKey(t.account) === accountKey(ref)))) return;
-    // 更新委託後，預約單可能已是 Submitted，上面認不出來：改記收到的時間，更早的舊回報仍會被擋掉。
-    orderTimes.set(key, isAhead(report)
-        ? { ts: Math.max(orderTimes.get(key)?.ts ?? 0, Date.now() / 1000 - REPORT_AHEAD_SEC), ahead: report.ts }
-        : { ts: report.ts });
+    const waiting = !!ref && state.trades.some(t => t.order.id === report.id
+        && t.status.status === 'PreSubmitted' && t.account && accountKey(t.account) === accountKey(ref));
+    const reserved = currentReservations().get(key);
+    const ahead = isAheadEdit(reserved, report);
+    if (ahead) reserved!.edit = Math.max(reserved!.edit ?? 0, report.ts);
+    if (waiting) return;
+    // 標在未來的改單改記收到的時間：之後的放單、被拒、刪單照收，更早的舊回報仍會被擋掉。
+    if (ahead) { orderTimes.set(key, Math.max(orderTimes.get(key) ?? 0, Date.now() / 1000 - REPORT_AHEAD_SEC)); return; }
+    if (reserved && !isEdit(report)) reserved.clock = { ts: report.ts, at: Date.now() / 1000 };
+    orderTimes.set(key, report.ts);
 }
-/** 比這筆委託已收到的回報還舊。都標在未來的改單，照原始時間互相比。 */
+/** 比這筆委託已收到的回報還舊。一般委託只比回報的原始時間；預約單標在未來的改單只和同類互比，放單後也一樣。 */
 function isLateReport(key: string, report: OrderReport): boolean {
-    const last = orderTimes.get(key);
-    if (!last || !report.ts) return false;
-    const edit = report.opType === 'UpdatePrice' || report.opType === 'UpdateQty';
-    return report.ts < (edit && isAhead(report) ? last.ahead ?? last.ts : last.ts);
+    if (!report.ts) return false;
+    const last = orderTimes.get(key) ?? 0;
+    const reserved = currentReservations().get(key);
+    return report.ts < (isAheadEdit(reserved, report) ? reserved!.edit ?? last : last);
 }
 const pendingOrders = new Map<string, OrderReport>();
 // Reject can precede the order itself. Keep the paired reports only until
@@ -958,6 +992,7 @@ function mergeOrders(account: Account, trades: Trade[], accounts: Account[], pro
             const gap = t.status.cancel_quantity - (local.get(id) ?? 0);
             if (gap > 0) cancelGaps.set(orderKey(account, id), gap);
             else cancelGaps.delete(orderKey(account, id));
+            noteReservedRow(account, t);
         }
         // A read that lists every fill it counts ends the response's gap; one that still
         // omits details may count a fill whose report is on its way, so the floor stays.
@@ -1843,6 +1878,7 @@ function start() {
                 order_type: t.order.order_type || trade.order.order_type } }) };
         } else {
             state = { ...state, trades: [...state.trades, { ...trade, account }] };
+            noteReservedRow(account, trade);
             const listed = (Array.isArray(trade.status.deals) ? trade.status.deals : []).reduce((n, d) => n + d.quantity, 0);
             if (trade.order.id && trade.status.deal_quantity > listed) {
                 if (responseGaps.size >= 1000) responseGaps.delete(responseGaps.values().next().value!);
@@ -1953,6 +1989,7 @@ function start() {
             const ended = returned || (report.market === 'futures' && report.opType === 'Cancel' && report.opCode === '00');
             const owner = ended ? tradableAccounts().find(a => a.account_type === 'F' && a.broker_id === ref?.broker_id && a.account_id === ref.account_id) : undefined;
             const returnKey = owner && report.id && report.ordno ? `${orderKey(owner, report.id)}:${report.ordno}` : '';
+            if (isFuturesReservation(report)) rememberReservation(key);
             if (isLateReport(key, report) && !returned && !pendingReturns.has(returnKey)) {
                 // Its price is superseded, its lots are not.
                 if (isFuturesReduction(report)) { raise('orders', 'projection-failed', '減量回報晚到，剩餘數量待手動對帳'); schedulePublish(); }
