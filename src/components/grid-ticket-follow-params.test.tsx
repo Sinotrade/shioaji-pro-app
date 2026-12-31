@@ -8,7 +8,7 @@ import type { ServerInfo } from '../lib/shioaji';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Account } from '../lib/types/portfolio';
 import type { Trade } from '../lib/types/order';
-const m = vi.hoisted(() => ({ place: vi.fn(), cancel: vi.fn(), cancelMany: vi.fn(), notify: vi.fn(), close: '100' }));
+const m = vi.hoisted(() => ({ place: vi.fn(), cancel: vi.fn(), cancelMany: vi.fn(), notify: vi.fn(), close: '100', compare: true, onCommit: undefined as undefined | (() => void) }));
 const account = vi.hoisted(() => ({ account_type: 'F', broker_id: 'BR', account_id: 'A', signed: true, person_id: '', username: '' }));
 vi.mock('../lib/account-store', () => ({ getAccountState: () => ({ accounts: [account], selectedStock: null, selectedFutures: account, loaded: true }), useAccounts: () => ({}) }));
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: async () => true, accountConfirmLabel: () => '' }));
@@ -16,7 +16,15 @@ vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: 
 vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancel, cancelOrders: m.cancelMany, placeFuturesOrder: m.place, placeStockOrder: vi.fn(), fetchInfo: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, isFuturesContract: () => true }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'live' }));
-vi.mock('../hooks/use-stream', () => ({ useQuote: () => ({ tick: { close: m.close } }), useTradingLive: () => true }));
+// 面板每次 commit 後、useEffect 之前呼叫 onCommit：畫面已經是新的參數，「一變更就停」還沒跑到
+vi.mock('../hooks/use-stream', async () => {
+    const { useLayoutEffect } = await import('react');
+    return { useQuote: () => { useLayoutEffect(() => m.onCommit?.()); return { tick: { close: m.close } }; }, useTradingLive: () => true };
+});
+vi.mock('../lib/grid-follow-params', async original => {
+    const real = await original<typeof import('../lib/grid-follow-params')>();
+    return { ...real, changedFollowParam: (...args: Parameters<typeof real.changedFollowParam>) => (m.compare ? real.changedFollowParam(...args) : undefined) };
+});
 vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, step: number) => p + step, roundToTick: (_c: unknown, p: number) => p }));
 import { GridTicket, recordGridOwner } from './grid-ticket';
 import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from '../lib/server-info-store';
@@ -66,11 +74,16 @@ beforeEach(() => {
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
     sent = [];
     m.close = '100';
+    m.compare = true;
+    m.onCommit = undefined;
     m.place.mockImplementation(place);
     m.cancel.mockResolvedValue({});
     learn();
 });
 afterEach(async () => { await act(async () => view?.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+/** 參數變更的通知內文 */
+const changedNotice = (field: string) => `跟隨中${field}已變更，已停止跟隨；停止前送出的委託或刪單仍可能完成，刪掉的檔位不會補回${field === '每檔量' ? '，已掛出的委託維持原數量' : ''}。請先到委託確認再重新啟動`;
 
 const FIRST = ['Buy 3 @ 99', 'Buy 3 @ 98', 'Buy 3 @ 97', 'Buy 3 @ 96'];
 
@@ -79,7 +92,7 @@ describe('跟隨中參數變更', () => {
         await start();
         await stepUp(field);
         expect(following()).toBe(false);
-        expect(stops()).toEqual([{ kind: 'err', title: '鋪單跟隨已停止', body: `跟隨中${field}已變更，沒有再送單；已掛出的委託沒有刪除。確認後請重新啟動` }]);
+        expect(stops()).toEqual([{ kind: 'err', title: '鋪單跟隨已停止', body: changedNotice(field) }]);
         await wait(20_000);
         expect(m.place).not.toHaveBeenCalled();
         expect(m.cancel).not.toHaveBeenCalled();
@@ -220,8 +233,159 @@ describe('撤補進行到一半時變更', () => {
         await wait();
         await type('每檔量', '4');
         await act(async () => { done({}); });
-        expect(stops().map(n => n.body)).toEqual([expect.stringContaining('每檔量已變更'), expect.stringContaining('沒有回委託編號')]);
+        expect(stops()).toHaveLength(1); // 參數變更的那一次
+        expect(m.notify.mock.calls.at(-1)![0]).toEqual({ kind: 'err', title: '鋪單跟隨：沒有委託編號', body: '@99.00 已送出，但伺服器沒有回委託編號，之後認不出這一筆；請到委託面板核對' });
         expect(m.place).toHaveBeenCalledOnce();
+    });
+});
+
+describe('停止前已經送出的', () => {
+    const LAID = [99, 98, 97, 96, 95];
+    const laid = () => LAID.map(p => { recordGridOwner(account as Account, `own${p}`, 'grid:p1'); return trade(`own${p}`, p); });
+
+    it('刪了還沒補就停：不補回，通知不說沒有刪除', async () => {
+        m.cancel.mockImplementation(async (id: string) => { rows = rows.filter(t => t.order.id !== id); return {}; });
+        await start(laid());
+        m.close = '110';
+        await relist();
+        await wait(); // 一輪最多 4 個動作：都用在刪單，下一輪才補
+        await relist();
+        expect(rows.map(t => t.order.price)).toEqual([95]);
+        await stepUp('檔數');
+        await wait(20_000);
+        expect(m.cancel).toHaveBeenCalledTimes(4);
+        expect(m.place).not.toHaveBeenCalled();
+        expect(stops().map(n => n.body)).toEqual([changedNotice('檔數')]);
+    });
+
+    it('刪單已送出、還沒回覆就停：刪單照樣完成，不補回', async () => {
+        let done!: () => void;
+        m.cancel.mockImplementation((id: string, opts: { beforeSend: () => void }) => { opts.beforeSend(); return new Promise(r => { done = () => { rows = rows.filter(t => t.order.id !== id); r({}); }; }); });
+        await start([laid()[0]!]);
+        m.close = '110';
+        await relist();
+        await wait();
+        await stepUp('間隔');
+        await act(async () => { done(); });
+        await relist();
+        await wait(20_000);
+        expect(rows).toEqual([]);
+        expect(m.cancel).toHaveBeenCalledOnce();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(stops().map(n => n.body)).toEqual([changedNotice('間隔')]);
+    });
+
+    /** 第一筆（99）通過送出前檢查後停在路上 */
+    const holdFirst = () => {
+        const h = {} as { resolve: (t: unknown) => void; reject: (e: unknown) => void };
+        m.place.mockImplementationOnce((_c, o: { action: string; price: number; quantity: number }, _a, opts: Options) => {
+            opts.beforeDispatch();
+            sent.push(`${o.action} ${o.quantity} @ ${o.price}`);
+            return new Promise((resolve, reject) => { Object.assign(h, { resolve, reject }); });
+        });
+        return h;
+    };
+
+    it('前一筆還在路上就停：那一筆照樣成立，後面各檔不送', async () => {
+        const first = holdFirst();
+        await start();
+        await wait();
+        await type('每檔量', '4');
+        expect(stops().map(n => n.body)).toEqual([changedNotice('每檔量')]);
+        await act(async () => { first.resolve(trade('late99', 99)); });
+        await wait(20_000);
+        expect(sent).toEqual(['Buy 3 @ 99']);
+        expect(stops()).toHaveLength(1);
+    });
+
+    const unknown = (more = {}) => Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true, ...more });
+    const restart = async () => {
+        const first = holdFirst();
+        await start();
+        await wait();
+        await type('每檔量', '4');
+        await click('動態跟隨現價');
+        await wait(6_000);
+        expect(following()).toBe(true);
+        expect(sent).toEqual(['Buy 3 @ 99']); // 新的一輪等前一筆有結果
+        m.notify.mockClear();
+        return first;
+    };
+
+    it.each([['沒有編號', {}], ['有編號', { orderId: 'late99' }]])('重新啟動後前一筆才回報結果不明（%s）：新的跟隨也停下，不送其他檔', async (_what, more) => {
+        const first = await restart();
+        await act(async () => { first.reject(unknown(more)); });
+        expect(following()).toBe(false);
+        expect(m.notify.mock.calls.filter(([n]) => /鋪單跟隨 @99/.test(n.title))).toHaveLength(1);
+        expect(stops().map(n => n.body)).toEqual(['委託結果不確定，已停止跟隨；請先核對委託']);
+        await wait(20_000);
+        expect(sent).toEqual(['Buy 3 @ 99']);
+    });
+
+    it('重新啟動後前一筆才回報，但沒有委託編號：新的跟隨也停下，只通知一次', async () => {
+        const first = await restart();
+        await act(async () => { first.resolve({}); });
+        expect(following()).toBe(false);
+        expect(m.notify.mock.calls.map(([n]) => n)).toEqual([expect.objectContaining({ title: '鋪單跟隨已停止', body: expect.stringContaining('沒有回委託編號，之後認不出這一筆，已停止跟隨') })]);
+        await wait(20_000);
+        expect(sent).toEqual(['Buy 3 @ 99']);
+        // 核對後再啟動：99 不再送，其他檔照新的參數
+        await click('動態跟隨現價');
+        await wait();
+        expect(sent.slice(1)).toEqual(['Buy 4 @ 98', 'Buy 4 @ 97', 'Buy 4 @ 96', 'Buy 4 @ 95']);
+    });
+
+    it('換到別的商品再啟動，前一個商品的那一筆才回報：通知核對，不停別的商品的跟隨', async () => {
+        const first = holdFirst();
+        await start();
+        await wait();
+        await act(async () => { view.update(createElement(GridTicket, { panelId: 'p1', contract: { ...contract, code: 'MXF' }, trades: [] })); });
+        expect(following()).toBe(false);
+        await click('解鎖鋪單');
+        await click('動態跟隨現價');
+        await act(async () => { first.resolve({}); });
+        expect(m.notify.mock.calls.map(([n]) => n.title)).toEqual(['鋪單跟隨：沒有委託編號']);
+        expect(following()).toBe(true);
+    });
+
+    it('重新啟動後前一筆成功：新的跟隨照常補其他檔', async () => {
+        const first = await restart();
+        const t = trade('late99', 99);
+        rows.push(t);
+        await act(async () => { first.resolve(t); });
+        await relist();
+        await wait();
+        expect(following()).toBe(true);
+        expect(sent.slice(1)).toEqual(['Buy 4 @ 98', 'Buy 4 @ 97', 'Buy 4 @ 96', 'Buy 4 @ 95']);
+        expect(stops()).toEqual([]);
+    });
+});
+
+describe('每一層保護單獨也有效', () => {
+    it.each(FIELDS)('%s：「一變更就停」還沒跑到時，送出前的比對就擋下', async field => {
+        let opts!: Options;
+        m.place.mockImplementationOnce((_c, _o, _a, o: Options) => { opts = o; return new Promise(() => undefined); });
+        await start();
+        await wait();
+        const checks: unknown[] = [];
+        m.onCommit = () => {
+            if (checks.length) return;
+            try { opts.beforeDispatch(); checks.push('送出'); } catch (e) { checks.push(e); }
+        };
+        opts.beforeDispatch(); // 沒變更時放行
+        await stepUp(field);
+        expect(checks).toEqual([expect.objectContaining({ mutationNotStarted: true })]);
+        expect(stops().map(n => n.body)).toEqual([changedNotice(field)]);
+    });
+
+    it.each(FIELDS)('%s：比對都失效時，檔位與數量仍用啟動時那一份', async field => {
+        m.compare = false;
+        await start();
+        await stepUp(field);
+        await wait();
+        await relist();
+        await wait();
+        expect(sent).toEqual([...FIRST, 'Buy 3 @ 95']);
     });
 });
 

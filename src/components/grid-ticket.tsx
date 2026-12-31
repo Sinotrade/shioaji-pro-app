@@ -46,6 +46,7 @@ import {
 } from '../lib/types/order';
 import { unconfirmedOver } from '../lib/working-order-quantity';
 import { fmtPrice } from '../lib/utils/format';
+import { changedFollowParam, followChangedMessage, type FollowParams } from '../lib/grid-follow-params';
 import { matchGridOrders, noteGridOrderNumbers, recordGridOwner, type OwnerStore } from '../lib/grid-own-orders';
 export { gridOwnerOf, recordGridOwner } from '../lib/grid-own-orders';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, type OddBaseQuote } from '../lib/odd-lot';
@@ -70,24 +71,6 @@ const keyOf = (p: number) => p.toFixed(2);
 // 每個面板只撤、只取代自己記錄過的委託。沒有擁有者的網格單只用來避免重複補單，
 // 永遠不會被跟隨撤掉或取代。
 let gridInstanceSeq = 0;
-
-// 動態跟隨撤補用的參數；和啟動時不同就停止跟隨
-interface FollowParams {
-    startOff: number;
-    levels: number;
-    step: number;
-    qtyPer: number;
-}
-
-const FOLLOW_PARAM_LABEL: Record<keyof FollowParams, string> = {
-    startOff: '起始檔距',
-    levels: '檔數',
-    step: '間隔',
-    qtyPer: '每檔量',
-};
-const FOLLOW_PARAMS = Object.keys(FOLLOW_PARAM_LABEL) as (keyof FollowParams)[];
-
-const followChangedMessage = (what: string) => `跟隨中${what}已變更，沒有再送單；已掛出的委託沒有刪除。確認後請重新啟動`;
 
 export type GridBaseQuote = OddBaseQuote;
 
@@ -174,11 +157,7 @@ export function GridTicket({
     // 按下「動態跟隨現價」時的參數；跟隨只用這一份
     const followedRef = useRef<FollowParams | null>(null);
     const stopFollowRef = useRef<((body: string) => void) | null>(null);
-    const followParamChanged = (): string | undefined => {
-        const followed = followedRef.current;
-        const field = followed && FOLLOW_PARAMS.find(k => paramsRef.current[k] !== followed[k]);
-        return field ? FOLLOW_PARAM_LABEL[field] : undefined;
-    };
+    const followParamChanged = () => followedRef.current ? changedFollowParam(followedRef.current, paramsRef.current) : undefined;
     const onChangedRef = useRef(onOrdersChanged);
     onChangedRef.current = onOrdersChanged;
     const cycleBusy = useRef(false);
@@ -491,8 +470,15 @@ export function GridTicket({
         const stop = (body: string) => {
             if (!active) return;
             active = false;
+            if (stopFollowRef.current === stop) stopFollowRef.current = null;
             setFollow(false);
             notify({ kind: 'err', title: '鋪單跟隨已停止', body });
+        };
+        // 等回應時這一輪已經停了，使用者可能又啟動了同一檔商品的跟隨：停掉目前那一個。沒有在跑的就回 false
+        const stopCurrent = (body: string) => {
+            const current = active ? stop : contractRef.current.code === followContract.code ? stopFollowRef.current : null;
+            current?.(body);
+            return current !== null;
         };
         if (!followAccount) {
             stop('缺少有效的下單帳戶');
@@ -651,10 +637,10 @@ export function GridTicket({
                         const failure = await placeAt(Number(k), followAccount, { ...cycle, contract: c, beforeDispatch }).then(x => { id = x; return null; }, (e: unknown) => e);
                         if (failure === null && !id) {
                             markUnsure(c.code, cycle.side, Number(k), true);
-                            const body = `@${fmtPrice(Number(k))} 已送出，但伺服器沒有回委託編號，之後認不出這一筆，已停止跟隨；請到委託面板核對`;
-                            // 等回應時跟隨已經停了，也要提醒核對
-                            if (active) stop(body);
-                            else notify({ kind: 'err', title: '鋪單跟隨已停止', body });
+                            const sentText = `@${fmtPrice(Number(k))} 已送出，但伺服器沒有回委託編號，之後認不出這一筆`;
+                            if (!stopCurrent(`${sentText}，已停止跟隨；請到委託面板核對`)) {
+                                notify({ kind: 'err', title: '鋪單跟隨：沒有委託編號', body: `${sentText}；請到委託面板核對` });
+                            }
                             break;
                         }
                         // 送出前模式變成未知：沒有送，恢復後要能馬上補這一檔
@@ -665,7 +651,7 @@ export function GridTicket({
                         if (failure !== null && classifyOrderError(failure) === 'unknown') {
                             if (!unknownOrderId(failure)) markUnsure(c.code, cycle.side, Number(k), true);
                             reportOrderError(`鋪單跟隨 @${fmtPrice(Number(k))} `, failure, notify);
-                            stop('委託結果不確定，已停止跟隨；請先核對委託');
+                            stopCurrent('委託結果不確定，已停止跟隨；請先核對委託');
                             break;
                         }
                     }

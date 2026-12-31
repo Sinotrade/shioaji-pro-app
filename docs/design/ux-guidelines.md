@@ -61,7 +61,7 @@
   Agent 下單（[order-confirm-split.md](order-confirm-split.md)）不經過它：Agent 的下單、刪單、改單在獨立的核可視窗（`src/approval/main.tsx`）同意或拒絕，按鈕呼叫 Tauri 命令 `agent_approval_respond`。另外：
   - 組合單（`src/components/combo-ticket.tsx`）手動送出用自己的兩段式按鈕，到價監控自動送出，都不經過它。
   - 網格（`grid-ticket.tsx`）、整零價差（`odd-spread.tsx`）、股票股數平倉（`placeStockExitByShares`）在送出前整批確認一次，之後各筆不再確認。
-    網格的「動態跟隨」只用按下「動態跟隨現價」時的參數；跟隨中起始檔距、檔數、間隔或每檔量有變更就停止跟隨並通知，已掛出的委託不刪，要重新啟動。
+    網格的「動態跟隨」只用按下「動態跟隨現價」時的參數；跟隨中起始檔距、檔數、間隔或每檔量有變更就停止跟隨並通知，要重新啟動。停止時不另外刪單，但停止前送出的委託或刪單仍可能完成，刪掉的檔位不會補回。重新啟動只比對價位：已掛出的委託維持原數量，新補的檔位才用新的每檔量。
   - 「全平並取消」在條件單面板按下時有自己的兩段式確認；「收盤前平倉」到時間直接執行，另一個平倉還在執行就排隊，等到收盤仍沒輪到就不送出並警告；「再平倉剩餘部位」按一次就送出。
 - 改量（減量）結果不明後，同一筆委託先不能再改量（`src/lib/qty-change-guard.ts`，台股與美股共用、每個視窗都有效），到收到這筆的減量或刪單回報，或更新委託有結果為止（看到已取消量改變，或查詢在結果不明 5 秒後才開始）；刪單隨時可以。送出的是「要減掉多少」，用舊的剩餘量再算一次會減兩次。
 - 美股（複委託）：送單、刪單、改量在 `src/lib/us/us-api.ts`（`placeUsOrder`、`cancelUsOrder`、`reduceUsOrderQty`），不經過 `placeQuickOrder`；送出前的風控只檢查風控鎖（`src/lib/risk.ts` 的 `checkUsOrderAllowed`）。三個入口：

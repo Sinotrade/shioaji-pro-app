@@ -160,7 +160,7 @@ it.each(['switch', 'switch back', 'unmount', 'stop', 'account'])(
         }
         await act(async () => { release(); await vi.advanceTimersByTimeAsync(6000); });
         expect(m.stock).not.toHaveBeenCalled();
-        expect(m.notify.mock.calls.filter(([n]) => n.body.includes('已變更，沒有再送單'))).toEqual([]);
+        expect(m.notify.mock.calls.filter(([n]) => n.body.includes('已變更，已停止跟隨'))).toEqual([]);
         if (change !== 'unmount') expect(text(btn('動態跟隨'))).toBe('動態跟隨現價');
     },
 );
