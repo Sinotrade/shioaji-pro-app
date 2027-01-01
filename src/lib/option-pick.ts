@@ -4,7 +4,7 @@
 // it. Bridged across windows (popouts) with BroadcastChannel so a popped-out
 // T 字 still fills a combo panel in the main window and vice versa.
 
-import { useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 
 let current: { code: string; seq: number } | null = null;
 const listeners = new Set<() => void>();
@@ -28,12 +28,19 @@ export function pickOptionLeg(code: string) {
     channel?.postMessage(code);
 }
 
-export function useOptionLegPick(): { code: string; seq: number } | null {
+/** onPick：點選的當下同步呼叫，早於畫面更新 */
+export function useOptionLegPick(onPick?: (pick: { code: string; seq: number }) => void): { code: string; seq: number } | null {
+    const onPickRef = useRef(onPick);
+    onPickRef.current = onPick;
     return useSyncExternalStore(
-        (l) => {
-            listeners.add(l);
-            return () => listeners.delete(l);
-        },
+        useCallback((l) => {
+            const listener = () => {
+                if (current) onPickRef.current?.(current);
+                l();
+            };
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        }, []),
         () => current,
     );
 }

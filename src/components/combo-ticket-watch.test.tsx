@@ -10,7 +10,7 @@ import type { ServerInfo } from '../lib/shioaji';
 vi.mock('../ui', () => import('../ui/test-double'));
 const m = vi.hoisted(() => ({
     accounts: vi.fn(), info: vi.fn(), place: vi.fn(), build: vi.fn(), notify: vi.fn(),
-    quotes: {} as Record<string, unknown>,
+    quotes: {} as Record<string, unknown>, slow: {} as Record<string, Promise<void>>,
     onCommit: undefined as undefined | (() => void),
     strategy: undefined as undefined | ((codes: [string, string], type: string | null) => void),
 }));
@@ -20,7 +20,7 @@ vi.mock('../lib/shioaji', () => ({
 }));
 vi.mock('../lib/stream', () => ({ getStreamStatus: () => 'live' }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, assertTradingLive: () => undefined, cancelAllOrders: vi.fn() }));
-vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => contracts[code], primeContract: vi.fn() }));
+vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => { await m.slow[code]; return contracts[code]; }, primeContract: vi.fn() }));
 vi.mock('../lib/quote-ownership', () => ({ retainContractQuotes: () => () => undefined }));
 vi.mock('../hooks/use-query', () => ({ useQuery: () => ({ data: [], loading: false, error: null, refresh: vi.fn() }) }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code ? m.quotes[code] : undefined), useTradingLive: () => true }));
@@ -100,6 +100,7 @@ beforeEach(async () => {
     localStorage.clear();
     sent.length = 0;
     m.onCommit = undefined;
+    m.slow = {};
     // 17100/17000 合成 買 48／賣 52；17200/17000 合成 買 78／賣 82；17050/17000 合成 買 28／賣 32
     m.quotes = {
         TXO17100J6: bidask(50, 52), TXO17000J6: bidask(100, 102), TXO17200J6: bidask(20, 22), TXO17050J6: bidask(70, 72), TXO17000V6: bidask(60, 62),
@@ -287,6 +288,103 @@ describe('到價後、送出前的最後比對', () => {
 
 });
 
+describe('連動 T 字點了別的代碼，合約還沒查到', () => {
+    const NEW = 'TXO17200J6';
+    const CHANGED = '監控中兩腳合約已變更，沒有再送單；確認後請重新啟動';
+    let found!: () => void, failed!: () => void;
+    const slowly = (code: string) => { m.slow[code] = new Promise<void>((resolve, reject) => { found = resolve; failed = () => reject(new Error('404')); }); m.slow[code].catch(noop); };
+    const pick = (code: string) => act(async () => pickOptionLeg(code));
+    // 打開連動會帶入最近點過的代碼，所以兩腳在打開之後才填
+    const linked = async () => { await mount(); await click(/連動 T 字/); for (const [i, code] of CALLS.entries()) await setLeg(i, code); };
+    const again = async () => { vi.setSystemTime(Date.now() + 6_000); await quote({ TXO17100J6: bidask(65, 67) }); };
+
+    const ends: Record<string, () => Promise<void>> = {
+        一直沒回: async () => undefined,
+        查詢失敗: () => act(async () => failed()),
+        查到了: () => act(async () => found()),
+    };
+    it.each(Object.keys(ends))('%s：還沒觸發過的監控當下停止並通知一次，到價也不送', async how => {
+        await linked();
+        await start(40);
+        slowly(NEW);
+        await pick(NEW);
+        expect([watching(), stops()]).toEqual([false, [CHANGED]]);
+        await reach();
+        await ends[how]!();
+        await again();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(stops()).toEqual([CHANGED]);
+    });
+
+    it.each(Object.keys(ends))('%s：觸發過一次的監控，冷卻後到價也不再送', async how => {
+        await linked();
+        await start(40);
+        await reach();
+        expect(sent).toEqual([ORIGINAL]);
+        slowly(NEW);
+        await pick(NEW);
+        await again();
+        await ends[how]!();
+        await again();
+        expect(sent).toEqual([ORIGINAL]);
+        expect([watching(), stops()]).toEqual([false, [CHANGED]]);
+    });
+
+    it('到價後、送出前才點，畫面還沒更新：這筆不送出', async () => {
+        let go!: () => void;
+        const send = m.place.getMockImplementation()!;
+        m.place.mockImplementation(async (...args) => { await new Promise<void>(resolve => { go = resolve; }); return send(...args); });
+        await linked();
+        await start(40);
+        await reach();
+        expect(m.place).toHaveBeenCalledTimes(1);
+        slowly(NEW);
+        let atPick = true;
+        await act(async () => {
+            pickOptionLeg(NEW);
+            atPick = !!stops().length;
+            go();
+            for (let i = 0; i < 5; i += 1) await Promise.resolve();
+        });
+        expect(atPick).toBe(true);
+        expect(sent).toEqual([]);
+        expect(stops()).toEqual([CHANGED]);
+    });
+
+    it('查到之前不能啟動監控；查到後照新的兩腳啟動', async () => {
+        await linked();
+        slowly(NEW);
+        await pick(NEW);
+        await act(async () => type(field('input[placeholder="目標淨價"]'), '40'));
+        await click(/^啟動監控$/);
+        expect(watching()).toBe(false);
+        expect(m.notify.mock.calls.map(([n]) => n)).toEqual([{ kind: 'err', title: '到價監控未啟動', body: '兩腳合約還在查詢；查到後請再啟動' }]);
+        await act(async () => found());
+        await start(40);
+        await quote({ [NEW]: bidask(62, 64) });
+        expect(sent).toEqual([ORIGINAL.replace('TXO17100J6', NEW)]);
+    });
+
+    const keeps: Record<string, () => Promise<void>> = {
+        點同一個代碼: async () => { slowly('TXO17100J6'); await pick('TXO17100J6'); },
+        '點同一個代碼，查到了': () => pick('TXO17100J6'),
+        兩腳都鎖住: async () => {
+            for (let i = 0; i < 2; i += 1) await act(async () => document.querySelector<HTMLButtonElement>('button[title="鎖定此腳"]')!.click());
+            await pick(NEW);
+        },
+        沒有開連動: async () => { await click(/連動 T 字/); await pick(NEW); },
+        只換帳戶: () => act(async () => selectAccount(accountB)),
+    };
+    it.each(Object.keys(keeps))('%s：繼續監控，到價照送', async what => {
+        await linked();
+        await start(40);
+        await keeps[what]!();
+        expect([watching(), stops()]).toEqual([true, []]);
+        await reach();
+        expect(sent).toEqual([ORIGINAL]);
+    });
+});
+
 const CHECK = '請到「持倉」按「更新持倉」核對口數，無法確認時先不要重送；口數沒變或「在途組合單」查不到，都不代表沒送出';
 // 組合單的通知都不叫人看「委託」分頁，也不說會自動更新委託
 const ORDERS_TAB = /「委託」分頁|自動更新委託|查詢委託/;
@@ -411,7 +509,7 @@ describe('畫面已更新、effect 還沒跑的空檔', () => {
         let inGap = false;
         m.onCommit = () => {
             m.onCommit = undefined;
-            inGap = field('input[inputmode="numeric"]').value === '3' && watching() && !stops().length;
+            inGap = field('input[inputmode="numeric"]').value === '3';
             dispatch();
         };
         await act(async () => type(field('input[inputmode="numeric"]'), '3'));
