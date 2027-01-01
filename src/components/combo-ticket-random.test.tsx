@@ -128,6 +128,7 @@ const run = async (seed: number) => {
     const align = () => { // 畫面自動換序時跟著換
         const fits = (s: (typeof slots)[number], i: number) => [s.want, s.shown].includes(leg(i).value);
         if (!(fits(slots[0]!, 0) && fits(slots[1]!, 1)) && fits(slots[0]!, 1) && fits(slots[1]!, 0)) slots.reverse();
+        slots.forEach((s, i) => { if (leg(i).value === s.want) s.shown = s.want; }); // 查到了
     };
     const wantType = new Map<string, string>();
     let action = 'Buy', quantity = 1, changes = 0, manualChanges = 0;
@@ -335,6 +336,7 @@ const run = async (seed: number) => {
         log.push(name);
         if (ops[name]) await ops[name]!();
         else await act(async () => edits[name]!());
+        align();
         seen();
         if (stops() > before.stops && before.on && !violations.length) {
             const body = m.notify.mock.calls.filter(([n]) => n.title.includes('到價監控停止')).at(-1)![0].body as string;

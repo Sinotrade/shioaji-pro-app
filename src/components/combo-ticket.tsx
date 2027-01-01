@@ -19,8 +19,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
 import { useQuery } from '../hooks/use-query';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
-import { getAccountState, useAccounts } from '../lib/account-store';
-import { getApiBase } from '../lib/runtime';
+import { useAccounts } from '../lib/account-store';
 import {
     COMBO_TYPE_LABEL,
     comboContractInfo,
@@ -48,11 +47,12 @@ import {
     type ManagedComboContract
 } from '../lib/shioaji';
 import { checkOrderAllowed } from '../lib/risk';
-import { captureServerMode, knownServerInfo, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode, type AutoSendModePin } from '../lib/auto-send-mode';
 import { assertTradingLive, notify } from '../lib/trade';
-import { captureSelectedAccount, ORDER_INPUT_CHANGED_MESSAGE, pressedAccount, usableCapturedAccount } from '../lib/order-account';
+import { captureSelectedAccount, ORDER_INPUT_CHANGED_MESSAGE, pressedAccount, usableCapturedAccount, isShownPlaceCurrent, type ShownOrderPlace } from '../lib/order-account';
+import { getApiBase } from '../lib/runtime';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
@@ -163,16 +163,6 @@ const reportComboError = (label: string, e: unknown, watching = false) => {
         `${watching ? '到價監控已停止，' : ''}委託可能已經成立。請${CHECK_POSITIONS}。`);
 };
 
-/** 送到哪裡：期貨帳戶、伺服器位址、模擬或正式（從來沒確認過是 undefined） */
-interface OrderPlace { account: string; base: string; simulation: boolean | undefined }
-const accountKey = (account: Account | null) => (account ? `${account.broker_id}-${account.account_id}` : '');
-/** 直接和現在的資料比，不等畫面更新；從來沒確認過環境時，得知是正式就不算同一個 */
-const isSamePlace = (then: OrderPlace | null) => {
-    const simulation = knownServerInfo()?.simulation ?? lastConfirmedMode();
-    return !!then && then.account === accountKey(getAccountState().selectedFutures) && then.base === getApiBase()
-        && (then.simulation === undefined ? simulation !== false : simulation === then.simulation);
-};
-
 const LEGS_PENDING_MESSAGE = '兩腳合約還在查詢，這筆沒有送出；查到後請重新確認';
 /** 確定還沒送出的錯誤 */
 const notSent = (message: string) => Object.assign(new Error(message), { mutationNotStarted: true as const });
@@ -268,7 +258,7 @@ export function ComboTicket() {
     // 按第一下時的內容；之後要求改內容就清掉，要重新按第一下
     const confirmedRef = useRef<Partial<OrderContent> | null>(null);
     // 按第一下時畫面上的帳戶與環境
-    const confirmedPlaceRef = useRef<OrderPlace | null>(null);
+    const confirmedPlaceRef = useRef<ShownOrderPlace | null>(null);
     const [busy, setBusy] = useState(false);
     const [orderType, setOrderType] = useState<'IOC' | 'FOK' | 'ROD'>('IOC');
     const [linkChain, setLinkChain] = useState(false); // 連動 T 字
@@ -295,7 +285,9 @@ export function ComboTicket() {
     const accountPrompt = waitingForMode ? '帳戶載入中' : '請選擇帳戶';
     // 帳戶選擇或模式（模擬／正式）改變就解除送單武裝（與下單面板一致），避免第二下送到新帳戶或另一個環境
     const simulation = useServerInfo()?.simulation;
-    const selectedFuturesKey = accountKey(selectedFutures);
+    const selectedFuturesKey = selectedFutures
+        ? `${selectedFutures.broker_id}-${selectedFutures.account_id}`
+        : '';
     useEffect(() => {
         setArmed(false);
     }, [selectedFuturesKey, simulation]);
@@ -893,7 +885,7 @@ export function ComboTicket() {
     }, [watchQuote?.bid, watchQuote?.ask, watchOn, legKey, effectiveType, action, qty, watchPrice, ready, attempts, watchResumed]);
 
     // 畫面上的帳戶與環境；環境未知時用最後確認過的，和送出前詢問環境的規則相同
-    const shownPlace: OrderPlace = { account: selectedFuturesKey, base: getApiBase(), simulation: simulation ?? lastConfirmedMode() };
+    const shownPlace: ShownOrderPlace = { account: selectedFutures, base: getApiBase(), simulation: simulation ?? lastConfirmedMode() };
     const execute = async () => {
         if (!armed) {
             confirmedPlaceRef.current = shownPlace;
@@ -908,7 +900,7 @@ export function ComboTicket() {
         const inputChanged = () => !confirmed || confirmedRef.current !== confirmed || strategyPending.current || !!changedSince(confirmed);
         const priceFits = priceFor.legs === legKey &&
             (priceFor.type === effectiveType || (priceTouched && priceFor.type === null));
-        if (inputChanged() || !isSamePlace(confirmedPlaceRef.current) || (price && !priceFits)) {
+        if (inputChanged() || !isShownPlaceCurrent(confirmedPlaceRef.current, 'F') || (price && !priceFits)) {
             reportComboError('組合單', notSent(legPending() ? LEGS_PENDING_MESSAGE : ORDER_INPUT_CHANGED_MESSAGE));
             return;
         }
