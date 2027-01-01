@@ -882,16 +882,41 @@ describe('送出的內容就是最後要求、畫面顯示、按過第一下的�
         expect(notices()).toEqual([expect.stringContaining('已變更，這筆沒有送出')]);
     });
 
-    it('按完第二下、送出前快建改按別的策略，兩腳還沒交過來：這筆不送出', async () => {
-        const held = holdDispatch();
+    const now = (input: HTMLInputElement, value: string) => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    it.each<[string, () => unknown]>([
+        ['快建改按別的策略', () => button(/^價差$/).click()],
+        ['改打一腳的代碼', () => now(leg(0), CALL_LOW)],
+        ['改口數', () => now(field('input[inputmode="numeric"]'), '5')],
+        ['按型別按鈕', () => typeButton(1).click()],
+        ['T 字點了別的代碼', () => pickOptionLeg(CALL_HIGH)],
+        ['組合商品列表點了別的組合', () => pickCombo(FUTURES)],
+    ])('%s的同一刻做送出前檢查（不等任何畫面更新）：手動與監控都不送', async (_what, change) => {
+        const checks: (() => void)[] = [];
+        m.place.mockImplementation((_combo, _order, _account, { beforeDispatch }) => { checks.push(beforeDispatch); return new Promise(() => undefined); });
         await open(/^跨式$/);
+        await click(/連動 T 字/);
         await send();
+        await watch('1000'); // 已經到價，馬上觸發
+        expect(checks).toHaveLength(2);
+        const failed: boolean[] = [];
         await act(async () => {
-            button(/^價差$/).click();
-            held.go!();
-            for (let i = 0; i < 5; i += 1) await Promise.resolve();
+            change();
+            for (const check of checks) { try { check(); failed.push(false); } catch { failed.push(true); } }
         });
-        expect(held.passed).toBe(0);
+        expect(failed).toEqual([true, true]);
+    });
+
+    it('T 字換腳還在查時按第一下，再重按同一個策略撤回：要重新按第一下', async () => {
+        await open(/^價差$/);
+        await click(/連動 T 字/);
+        slowly(CALL_LOW);
+        await pick(CALL_LOW);
+        await arm();
+        await click(/^價差$/);
+        expect(exec().textContent).toBe('買進組合下單');
     });
 
     it('快建重按同一個策略後，正常的兩下送得出去', async () => {
