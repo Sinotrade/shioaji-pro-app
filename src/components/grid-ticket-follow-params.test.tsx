@@ -218,7 +218,7 @@ describe('撤補進行到一半時變更', () => {
         await wait();
         await type('每檔量', '4');
         await act(async () => { fail(Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true })); });
-        expect(m.notify.mock.calls.some(([n]) => /鋪單跟隨 @99/.test(n.title))).toBe(true);
+        expect(m.notify.mock.calls.some(([n]) => /鋪單跟隨 TMF 買 3 口 @99/.test(n.title))).toBe(true);
         await wait(20_000);
         await click('動態跟隨現價');
         await wait();
@@ -234,7 +234,7 @@ describe('撤補進行到一半時變更', () => {
         await type('每檔量', '4');
         await act(async () => { done({}); });
         expect(stops()).toHaveLength(1); // 參數變更的那一次
-        expect(m.notify.mock.calls.at(-1)![0]).toEqual({ kind: 'err', title: '鋪單跟隨：沒有委託編號', body: '@99.00 已送出，但伺服器沒有回委託編號，之後認不出這一筆；請到委託面板核對' });
+        expect(m.notify.mock.calls.at(-1)![0]).toEqual({ kind: 'err', title: '鋪單跟隨：沒有委託編號', body: 'TMF 買 3 口 @99.00 已送出，但伺服器沒有回委託編號，之後認不出這一筆；請到委託面板核對' });
         expect(m.place).toHaveBeenCalledOnce();
     });
 });
@@ -316,8 +316,8 @@ describe('停止前已經送出的', () => {
         const first = await restart();
         await act(async () => { first.reject(unknown(more)); });
         expect(following()).toBe(false);
-        expect(m.notify.mock.calls.filter(([n]) => /鋪單跟隨 @99/.test(n.title))).toHaveLength(1);
-        expect(stops().map(n => n.body)).toEqual(['委託結果不確定，已停止跟隨；請先核對委託']);
+        expect(m.notify.mock.calls.filter(([n]) => /鋪單跟隨 TMF 買 3 口 @99/.test(n.title))).toHaveLength(1);
+        expect(stops().map(n => n.body)).toEqual(['TMF 買 3 口 @99.00 結果不確定，已停止跟隨；請先核對委託']);
         await wait(20_000);
         expect(sent).toEqual(['Buy 3 @ 99']);
     });
@@ -432,6 +432,6 @@ describe('參數沒有變更', () => {
         await start();
         await wait(20_000);
         expect(m.place).toHaveBeenCalledOnce();
-        expect(stops().map(n => n.body)).toEqual(['委託結果不確定，已停止跟隨；請先核對委託']);
+        expect(stops().map(n => n.body)).toEqual(['TMF 買 3 口 @99.00 結果不確定，已停止跟隨；請先核對委託']);
     });
 });
