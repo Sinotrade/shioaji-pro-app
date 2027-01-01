@@ -18,7 +18,13 @@ const m = vi.hoisted(() => ({
 // 真的模組會記住上一次點的，跨測試殘留；這裡每個測試重來
 const pickStore = vi.hoisted(() => async (key: 'combo' | 'option') => {
     const { useSyncExternalStore } = await import('react');
-    return () => useSyncExternalStore(l => { m.listeners.add(l); return () => m.listeners.delete(l); }, () => m[key]);
+    return (onPick?: (pick: unknown) => void) => useSyncExternalStore(l => {
+        let seen = m[key];
+        // 和真的模組一樣，點選的當下先通知，再更新畫面
+        const listener = () => { if (m[key] !== seen) { seen = m[key]; onPick?.(seen); } l(); };
+        m.listeners.add(listener);
+        return () => m.listeners.delete(listener);
+    }, () => m[key]);
 });
 vi.mock('../lib/combo-pick', async () => ({ useComboPick: await pickStore('combo') }));
 vi.mock('../lib/option-pick', async () => ({ useOptionLegPick: await pickStore('option') }));
