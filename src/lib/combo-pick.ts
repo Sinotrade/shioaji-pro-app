@@ -2,7 +2,7 @@
 // （issue #32：自選清單支援組合商品前的替代動線）。比照 option-pick，
 // BroadcastChannel 跨視窗（popout 列表也能填主視窗的組合單）。
 
-import { useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { comboContractInfo, comboMonthsLabel } from './combo';
 import { primeContract } from './contracts-cache';
 import type { ManagedComboContract } from './shioaji';
@@ -47,12 +47,19 @@ export function pickCombo(combo: ManagedComboContract) {
     channel?.postMessage(combo);
 }
 
-export function useComboPick(): ComboPick | null {
+/** onPick：點選的當下同步呼叫，早於畫面更新 */
+export function useComboPick(onPick?: (pick: ComboPick) => void): ComboPick | null {
+    const onPickRef = useRef(onPick);
+    onPickRef.current = onPick;
     return useSyncExternalStore(
-        (l) => {
-            listeners.add(l);
-            return () => listeners.delete(l);
-        },
+        useCallback((l) => {
+            const listener = () => {
+                if (current) onPickRef.current?.(current);
+                l();
+            };
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        }, []),
         () => current,
     );
 }

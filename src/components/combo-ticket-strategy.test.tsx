@@ -706,3 +706,235 @@ describe('較早的查詢不蓋掉較晚的輸入', () => {
         });
     });
 });
+
+describe('送出的內容就是最後要求、畫面顯示、按過第一下的那一組', () => {
+    const [CALL_HIGH, CALL_LOW] = ['TXO17200J6', 'TXO17000J6'];
+    const lockFirst = () => act(async () => buttons().find(b => b.title === '鎖定此腳')!.click());
+    const pick = (code: string) => act(async () => pickOptionLeg(code));
+    const arm = async () => { await act(async () => exec().click()); expect(exec().textContent).toMatch(/^確認/); };
+    const press = () => act(async () => exec().click());
+    const notices = () => m.notify.mock.calls.map(([n]) => n.body as string);
+    /** 價差 17100C／17000C，已開連動 */
+    const spread = async () => { await mount(); await setLeg(0, C); await setLeg(1, CALL_LOW); await click(/連動 T 字/); };
+    /** 快建價差 17200C／17100C（淨價 80），T 字點 17200P 換第二腳、還沒查到 */
+    const pendingPut = async () => {
+        await open(/^價差$/);
+        await quote({ TXO17200J6: bidask(20, 22), TXFR1: { tick: { close: 17200 } } });
+        await click(/連動 T 字/);
+        await lockFirst();
+    };
+    /** 到價後停在送出前，go 才做最後檢查；回傳通過檢查的筆數 */
+    const holdDispatch = () => {
+        const out = { go: undefined as undefined | (() => void), passed: 0 };
+        m.place.mockImplementation(async (_combo, _order, _account, { beforeDispatch }) => {
+            await new Promise<void>(resolve => { out.go = resolve; });
+            beforeDispatch();
+            out.passed += 1;
+            return { order: { id: 'c', seqno: '1' }, status: { status: 'Submitted' } };
+        });
+        return out;
+    };
+
+    it('T 字點了別的代碼、還沒查到：兩下都按了也不送舊的兩腳', async () => {
+        await spread();
+        slowly(CALL_HIGH);
+        await pick(CALL_HIGH);
+        await send();
+        expect(sent()).toEqual([]);
+        expect(notices()).toEqual([expect.stringContaining('還在查詢')]);
+        await answer(CALL_HIGH);
+        await send();
+        expect(sent()).toEqual([[null, CALL_HIGH, CALL_LOW]]);
+    });
+
+    it('T 字點的代碼查詢失敗：欄位留下那個代碼並標成錯誤，離開欄位不會把舊合約查回來', async () => {
+        await spread();
+        slowly(CALL_HIGH);
+        await pick(CALL_HIGH);
+        await act(async () => slow.get(CALL_HIGH)!.fail());
+        expect([leg(0).value, leg(0).style.borderColor !== '', exec().disabled]).toEqual([CALL_HIGH, true, true]);
+        await blur(0);
+        await send();
+        expect(legs()).toEqual([CALL_HIGH, CALL_LOW]);
+        expect(sent()).toEqual([]);
+    });
+
+    describe('T 字換腳還在查時，快建改按「轉逆」，兩者合起來剛好是轉逆的兩腳', () => {
+        it('舊價差當下就不能送；查到後是轉逆，要重新按兩下', async () => {
+            await pendingPut();
+            expect(price().value).toBe('80.0');
+            slowly('TXO17200V6');
+            await pick('TXO17200V6');
+            await click(/^轉逆$/);
+            await settle();
+            expect([legs(), exec().disabled, price().value, strategy()]).toEqual([[CALL_HIGH, 'TXO17200V6'], true, '', '轉逆']);
+            await send();
+            expect(sent()).toEqual([]);
+            await answer('TXO17200V6');
+            expect([exec().textContent, pickedType(), price().value]).toEqual(['買進組合下單', 'ConversionReversal', '40.0']);
+            await press();
+            expect(sent()).toEqual([]);
+            await press();
+            expect(sent()).toEqual([['ConversionReversal', CALL_HIGH, 'TXO17200V6']]);
+        });
+
+        it('監控中：停止並通知一次，舊價差到價也不送', async () => {
+            await pendingPut();
+            await watch('70');
+            slowly('TXO17200V6');
+            await pick('TXO17200V6');
+            await click(/^轉逆$/);
+            await settle();
+            await quote({ TXO17200J6: bidask(35, 37) });
+            expect([sent(), watching(), stops()]).toEqual([[], false, [expect.stringContaining('兩腳合約')]]);
+        });
+    });
+
+    it('T 字換腳還在查時按第一下，查到後要重新按第一下', async () => {
+        await spread();
+        slowly(CALL_HIGH);
+        await pick(CALL_HIGH);
+        await arm();
+        await answer(CALL_HIGH);
+        expect(exec().textContent).toBe('買進組合下單');
+        await press();
+        expect(sent()).toEqual([]);
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+        ['換一腳', () => setLeg(0, CALL_LOW)],
+        ['口數', () => typeIn(field('input[inputmode="numeric"]'), '5')],
+        ['換一腳再改口數', async () => { await setLeg(0, CALL_LOW); await typeIn(field('input[inputmode="numeric"]'), '5'); }],
+        ['淨價', () => typeIn(price(), '77')],
+        ['方向', () => click(/^賣出組合$/)],
+        ['條件', () => click(/^FOK$/)],
+        ['組合商品列表', () => act(async () => pickCombo(FUTURES))],
+    ])('按第一下後改了%s：要重新按第一下', async (_what, change) => {
+        await mount();
+        await setLeg(0, CALL_HIGH);
+        await setLeg(1, C);
+        await arm();
+        await change();
+        expect(exec().textContent).toMatch(/組合下單$/);
+        await press();
+        expect(sent()).toEqual([]);
+        expect(exec().textContent).toMatch(/^確認/);
+        await press();
+        expect(sent()).toHaveLength(1);
+    });
+
+    it('畫面已是新的兩腳、淨價還是舊的那一刻按第二下：不送出', async () => {
+        m.quotes = { ...m.quotes, TXO17200J6: bidask(20, 22) };
+        await spread();
+        expect(price().value).toBe('0.0');
+        slowly(CALL_HIGH);
+        await pick(CALL_HIGH);
+        await arm();
+        let inGap = '';
+        m.onCommit = () => {
+            if (!exec().textContent!.includes(CALL_HIGH)) return;
+            m.onCommit = undefined;
+            inGap = `${exec().textContent!.slice(0, 2)} ${price().value}`;
+            exec().click();
+        };
+        await answer(CALL_HIGH);
+        expect(inGap).toBe('確認 0.0');
+        expect(sent()).toEqual([]);
+        expect(notices()).toEqual([expect.stringContaining('已變更，這筆沒有送出')]);
+        expect([legs(), price().value, exec().textContent]).toEqual([[CALL_HIGH, CALL_LOW], '80.0', '買進組合下單']);
+    });
+
+    it('畫面已是新的期貨兩腳、組合還是舊的那一刻啟動監控：不啟動，也不送舊組合', async () => {
+        m.quotes = { 'TXFJ6/TXFK6': bidask(29, 31), 'TXFK6/TXFL6': bidask(9, 11) };
+        await mount();
+        await setLeg(0, 'TXFJ6');
+        await setLeg(1, 'TXFK6');
+        await click(/連動 T 字/);
+        await typeIn(field('input[placeholder="目標淨價"]'), '100');
+        let started = false;
+        m.onCommit = () => {
+            if (!legs().includes('TXFL6') || button(/^啟動監控$/).disabled) return;
+            m.onCommit = undefined;
+            started = true;
+            button(/^啟動監控$/).click();
+        };
+        await pick('TXFL6');
+        expect(started).toBe(true);
+        expect([sent(), watching()]).toEqual([[], false]);
+    });
+
+    it.each<[string, () => unknown]>([
+        ['T 字點了別的代碼', () => pickOptionLeg(CALL_HIGH)],
+        ['組合商品列表點了別的組合', () => pickCombo(FUTURES)],
+        ['改口數', () => { const q = field('input[inputmode="numeric"]'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(q), 'value')!.set!.call(q, '5'); q.dispatchEvent(new Event('input', { bubbles: true })); }],
+    ])('按完第二下、送出前%s，畫面還沒更新：這筆不送出', async (_what, change) => {
+        const held = holdDispatch();
+        await spread();
+        await send();
+        expect(held.go).toBeDefined();
+        slowly(CALL_HIGH);
+        await act(async () => {
+            change();
+            held.go!();
+            for (let i = 0; i < 5; i += 1) await Promise.resolve();
+        });
+        expect(held.passed).toBe(0);
+        expect(notices()).toEqual([expect.stringContaining('已變更，這筆沒有送出')]);
+    });
+
+    it('按完第二下、送出前快建改按別的策略，兩腳還沒交過來：這筆不送出', async () => {
+        const held = holdDispatch();
+        await open(/^跨式$/);
+        await send();
+        await act(async () => {
+            button(/^價差$/).click();
+            held.go!();
+            for (let i = 0; i < 5; i += 1) await Promise.resolve();
+        });
+        expect(held.passed).toBe(0);
+    });
+
+    it('快建重按同一個策略後，正常的兩下送得出去', async () => {
+        await open(/^跨式$/);
+        await click(/^跨式$/);
+        await send();
+        expect(sent()).toEqual([['Straddle', C, P]]);
+    });
+
+    it('重按同一個策略撤回還在查的 T 字換腳：兩腳與手動淨價都不變，晚到的查詢也不蓋掉', async () => {
+        await open(/^價差$/);
+        await typeIn(price(), '88');
+        await watch('-10');
+        await click(/連動 T 字/);
+        slowly(CALL_LOW);
+        await pick(CALL_LOW);
+        // 點 T 字的當下就停止監控
+        expect([watching(), stops()]).toEqual([false, [expect.stringContaining('兩腳合約')]]);
+        await click(/^價差$/);
+        await settle();
+        await answer(CALL_LOW);
+        await settle();
+        expect([legs(), price().value, strategy(), stops().length]).toEqual([[CALL_HIGH, C], '88', '價差', 1]);
+        await send();
+        expect(m.place.mock.calls.map(([combo, order]) => [combo.legs.map((l: { code: string }) => l.code), order.price])).toEqual([[[CALL_HIGH, C], 88]]);
+    });
+
+    it('按第一下後自動淨價跟著報價更新：第二下照按鈕寫的淨價送出', async () => {
+        await open(/^跨式$/);
+        await arm();
+        await quote({ [C]: bidask(110, 112) });
+        expect(exec().textContent).toContain('1 @ 172.0');
+        await press();
+        expect(m.place.mock.calls.map(([, order]) => [order.quantity, order.price])).toEqual([[1, 172]]);
+    });
+
+    it('按第一下後點列表上同一個組合、或 T 字點同一個代碼：監控照常', async () => {
+        await spread();
+        await watch('-10');
+        await pick(C);
+        await act(async () => pickCombo({ legs: [{ code: C }, { code: CALL_LOW }] }));
+        expect([watching(), stops()]).toEqual([true, []]);
+        await quote({ [C]: bidask(115, 117) });
+        expect(sent()).toEqual([[null, C, CALL_LOW]]);
+    });
+});

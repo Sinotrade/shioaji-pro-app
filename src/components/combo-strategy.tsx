@@ -76,6 +76,7 @@ export function OptionStrategyBuilder({
     strategy,
     onStrategy,
     ticketKey,
+    onChoose,
     onBuild,
 }: {
     // 由組合單保管：在組合單改型別（跨式/轉逆）時，這裡的策略要跟著改
@@ -83,6 +84,8 @@ export function OptionStrategyBuilder({
     onStrategy: (strategy: Strategy) => void;
     /** 組合單目前的兩腳與型別（格式同 planKey），空白時是空字串 */
     ticketKey: string;
+    /** 使用者按下的當下呼叫；onBuild 要等這裡算出兩腳才會呼叫 */
+    onChoose: () => void;
     // codes 已是 canonical 腳序；intended 為曖昧型別（跨式/轉逆）的明確意圖；
     // null 表示目前的選擇湊不出兩腳。byUser：由使用者在這裡的操作引起，
     // 不是合約清單晚到。delayMs：等這麼久再查兩腳
@@ -105,7 +108,10 @@ export function OptionStrategyBuilder({
     const [farMonth, setFarMonth] = useState('');
     // 使用者在這裡選了幾次；再按一次同一個策略也算，組合單被改過時才帶得回來
     const [choices, setChoices] = useState(0);
-    const choose = () => setChoices((n) => n + 1);
+    const choose = () => {
+        onChoose();
+        setChoices((n) => n + 1);
+    };
 
     useEffect(() => {
         fetchOptionRoots()
