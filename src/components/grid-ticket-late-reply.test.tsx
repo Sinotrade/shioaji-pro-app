@@ -428,6 +428,7 @@ describe('自動刪單只刪確定的', () => {
 
     it.each([
         ['列表用另一個代碼', R1, A7, { code: 'TXFR1', target_code: 'TXFA7' }],
+        ['列表只寫連續月，送出時是實際月', A7, R1, { code: 'TXFR1' }],
         ['不知道實際月份', UNRESOLVED, UNRESOLVED, { code: 'TXFA7' }],
     ])('%s：價格移開後不刪也不補，停下說明', async (_what, from, to, code) => {
         await sendFirst(from);
@@ -443,12 +444,15 @@ describe('自動刪單只刪確定的', () => {
         expect(stops()).toEqual(['有 1 筆本面板送出的委託無法確認是目前的合約或環境，沒有自動刪除，也沒有再補單。請到委託面板核對並刪單，再重新啟動']);
     });
 
-    it('全撤不刪列表用另一個代碼的，說出還有一筆', async () => {
-        await sendFirst(R1);
-        await show(A7);
-        rows.push(row({ id: 'late99', price: 99, code: 'TXFR1', target_code: 'TXFA7' }));
+    it.each([
+        ['在實際月面板列成連續月', R1, A7, { code: 'TXFR1', target_code: 'TXFA7' }],
+        ['在連續月面板只列連續月，送出時是實際月', A7, R1, { code: 'TXFR1' }],
+    ])('全撤不刪列表用另一個代碼的，說出還有一筆：%s', async (_what, from, to, code) => {
+        await sendFirst(from);
+        await show(to);
+        rows.push(row({ id: 'late99', price: 99, ...code }));
         await fail('late99');
-        await show(A7);
+        await show(to);
         await click('全撤');
         expect(m.cancelMany).not.toHaveBeenCalled();
         expect(notices().at(-1)).toEqual({ title: '鋪單沒有全部撤完', body: '1 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除。請到委託面板按「更新」核對並刪單。' });

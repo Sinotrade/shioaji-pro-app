@@ -217,6 +217,7 @@ export function GridTicket({
     useEffect(() => noteGridOrderNumbers(matched.owned, sent.current), [matched]);
     // 刪單的範圍只到這裡：委託列的代碼就是面板的商品，或是它的連續月別名
     const shownAs = (t: Trade, c: ContractInfo) => t.contract.code === c.code || getAliasFor(t.contract.code) === c.code;
+    const removable = (t: Trade, c: ContractInfo, owned: typeof matched.owned) => shownAs(t, c) && !owned.get(t)?.loose;
     const gridOrdersOf = (rows: Trade[], owned: typeof matched.owned) => rows.filter(
         (t) =>
             mayBeWorking(t) && !unconfirmedOver(t) &&
@@ -407,10 +408,10 @@ export function GridTicket({
                 accountMatches(accountOf(t), account),
         );
     const ownOrders = (account: Account | null | undefined, rows = gridOrders, owned = matched.owned) =>
-        ownRows(account, rows, owned).filter(t => shownAs(t, contract));
+        ownRows(account, rows, owned).filter(t => removable(t, contract, owned));
     // 認得是自己的，但用另一個代碼列出：全撤不刪，要說出來
     const ownElsewhere = (account: Account | null | undefined, rows = gridOrders, owned = matched.owned) =>
-        ownRows(account, rows, owned).filter(t => !shownAs(t, contract));
+        ownRows(account, rows, owned).filter(t => !removable(t, contract, owned));
     // re-render on account changes so the count follows the current account
     useAccounts();
     const accountPrompt = lastConfirmedMode() === undefined ? '帳戶載入中' : '請選擇帳戶';
@@ -594,7 +595,7 @@ export function GridTicket({
                 // 網格單只用來避免重複補單，其他面板的單完全不看
                 const own = same.filter(t => mayBeWorking(t) && owned.get(t)?.owner === instanceRef.current);
                 const sim = knownServerInfo()?.simulation;
-                const mine = own.filter(t => shownAs(t, c) && isSurelyOwn(owned.get(t)!, t.contract, c, sim));
+                const mine = own.filter(t => removable(t, c, owned) && isSurelyOwn(owned.get(t)!, t.contract, c, sim));
                 // 該刪卻不能確定的：不刪，也不能多補一檔
                 const doubtful = own.filter(t => !mine.includes(t) && !desired.has(keyOf(t.status.modified_price || t.order.price)));
                 if (doubtful.length > 0) {

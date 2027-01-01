@@ -10,6 +10,7 @@
 
 import { knownServerInfo } from './server-info-store';
 import { sessionStart } from './limit-state';
+import { getAliasFor } from './stream';
 import { maySameContract, maySameSim } from './grid-order-scope';
 import { isOddLot } from './odd-lot';
 import { mayBeWorking } from './order-refusal';
@@ -35,7 +36,8 @@ interface OwnerEntry {
 }
 /** account key → order id（同一個 id 又用到時再加 `#n`）→ entry */
 export type OwnerStore = Record<string, Record<string, OwnerEntry>>;
-export type OwnedOrder = OwnerEntry & { key: string; id: string; unclear?: boolean };
+/** `loose`：編號相符，但列表的代碼和送出時的對不起來，只是可能同一個合約：擋送單要算，不能刪 */
+export type OwnedOrder = OwnerEntry & { key: string; id: string; unclear?: boolean; loose?: boolean };
 type AccountRef = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
 type Product = { code: string; target_code?: string | null };
 
@@ -115,6 +117,8 @@ function isOrderOf(e: OwnedOrder, t: Trade): boolean | 'unclear' {
     if (Math.abs(orderedAt - e.at) < RESERVED_LAG_MS) return true;
     return mayBeWorking(t) && 'unclear';
 }
+const listedAsSent = (e: OwnedOrder, { code, target_code }: Trade['contract']) =>
+    !e.code || [e.code, e.target].some(c => !!c && (c === code || c === target_code)) || getAliasFor(code) === e.code;
 function sameNumbers(e: OwnedOrder, t: Trade): boolean {
     if (e.action && t.order.action !== e.action) return false;
     if (e.odd !== undefined && t.order.order_lot && isOddLot(t.order.order_lot) !== e.odd) return false;
@@ -168,7 +172,7 @@ export function matchGridOrders(trades: readonly Trade[], sent: OwnerStore = {})
         }
         const claims = new Map<Trade, number>();
         for (const [, row] of pairs) claims.set(row, (claims.get(row) ?? 0) + 1);
-        for (const [e, row] of pairs) if (claims.get(row) === 1) owned.set(row, e); else none.push(e);
+        for (const [e, row] of pairs) if (claims.get(row) === 1) owned.set(row, listedAsSent(e, row.contract) ? e : { ...e, loose: true }); else none.push(e);
         // 那一筆已經由別的紀錄認出來，就不是沒認出來的單
         for (const [e, rows] of doubts) e.unclear = rows.some(t => !owned.has(t));
         lost.set(account, none);
@@ -184,7 +188,7 @@ export function matchGridOrders(trades: readonly Trade[], sent: OwnerStore = {})
 /** 送單的回應多半還沒有書號：列表有了就補記 */
 export function noteGridOrderNumbers(owned: ReadonlyMap<Trade, OwnedOrder>, sent: OwnerStore = {}): void {
     const change: OwnerStore = {};
-    for (const [t, { key, id, unclear: _, ...entry }] of owned) {
+    for (const [t, { key, id, unclear: _, loose: __, ...entry }] of owned) {
         if (!entry.code || hasBookNo(entry.ordno) || !hasBookNo(bookNo(t.order.ordno, t.order.id))) continue;
         const account = accountKeyOf(accountOf(t));
         const noted = { ...entry, ordno: t.order.ordno };
