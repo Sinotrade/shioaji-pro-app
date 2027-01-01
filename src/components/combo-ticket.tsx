@@ -382,9 +382,11 @@ export function ComboTicket() {
         let target = cur.findIndex((l) => !l.locked && !l.contract);
         if (target < 0) target = cur.findIndex((l) => !l.locked);
         if (target < 0) return; // both locked
+        setArmed(false);
+        // 就是這一腳現在的合約：不用重查，萬一查不到反而清掉它
+        if (cur[target]!.contract?.code === pick.code && !pendingCodes.current[target]) return;
         if ((pendingCodes.current[target] ?? cur[target]!.contract?.code) !== pick.code) requestChange('legs');
         void resolveCode(target, pick.code);
-        setArmed(false);
     };
 
     // 組合商品列表點擊 → 兩腳整組帶入（canonical 序，明確意圖故不看
