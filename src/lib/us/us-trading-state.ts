@@ -145,8 +145,8 @@ export function dropExpiredDayOrders(rows: AccountedUsTrade[]): AccountedUsTrade
 
 const accountInFlight = new Map<string, Promise<void>>();
 const accountQueued = new Map<string, Promise<void>>();
-/** 查詢進行中收到的回報：快照回來後疊回去（快照邊界） */
-const duringQuery = new Map<string, OrderEventReport[]>();
+/** 查詢期間的即時回報可以重播；收到本機操作回應時改為重查。 */
+const duringQuery = new Map<string, { reports: OrderEventReport[]; answered: boolean }>();
 let allInFlight: Promise<void> | null = null;
 let allQueued: Promise<void> | null = null;
 
@@ -283,8 +283,10 @@ export function refreshUsAccount(account: Account): Promise<void> {
     const base = getApiBase();
     const modeAtStart = knownServerInfo()?.simulation;
     const generation = hintGeneration;
-    const buffer: OrderEventReport[] = [];
-    duringQuery.set(k, buffer);
+    const version = getServerModeVersion();
+    const query = { reports: [] as OrderEventReport[], answered: false };
+    duringQuery.set(k, query);
+    const shouldRetry = () => query.answered && version === getServerModeVersion() && base === getApiBase() && isCurrentAccount(account);
     const startedAt = Date.now();
     const run = fetchUsTrades(account, true).then(rows => {
         // 換了伺服器：結果作廢；模式穩定後的重查由 startUsTradingState 觸發
@@ -292,10 +294,10 @@ export function refreshUsAccount(account: Account): Promise<void> {
         const modeNow = knownServerInfo()?.simulation;
         if (modeAtStart !== undefined && modeNow !== undefined && modeAtStart !== modeNow) return;
         // 查詢期間帳戶被移除：結果不採用
-        if (!isCurrentAccount(account)) return;
+        if (!isCurrentAccount(account) || query.answered) return;
         let merged = mergeAccount(account, Array.isArray(rows) ? rows : []);
         let unapplied = false;
-        for (const report of buffer) {
+        for (const report of query.reports) {
             const projected = projectUsReport(merged, report, account);
             if (projected) merged = projected; else unapplied = true;
         }
@@ -309,12 +311,19 @@ export function refreshUsAccount(account: Account): Promise<void> {
         // 最後一個待對帳帳戶由單一帳戶重查完成（例如全部重查曾失敗）：重算提示；
         // 全部重查進行中則由它收尾
         if (generation === hintGeneration && pendingReconcile.delete(k) && !pendingReconcile.size) onReconcileDrained();
+    }, error => {
+        if (!shouldRetry()) throw error; // 舊查詢失敗也由補查決定結果
     }).finally(() => {
-        if (duringQuery.get(k) === buffer) duringQuery.delete(k);
+        if (duringQuery.get(k) === query) duringQuery.delete(k);
         accountInFlight.delete(k);
     });
+    // 排隊的查詢只等本輪結束。原呼叫者（含刪單前的回讀）要等到補查完成，
+    // 不能把捨棄的快照當成已對帳，也不能讓排隊的查詢等到自己。
     accountInFlight.set(k, run);
-    return run;
+    return run.then(() => {
+        if (!shouldRetry()) return;
+        return accountQueued.get(k) ?? refreshUsAccount(account);
+    });
 }
 
 /** 所有 H 帳戶重新查詢；成功後檢查回報快取健康度決定是否保留提示 */
@@ -563,7 +572,12 @@ export function observeUsTrade(trade: UsTrade, account: Account) {
     if (!trade?.order?.id) return;
     // 回應晚到時帳戶可能已移除：不再收進列表
     if (!isCurrentAccount(account)) return;
-    const old = state.trades.find(t => t.order.id === trade.order.id && keyOf(t.account) === keyOf(account));
+    // HTTP 回應可能只有部分欄位，不能像回報一樣重播。捨棄同戶的舊快照，
+    // 這輪不論收到幾筆送單、刪單或減量回應，都只需一次新的權威查詢。
+    const k = keyOf(account);
+    const query = duringQuery.get(k);
+    if (query) query.answered = true;
+    const old = state.trades.find(t => t.order.id === trade.order.id && keyOf(t.account) === k);
     if (old) {
         // 回應可能比回報晚：只補缺的欄位
         publish({ trades: state.trades.map(t => t !== old ? t : { ...t,
@@ -576,7 +590,7 @@ function onUsReport(report: OrderEventReport) {
     if (report.market !== 'us') return;
     const account = accountOfReport(report);
     if (!account) return; // 不是本 App 可交易的 H 帳戶
-    duringQuery.get(keyOf(account))?.push(report);
+    duringQuery.get(keyOf(account))?.reports.push(report);
     const projected = projectUsReport(state.trades, report, account);
     if (projected) {
         publish({ trades: projected });

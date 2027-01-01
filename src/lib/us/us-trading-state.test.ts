@@ -136,6 +136,112 @@ describe('refresh boundaries', () => {
     });
 });
 
+describe('美股委託查詢期間收到本機操作回應', () => {
+    const ids = () => us.getUsTradingState().trades.map(t => t.order.id);
+    const pendingRead = () => {
+        let finish!: (rows: AccountedUsTrade[]) => void;
+        m.trades.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        return finish;
+    };
+
+    it('沒有即時回報時，舊快照不能讓連續送出的委託短暫消失，只補查一次', async () => {
+        const finish = pendingRead();
+        const second = row({}, { id: 'second' });
+        m.trades.mockResolvedValueOnce([row(), second]);
+        const read = us.refreshUsAccount(H);
+        us.observeUsTrade(row(), H);
+        us.observeUsTrade(second, H);
+        const seen: string[][] = [];
+        const stop = us.subscribeUsTradingState(() => seen.push(ids()));
+        try {
+            finish([]);
+            await read;
+            expect(m.trades).toHaveBeenCalledTimes(2);
+            expect(ids()).toEqual([row().order.id, 'second']);
+            expect(seen).toEqual([[row().order.id, 'second']]);
+        } finally { stop(); }
+    });
+
+    it('補查期間另一筆送單成功時，再查一次才結束原本的回讀', async () => {
+        const second = row({}, { id: 'second' });
+        m.trades.mockResolvedValueOnce([]).mockImplementationOnce(async () => {
+            us.observeUsTrade(second, H);
+            return [row()];
+        }).mockResolvedValueOnce([row(), second]);
+        const read = us.refreshUsAccount(H);
+        us.observeUsTrade(row(), H);
+        await read;
+        expect(ids()).toEqual([row().order.id, 'second']);
+        expect(m.trades).toHaveBeenCalledTimes(3);
+    });
+
+    it('同一筆新單的回報和回應不重複建列，補查仍能移除已不存在的列', async () => {
+        us.startUsTradingState();
+        const finish = pendingRead();
+        m.trades.mockResolvedValueOnce([]);
+        const read = us.refreshUsAccount(H);
+        m.onEvent!(normalizeOrderEvent(fx.orderNew));
+        us.observeUsTrade(row(), H);
+        m.onEvent!(normalizeOrderEvent(fx.orderNew));
+        expect(ids()).toEqual([row().order.id]);
+        finish([row()]);
+        await read;
+        expect(ids()).toEqual([]);
+        expect(m.trades).toHaveBeenCalledTimes(2);
+    });
+
+    it('刪減量回應和已排隊的更新共用補查，舊查詢不會還原已減量的列', async () => {
+        const reduced = row({ cancel_quantity: '50' });
+        us.resetUsTradingStateForTest({ trades: [reduced] });
+        const finish = pendingRead();
+        m.trades.mockResolvedValueOnce([row({ status: 'Cancelled', cancel_quantity: '200' })]);
+        const read = us.refreshUsAccount(H);
+        us.observeUsTrade(reduced, H);
+        const queued = us.refreshUsAccount(H);
+        const quantities: string[] = [];
+        const stop = us.subscribeUsTradingState(() => quantities.push(String(us.getUsTradingState().trades[0]?.status.cancel_quantity)));
+        try {
+            finish([row()]);
+            await Promise.all([read, queued]);
+            expect(quantities).toEqual(['200']);
+            expect(m.trades).toHaveBeenCalledTimes(2);
+        } finally { stop(); }
+    });
+
+    it('只重查收到回應的帳戶，另一戶相同編號的快照照常生效', async () => {
+        const other = { ...H, account_id: 'other' };
+        m.accounts = [H, other];
+        const finish = pendingRead();
+        m.trades.mockResolvedValueOnce([row()]).mockResolvedValueOnce([row()]);
+        const read = us.refreshUsAccount(H);
+        const parallel = us.refreshUsAccount(other);
+        us.observeUsTrade(row(), H);
+        finish([]);
+        await Promise.all([read, parallel]);
+        expect(m.trades.mock.calls.map(([a]) => a)).toEqual([H, other, H]);
+        expect(us.getUsTradingState().trades.map(t => t.account)).toEqual([other, H]);
+    });
+
+    it('移除帳戶後不再補查', async () => {
+        const finish = pendingRead();
+        const read = us.refreshUsAccount(H);
+        us.observeUsTrade(row(), H);
+        m.accounts = [S];
+        finish([]);
+        await read;
+        expect(m.trades).toHaveBeenCalledTimes(1);
+    });
+
+    it('舊查詢失敗仍補查，補查失敗保留新列並回報錯誤，不自行重試', async () => {
+        m.trades.mockRejectedValueOnce(new Error('old')).mockRejectedValueOnce(new Error('retry'));
+        const read = us.refreshUsAccount(H);
+        us.observeUsTrade(row(), H);
+        await expect(read).rejects.toThrow('retry');
+        expect(ids()).toEqual([row().order.id]);
+        expect(m.trades).toHaveBeenCalledTimes(2);
+    });
+});
+
 describe('snapshot adoption', () => {
     it('does not publish a regressed snapshot when buffered reports fail to apply', async () => {
         us.startUsTradingState();
@@ -763,6 +869,15 @@ describe('order rows when the server comes back in the other mode', () => {
         observe(undefined);
         observe(false);
         expect(us.getUsTradingState()).toMatchObject({ trades: [], updatedAt: null });
+    });
+    it('切換模式時捨棄重疊的查詢，不帶舊帳戶補查', async () => {
+        m.trades.mockResolvedValueOnce([]);
+        const read = us.refreshUsAccount(H);
+        us.observeUsTrade(row(), H);
+        observe(false);
+        await read;
+        expect(ids()).toEqual([]);
+        expect(m.trades).toHaveBeenCalledTimes(2); // 含 beforeEach 的初次查詢
     });
     it('an answer of the old mode that comes late is not used', async () => {
         let answer!: (rows: unknown[]) => void;
