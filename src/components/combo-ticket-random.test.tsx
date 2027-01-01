@@ -29,7 +29,7 @@ vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: un
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
 vi.mock('./refresh-button', () => ({ RefreshButton: () => null }));
 
-import { refreshAccounts, selectAccount } from '../lib/account-store';
+import { getAccountState, refreshAccounts, selectAccount } from '../lib/account-store';
 import { pickCombo } from '../lib/combo-pick';
 import { pickOptionLeg } from '../lib/option-pick';
 import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
@@ -73,6 +73,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
+const setMode = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as ServerInfo);
 const totals = { manual: 0, watch: 0, started: 0 };
 
 const run = async (seed: number) => {
@@ -86,6 +87,7 @@ const run = async (seed: number) => {
     vi.clearAllMocks();
     localStorage.clear();
     selectAccount(accounts[0]!);
+    setMode(true);
 
     // ---- 報價：每個合約都不同，拿錯兩腳或型別算出來的淨價會對不上
     const history: Record<string, [number, number] | null>[] = [];
@@ -102,10 +104,10 @@ const run = async (seed: number) => {
     const pricesOf = (codes: string[], comboType: string | null, now: (typeof history)[number]) => {
         const mid = (code: string) => { const q = now[code]; return q ? (q[0] + q[1]) / 2 : NaN; };
         // 期貨用組合自己的報價，沒有才用兩腳合成
-        if (codes[0]!.startsWith('TXF')) return [mid(codes.join('/')), mid(codes[1]!) - mid(codes[0]!)].map(p => Number(p.toFixed(0)));
+        if (codes[0]!.startsWith('TXF')) return [mid(codes.join('/')), mid(codes[1]!) - mid(codes[0]!)];
         // 跨式、勒式兩腳同向相加；其他一買一賣相減
         const strangle = codes[0]![8] !== codes[1]![8] && codes[0]!.slice(0, 8) !== codes[1]!.slice(0, 8);
-        return [Number(((comboType === 'Straddle' || strangle ? 1 : -1) * mid(codes[0]!) + mid(codes[1]!)).toFixed(1))];
+        return [(comboType === 'Straddle' || strangle ? 1 : -1) * mid(codes[0]!) + mid(codes[1]!)];
     };
     moveQuotes();
 
@@ -162,7 +164,8 @@ const run = async (seed: number) => {
             check(first?.text.replace(/@ [^（]*（/, '（') === second.text.replace(/@ [^（]*（/, '（'), `兩下之間確認文字變了「${first?.text}」 ${what}`);
             // 帳戶用按第二下時選的，而且兩下之間沒換過（#139）
             check(first?.account === account.account_id && second.account === account.account_id, `帳戶不是按下時的 ${what}`);
-            check(typed?.pair === pair && typed.price === order.price || !typed?.kept && history.some(h => pricesOf(codes, combo.combo_type, h).includes(order.price)), `淨價不是這一組的 ${what} ${JSON.stringify(typed)}`);
+            const rounding = (codes[0]!.startsWith('TXF') ? 0.5 : 0.05) + 1e-6; // 帶入時四捨五入到整數／一位小數
+            check(typed?.pair === pair && typed.price === order.price || !typed?.kept && history.some(h => pricesOf(codes, combo.combo_type, h).some(p => Math.abs(p - order.price) <= rounding)), `淨價不是這一組的 ${what} ${JSON.stringify(typed)}`);
         } else {
             totals.watch += 1;
             const s = started;
@@ -172,15 +175,17 @@ const run = async (seed: number) => {
         return { order: { id: 'c', seqno: '1' }, status: { status: 'Submitted' } };
     });
 
-    let selected = accounts[0]!.account_id;
+    let simulation = true;
+    // 換環境時帳戶可能跟著換，以現在選的為準
+    const selected = () => getAccountState().selectedFutures?.account_id ?? '';
     // ---- 操作。現在做不了的就略過
     const release = () => { const list = waiting; waiting = []; list.sort(() => random() - 0.5).forEach(f => f()); };
     const dispatch = () => { const list = gates; gates = []; list.forEach(f => f()); };
     const press = () => {
         const text = exec().textContent!;
         if (exec().disabled) return;
-        if (/^確認/.test(text)) second = { text, account: selected };
-        else first = { text: '', changes: manualChanges, account: selected };
+        if (/^確認/.test(text)) second = { text, account: selected() };
+        else first = { text: '', changes: manualChanges, account: selected() };
         exec().click();
     };
     const loaded = (i: number) => leg(i).closest('div')!.parentElement!.children.length > 1;
@@ -198,6 +203,17 @@ const run = async (seed: number) => {
             pickOptionLeg(code);
             if (at !== undefined) wantLegs(slots.map((s, i) => (i === at ? { want: code, shown: leg(i).value } : s)));
         },
+        'T 字點同一個合約': () => {
+            align();
+            const open = [0, 1].filter(i => !locked(i));
+            const at = open.find(i => !loaded(i)) ?? open[0];
+            if (at === undefined || !loaded(at)) return;
+            const code = leg(at).value;
+            pickOptionLeg(code);
+            wantLegs(slots.map((s, i) => (i === at ? { want: code, shown: code } : s)));
+        },
+        換帳戶: () => { const to = one(accounts); if (to.account_id !== selected()) selectAccount(to); },
+        換環境: () => { simulation = !simulation; setMode(simulation); changed(); },
         列表: () => { const pair = one(FUTURES); log.push(pair.join()); pickCombo({ code: pair.join('/'), combo_type: 'TimeSpread', legs: pair.map(code => ({ code })) } as never); wantLegs(pair.map(code => ({ want: code, shown: code }))); },
         口數: () => { const n = 1 + int(4); if (n === quantity || field(QTY).value !== String(quantity)) return; type(field(QTY), String(n)); quantity = n; changed(); },
         方向: () => { const to = one(['Buy', 'Sell']); button(to === 'Buy' ? /^買進組合$/ : /^賣出組合$/)!.click(); if (to !== action) changed(); action = to; },
@@ -214,6 +230,15 @@ const run = async (seed: number) => {
             await act(async () => blur(i));
         },
         離開欄位: () => act(async () => blur(int(2))),
+        'Enter': () => act(async () => { leg(int(2)).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); }),
+        重按同一個策略: async () => {
+            const at = buttons().find(b => b.title && /^(價差|跨式|勒式|轉逆)$/.test(b.textContent!) && b.getAttribute('aria-pressed') === 'true');
+            if (!at) return;
+            const label = at.textContent!;
+            log.push(label);
+            await act(async () => { at.click(); if (random() < 0.5) dispatch(); });
+            plan(label);
+        },
         鎖定: () => act(async () => { one(buttons().filter(b => /^(已鎖定|鎖定此腳)/.test(b.title))).click(); }),
         快建: async () => {
             const label = one(['價差', '跨式', '勒式', '轉逆']);
@@ -244,13 +269,12 @@ const run = async (seed: number) => {
         }),
         報價: () => act(async () => { moveQuotes(); root!.render(<ComboTicket />); vi.setSystemTime(Date.now() + 2500); }),
         查到: () => act(async () => release()),
-        換帳戶: () => act(async () => { const to = one(accounts); if (to.account_id === selected) return; selected = to.account_id; selectAccount(to); }),
         按送出: () => act(async () => press()),
         '改了馬上按送出': async () => { // 畫面還沒更新
             if (!/^確認/.test(exec().textContent!)) return;
-            const what = one(Object.keys(edits)), before = manualChanges;
+            const what = one(Object.keys(edits)), before = `${manualChanges}${selected()}`;
             log.push(what);
-            await act(async () => { edits[what]!(); if (manualChanges !== before) press(); });
+            await act(async () => { edits[what]!(); if (`${manualChanges}${selected()}` !== before) press(); });
         },
         '改了才送到送出前檢查': async () => {
             if (!gates.length) return;
@@ -266,7 +290,7 @@ const run = async (seed: number) => {
             align();
             const codes = [leg(0).value, leg(1).value];
             started = {
-                changes, legs: codes.join(), action, quantity, target: Number(field(TARGET).value), account: selected,
+                changes, legs: codes.join(), action, quantity, target: Number(field(TARGET).value), account: selected(),
                 comboType: codes[0]!.startsWith('TXF') ? 'TimeSpread' : codes[0]!.slice(3, 8) === codes[1]!.slice(3, 8) ? wantType.get(pairOf(codes)) ?? null : null,
             };
             b.click();

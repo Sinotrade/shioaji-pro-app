@@ -48,7 +48,9 @@ vi.mock('./refresh-button', async () => {
 });
 
 import { refreshAccounts, selectAccount } from '../lib/account-store';
-import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
+import { getApiBase } from '../lib/runtime';
+import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from '../lib/server-info-store';
+import { fetchInfo } from '../lib/shioaji';
 import { ComboTicket } from './combo-ticket';
 import * as styles from './order-ticket.css';
 
@@ -961,5 +963,142 @@ describe('送出的內容就是最後要求、畫面顯示、按過第一下的�
         expect([watching(), stops()]).toEqual([true, []]);
         await quote({ [C]: bidask(115, 117) });
         expect(sent()).toEqual([[null, C, CALL_LOW]]);
+    });
+
+    describe('T 字換腳還在查，欄位沒改字', () => {
+        /** 通過送出前檢查的兩腳 */
+        const passed: string[][] = [];
+        beforeEach(() => {
+            passed.length = 0;
+            m.place.mockImplementation(async (combo, _order, _account, { beforeDispatch }) => {
+                beforeDispatch();
+                passed.push(combo.legs.map((l: { code: string }) => l.code));
+                return { order: { id: 'c', seqno: '1' }, status: { status: 'Submitted' } };
+            });
+        });
+        const pending = async () => { await spread(); slowly(CALL_HIGH); await pick(CALL_HIGH); };
+
+        describe.each<[string, (i: number) => Promise<void>]>([['按 Enter', enter], ['離開欄位', blur], ['按 Enter 再離開', async i => { await enter(i); await blur(i); }]])('%s', (_how, touch) => {
+            it('先按過第一下：舊的兩腳不送；查到後是 T 字點的，重新按兩下才送', async () => {
+                await pending();
+                await press();
+                await touch(0);
+                await press();
+                expect(passed).toEqual([]);
+                await answer(CALL_HIGH);
+                expect([legs(), exec().textContent, passed]).toEqual([[CALL_HIGH, CALL_LOW], '買進組合下單', []]);
+                await send();
+                expect(passed).toEqual([[CALL_HIGH, CALL_LOW]]);
+            });
+
+            it('不能用舊的兩腳重新啟動監控', async () => {
+                await pending();
+                await touch(0);
+                await typeIn(field('input[placeholder="目標淨價"]'), '1000'); // 已經到價
+                await click(/^啟動監控$/);
+                expect([watching(), passed]).toEqual([false, []]);
+            });
+
+            it('查詢失敗：留下 T 字點的代碼並標成錯誤，再做一次也不會把舊的查回來', async () => {
+                await pending();
+                await touch(0);
+                await act(async () => slow.get(CALL_HIGH)!.fail());
+                await touch(0);
+                expect([leg(0).value, leg(0).getAttribute('aria-invalid'), exec().disabled]).toEqual([CALL_HIGH, 'true', true]);
+            });
+        });
+
+        it('真的改了字再按 Enter：用打的代碼，晚到的 T 字查詢不蓋掉', async () => {
+            await pending();
+            await typeIn(leg(0), 'TXO17200V6');
+            await enter(0);
+            await answer(CALL_HIGH);
+            expect(legs()).toContain('TXO17200V6');
+            expect(legs()).not.toContain(CALL_HIGH);
+        });
+
+        it('打開策略快建：預設的兩腳不蓋掉 T 字點的', async () => {
+            await mount();
+            await setLeg(0, CALL_HIGH);
+            await setLeg(1, C); // 剛好是快建預設的價差
+            await click(/連動 T 字/);
+            slowly(CALL_LOW);
+            await pick(CALL_LOW);
+            await click(/策略快建/);
+            await settle();
+            await send();
+            expect(passed).toEqual([]);
+            await answer(CALL_LOW);
+            expect([...legs()].sort()).toEqual([CALL_LOW, C].sort());
+        });
+    });
+
+    it('查詢失敗後改字：錯誤標示當下清掉', async () => {
+        await mount();
+        await setLeg(0, 'NOPE');
+        expect([leg(0).getAttribute('aria-invalid'), leg(0).style.borderColor !== '']).toEqual(['true', true]);
+        await typeIn(leg(0), CALL_HIGH);
+        expect([leg(0).getAttribute('aria-invalid'), leg(0).style.borderColor]).toEqual(['false', '']);
+    });
+
+    it('T 字點了現在的合約：快建照樣連動，手動改的型別在換履約價後保留', async () => {
+        await open(/^跨式$/);
+        await click(/連動 T 字/);
+        await pick(C);
+        expect(strategy()).toBe('跨式');
+        await act(async () => typeButton(1).click());
+        expect(strategy()).toBe('轉逆');
+        await setStrike(17200);
+        await settle();
+        expect([strategy(), pickedType(), legs()]).toEqual(['轉逆', 'ConversionReversal', [CALL_HIGH, 'TXO17200V6']]);
+    });
+
+    it('重按同一個策略的同一刻監控正要送出：這一刻不送，不停止監控，接著照原本的內容送一次', async () => {
+        const checks: (() => void)[] = [], rejects: ((e: unknown) => void)[] = [];
+        m.place.mockImplementation((_combo, _order, _account, { beforeDispatch }) => { checks.push(beforeDispatch); return new Promise((_, reject) => { rejects.push(reject); }); });
+        await open(/^跨式$/);
+        await watch('1000');
+        expect(checks).toHaveLength(1);
+        let blocked = false;
+        await act(async () => {
+            button(/^跨式$/).click();
+            try { checks[0]!(); } catch (e) { blocked = true; rejects[0]!(e); }
+        });
+        await settle();
+        expect([blocked, watching(), stops()]).toEqual([true, true, []]);
+        expect(checks).toHaveLength(2);
+        expect(button(/監控中/).textContent).toContain('1/3');
+        expect(() => checks[1]!()).not.toThrow();
+    });
+
+    describe('按第一下後帳戶或環境換了，畫面還沒更新就按第二下', () => {
+        const other = { ...account, account_id: '2222222' } as Account;
+        const mode = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as ServerInfo);
+        beforeEach(async () => {
+            m.accounts.mockResolvedValue([account, other]);
+            // 帳戶依環境分開記；兩邊都選同一個，換環境時帳戶才不會跟著換
+            for (const simulation of [false, true]) { mode(simulation); await refreshAccounts(); selectAccount(account); }
+            m.notify.mockClear();
+        });
+
+        it.each<[string, () => void]>([['帳戶', () => selectAccount(other)], ['環境', () => mode(false)]])('%s：不送出，通知一次；重新按兩下才送', async (_what, change) => {
+            await spread();
+            await arm();
+            await act(async () => { change(); exec().click(); });
+            expect(sent()).toEqual([]);
+            expect(m.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([['組合單未送出', expect.stringContaining('已變更，這筆沒有送出')]]);
+            expect(exec().textContent).toBe('買進組合下單');
+            await send();
+            expect(sent()).toHaveLength(1);
+        });
+
+        it('兩下都不知道環境，確認後和之前相同：照送', async () => {
+            await spread();
+            await act(async () => forgetServerInfo(getApiBase()));
+            await arm();
+            vi.mocked(fetchInfo).mockImplementationOnce(async () => { mode(true); return {} as ServerInfo; });
+            await press();
+            expect(sent()).toHaveLength(1);
+        });
     });
 });
