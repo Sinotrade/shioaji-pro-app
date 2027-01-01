@@ -208,6 +208,7 @@ it.each([false, true])('follow stops with the permission explanation when a canc
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
     const { recordGridOwner } = await import('./grid-ticket');
     // 本面板擁有的 90 不在跟隨區間（99–96）→ 跟隨會撤它
+    learn(true); // 送出時已確認的環境；不知道的不會自動刪
     recordGridOwner(accounts[0]!, 'a90', 'grid:p1');
     m.cancel.mockRejectedValue(preflight ? Object.assign(forbidden(), { mutationNotStarted: true }) : forbidden());
     await act(async () => { view = create(createElement(GridTicket, { contract, trades: [gridTrade(accounts[0]!, 90, 'a90')], panelId: 'p1' })); });
@@ -225,6 +226,7 @@ it.each(['全撤', '動態跟隨現價'])('#563 鋪單%s 不刪共用 id，說�
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
     const { recordGridOwner } = await import('./grid-ticket');
+    learn(true); // 送出時已確認的環境；不知道的不會自動刪
     recordGridOwner(accounts[0]!, 'shared', 'grid:p1', { code: 'TMF', action: 'Buy', ordno: 'A0001' });
     const t = gridTrade(accounts[0]!, 90, 'shared');
     t.order.seqno = '000000';

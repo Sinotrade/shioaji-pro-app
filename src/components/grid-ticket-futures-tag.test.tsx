@@ -354,3 +354,25 @@ it('a record of an earlier version (panel and time only) still finds the futures
     await press('全撤');
     expect(m.cancelMany.mock.calls[0]?.[0]).toEqual(['old90']);
 });
+
+it('a record without the environment it was sent in: follow does not cancel it, stops and says so; 全撤 still does', async () => {
+    recordGridOwner(account as Account, 'old90', 'grid:p1', { code: 'TMFA7', action: 'Buy', sim: undefined });
+    server = [row('old90', 90, '')];
+    await open();
+    await press('動態跟隨現價');
+    await run(10);
+    expect(m.cancel).not.toHaveBeenCalled();
+    expect(prices()).toEqual([]);
+    expect(stopped()).toEqual([expect.objectContaining({ body: expect.stringContaining('沒有自動刪除') })]);
+    await press('全撤');
+    expect(m.cancelMany.mock.calls[0]?.[0]).toEqual(['old90']);
+});
+
+it('the same id on an order of the other unit is another order', () => {
+    const stock = { ...account, account_type: 'S' } as unknown as Account;
+    const listed = (order_lot: string) => ({ account: stock, contract: { code: '2330' }, order: { id: 's1', seqno: 's-1', account: stock, action: 'Buy', price: 90, quantity: 1, order_lot }, status: { status: 'Submitted' } }) as unknown as Trade;
+    recordGridOwner(stock, 's1', 'grid:p1', { code: '2330', action: 'Buy', odd: true });
+    const whole = listed('Common'), odd = listed('IntradayOdd');
+    expect(owned(whole)).toEqual([]);
+    expect(owned(odd)).toEqual([odd]);
+});

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerInfo } from '../lib/shioaji';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Trade } from '../lib/types/order';
-const m = vi.hoisted(() => ({ place: vi.fn(), cancelMany: vi.fn(), notify: vi.fn(), close: '100' }));
+const m = vi.hoisted(() => ({ place: vi.fn(), cancel: vi.fn(), cancelMany: vi.fn(), notify: vi.fn(), close: '100' }));
 const h = vi.hoisted(() => {
     const account = (account_type: string, account_id: string) => ({ account_type, broker_id: 'F002', account_id, signed: true, person_id: '', username: '' });
     const accounts = { A: account('F', '9801234'), B: account('F', '9805678'), S: account('S', '7700001') };
@@ -18,13 +18,14 @@ vi.mock('../lib/account-store', () => ({
 }));
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: async () => true, accountConfirmLabel: () => '' }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: true }) }));
-vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: m.cancelMany, placeFuturesOrder: m.place, placeStockOrder: m.place, fetchInfo: vi.fn() }));
+vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancel, cancelOrders: m.cancelMany, placeFuturesOrder: m.place, placeStockOrder: m.place, fetchInfo: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: m.notify, isFuturesContract: (c: { security_type: string }) => c.security_type !== 'STK' }));
 vi.mock('../lib/stream', () => ({ getAliasFor: (code: string) => ({ TXFA7: 'TXFR1', TXFB7: 'TXFR1' })[code], getStreamStatus: () => 'live' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code ? { tick: { close: m.close } } : undefined), useTradingLive: () => true }));
 vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, step: number) => p + step, roundToTick: (_c: unknown, p: number) => p }));
 import { GridTicket } from './grid-ticket';
-import { beginServerInfoRequest, observeServerInfo } from '../lib/server-info-store';
+import { gridSendText } from '../lib/grid-order-scope';
+import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from '../lib/server-info-store';
 import { plainText, setPrivacyMode } from '../lib/privacy';
 
 const future = (code: string, target_code: string | null = null) => ({ code, target_code, security_type: 'FUT', exchange: 'TAIFEX', reference: 100, limit_up: 0, limit_down: 0 }) as unknown as ContractInfo;
@@ -53,6 +54,11 @@ const element = (contract: ContractInfo) => { shown = contract; return createEle
 const show = (contract: ContractInfo) => act(async () => { view.update(element(contract)); });
 const select = (account: 'A' | 'B') => act(async () => { h.selected = h.accounts[account]; });
 const learn = (next: boolean) => act(async () => { simulation = next; observeServerInfo(beginServerInfoRequest(), { simulation: next } as ServerInfo); });
+
+/** 刪掉的委託仍在列表上，狀態是已取消 */
+const cancelled = (id: string) => {
+    for (const r of rows) if (r.trade.order.id === id && r.simulation === simulation) r.trade = { ...r.trade, status: { ...r.trade.status, status: 'Cancelled' } };
+};
 
 /** 實際送出的：合約照 shioaji.ts 的 orderableKey 換成實際月份 */
 let sent: string[] = [];
@@ -104,6 +110,8 @@ beforeEach(() => {
     h.selected = h.accounts.A;
     m.close = '100';
     let n = 0;
+    m.cancelMany.mockResolvedValue([]);
+    m.cancel.mockImplementation(async (id: string) => { cancelled(id); });
     m.place.mockImplementation(async (c, o, a, opts: { beforeDispatch: () => void }) => {
         opts.beforeDispatch();
         record(c, o, a);
@@ -319,3 +327,267 @@ describe('通知寫出是哪一筆', () => {
         expect(notices()).toEqual([{ title: '鋪單跟隨：沒有委託編號', body: expect.stringContaining('2330 買 3 張 @99.00 已送出') }]);
     });
 });
+
+type Row = { id: string; price: number; code: string; target_code?: string; status?: string; status_code?: string; account?: 'A' | 'B'; simulation?: boolean };
+/** 期貨委託列：沒有標記 */
+const row = ({ id, price, code, target_code, status = 'Submitted', status_code = '', account = 'A', simulation: sim = true }: Row) => ({ simulation: sim, trade: {
+    account: h.accounts[account], contract: { code, target_code, security_type: 'FUT' },
+    order: { id, seqno: `s-${id}`, account: h.accounts[account], action: 'Buy', price, quantity: 3, custom_field: '' }, status: { status, status_code },
+} as unknown as Trade });
+const fail = (orderId?: string) => act(async () => { reply.reject(Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true, orderId })); });
+const R1 = future('TXFR1', 'TXFA7'), A7 = future('TXFA7'), UNRESOLVED = future('TXFR1');
+
+describe.each([['有委託編號', 'late99'], ['沒有委託編號', undefined]])('同一個實際合約，前一筆結果不明、%s', (_id, orderId) => {
+    describe.each([
+        ['連續月 → 實際月', R1, A7], ['實際月 → 連續月', A7, R1], ['實際月 → 未知月份', A7, UNRESOLVED], ['未知月份 → 實際月', UNRESOLVED, A7],
+        ['都是實際月', A7, A7], ['都是連續月', R1, R1],
+    ])('%s', (_what, from, to) => {
+        it.each([
+            ['列表沒有這一筆', undefined],
+            ['列表寫連續月與實際月份', { code: 'TXFR1', target_code: 'TXFA7' }],
+            ['列表只寫連續月', { code: 'TXFR1' }],
+            ['列表寫實際月份', { code: 'TXFA7' }],
+        ])('%s：停一次，怎麼重新啟動都不重送那一檔，也不刪它', async (_listed, code) => {
+            await sendFirst(from);
+            await show(to);
+            await follow();
+            if (code) rows.push(row({ id: 'late99', price: 99, status: 'Inactive', status_code: '74010', ...code }));
+            await show(to);
+            await fail(orderId);
+            expect(following()).toBe(false);
+            expect(btn('全撤').props.disabled).toBe(false);
+            for (let i = 0; i < 2; i += 1) {
+                await wait(20_000);
+                if (!following()) await follow();
+            }
+            await wait(5_000);
+            expect(at99()).toHaveLength(1);
+            expect(m.cancel).not.toHaveBeenCalled();
+            // 找不到的那一筆核對前整個不補；其他情況只少那一檔
+            expect(sent).toHaveLength(orderId && !code ? 1 : 5);
+        });
+    });
+});
+
+it('列表上還是空白佔位的不明委託：那一檔不重送', async () => {
+    await sendFirst(A7);
+    rows.push(row({ id: 'late99', price: 99, code: 'TXFA7', status: 'Inactive' }));
+    await follow();
+    await fail('late99');
+    await wait(20_000);
+    await follow();
+    await wait(20_000);
+    expect(at99()).toHaveLength(1);
+});
+
+describe('自動刪單只刪確定的', () => {
+    it('別的環境的舊回覆帶著相同編號：不刪目前環境的那一張，也不停；切回去仍不重送', async () => {
+        await sendFirst(TMF);
+        await learn(false);
+        rows.push(row({ id: 'late99', price: 90, code: 'TMFA7', simulation: false }));
+        await show(TMF);
+        await follow();
+        await fail('late99');
+        await wait(40_000);
+        expect(m.cancel).not.toHaveBeenCalled();
+        expect(following()).toBe(true);
+        expect(at99()).toHaveLength(2);
+        await click('全撤');
+        expect(m.cancelMany.mock.calls.flatMap(c => c[0])).not.toContain('late99');
+        await learn(true);
+        await show(TMF);
+        sent = [];
+        await follow();
+        await wait(20_000);
+        expect(at99()).toEqual([]);
+    });
+
+    it('別的環境的舊回覆，列表沒有相同編號：不會被當成找不到的委託而停下', async () => {
+        await sendFirst(TMF);
+        await learn(false);
+        await follow();
+        await fail('late99');
+        await wait(40_000);
+        expect(following()).toBe(true);
+        expect(stops()).toEqual([]);
+        expect(at99()).toHaveLength(2);
+    });
+
+    it('送出後環境變成未知才回覆：仍記在送出時的環境', async () => {
+        await sendFirst(TMF);
+        await act(async () => { forgetServerInfo(''); });
+        await fail('late99');
+        rows.push(row({ id: 'late99', price: 90, code: 'TMFA7', simulation: false }));
+        await learn(false);
+        await show(TMF);
+        await follow();
+        await wait(20_000);
+        expect(m.cancel).not.toHaveBeenCalled();
+        expect(at99()).toHaveLength(2);
+    });
+
+    it.each([
+        ['列表用另一個代碼', R1, A7, { code: 'TXFR1', target_code: 'TXFA7' }],
+        ['不知道實際月份', UNRESOLVED, UNRESOLVED, { code: 'TXFA7' }],
+    ])('%s：價格移開後不刪也不補，停下說明', async (_what, from, to, code) => {
+        await sendFirst(from);
+        await show(to);
+        rows.push(row({ id: 'late99', price: 99, ...code }));
+        await fail('late99');
+        m.close = '110';
+        await show(to);
+        await follow();
+        await wait(20_000);
+        expect(m.cancel).not.toHaveBeenCalled();
+        expect(sent).toHaveLength(1);
+        expect(stops()).toEqual(['有 1 筆本面板送出的委託無法確認是目前的合約或環境，沒有自動刪除，也沒有再補單。請到委託面板核對並刪單，再重新啟動']);
+    });
+
+    it('全撤不刪列表用另一個代碼的，說出還有一筆', async () => {
+        await sendFirst(R1);
+        await show(A7);
+        rows.push(row({ id: 'late99', price: 99, code: 'TXFR1', target_code: 'TXFA7' }));
+        await fail('late99');
+        await show(A7);
+        await click('全撤');
+        expect(m.cancelMany).not.toHaveBeenCalled();
+        expect(notices().at(-1)).toEqual({ title: '鋪單沒有全部撤完', body: '1 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除。請到委託面板按「更新」核對並刪單。' });
+    });
+});
+
+it.each([
+    ['實際月', A7, { code: 'TXFA7' }], ['連續月，列表寫實際月份', R1, { code: 'TXFA7' }],
+    ['連續月，列表寫連續月與實際月份', R1, { code: 'TXFR1', target_code: 'TXFA7' }], ['連續月，列表只寫連續月', R1, { code: 'TXFR1' }],
+])('正常跟隨（%s）：價格移動照常撤舊補新', async (_what, contract, code) => {
+    await act(async () => { view = create(element(contract)); });
+    await click('解鎖鋪單');
+    await click('動態跟隨現價');
+    const relabel = () => { for (const r of rows) r.trade = { ...r.trade, contract: code as Trade['contract'], order: { ...r.trade.order, custom_field: '' } }; };
+    for (const price of ['100', '101', '103']) {
+        m.close = price;
+        await show(contract);
+        for (let i = 0; i < 4; i += 1) { await wait(2_500); relabel(); await show(contract); }
+    }
+    expect(notices()).toEqual([]);
+    expect(sent.map(s => Number(s.split('@')[1]))).toEqual([99, 98, 97, 96, 95, 100, 102, 101]);
+    expect(rows.filter(r => r.trade.status.status === 'Submitted').map(r => r.trade.order.price).sort((a, b) => a - b)).toEqual([98, 99, 100, 101, 102]);
+    expect(stops()).toEqual([]);
+});
+
+it.each(HOW)('新跟隨的環境暫時未知時，別的環境的舊回覆（%s）不停掉它', async how => {
+    await sendFirst(TMF);
+    await learn(false);
+    await follow();
+    await act(async () => { forgetServerInfo(''); });
+    await answer(how);
+    await learn(false);
+    expect(following()).toBe(true);
+    await wait(20_000);
+    expect(stops()).toEqual([]);
+    expect(at99()).toHaveLength(2);
+});
+
+describe('通知寫出是哪個環境的舊單', () => {
+    it.each([[true, '模擬'], [false, '正式']])('送出時 simulation=%s', async (sim, name) => {
+        await learn(sim);
+        await sendFirst(TMF);
+        await learn(!sim);
+        await follow();
+        await answer('結果不明');
+        expect(notices().map(n => n.title)).toEqual([`鋪單跟隨 TMFA7 買 3 口 @99.00（${name}環境的委託）結果不確定`]);
+    });
+
+    it('目前環境未知也寫；和帳戶寫在一起', async () => {
+        await sendFirst(TMF);
+        await select('B');
+        await act(async () => { forgetServerInfo(''); });
+        await answer('沒有委託編號');
+        expect(notices()[0]!.body).toMatch(/^TMFA7 買 3 口 @99\.00（模擬環境的委託，帳戶 F002-\*\*\*1234）已送出/);
+    });
+
+    it('送出時還不知道環境：明白寫出', () => {
+        const send = { account: h.accounts.A, contract: TMF, side: 'Buy' as const, odd: false, price: 99, quantity: 3 };
+        expect(plainText(gridSendText(send, false, true))).toBe('TMFA7 買 3 口 @99.00（送出時的環境未確認）');
+    });
+});
+
+// 隨機混合：換代碼、換帳戶、換環境、停止再啟動、回覆早晚、列表更新
+it('隨機操作：前一筆未確認時同一檔不再送；只刪這個面板在這個環境送出的單', async () => {
+    type Sent = { account: string; code: string; sim: boolean; price: number; id: string; open: boolean };
+    const same = (a: string, b: string) => a === b || (/R1$/.test(a + '|' + b) || /R1\|/.test(a + '|' + b)) && a.slice(0, 3) === b.slice(0, 3);
+    const total = { sends: 0, cancels: 0, unknown: 0 };
+    for (let seed = 1; seed <= 40; seed += 1) {
+        let x = seed * 2654435761 >>> 0;
+        const rnd = (n: number) => { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; return Math.floor(x / 2 ** 32 * n); };
+        const log: string[] = [];
+        const all: Sent[] = [];
+        const bad: string[] = [];
+        let started = R1; // 跟隨啟動時的合約
+        let pending: (() => void) | null = null;
+        let late: (() => void)[] = []; // 還沒出現在列表的
+        rows = [];
+        simulation = true;
+        h.selected = h.accounts.A;
+        m.close = '100';
+        localStorage.setItem('sj-pro-grid-owners', '{}');
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        m.place.mockImplementation((c: ContractInfo, o: { price: number }, a: { account_id: string }, opts: { beforeDispatch: () => void }) => {
+            opts.beforeDispatch();
+            const s: Sent = { account: a.account_id, code: c.target_code ?? c.code, sim: simulation, price: o.price, id: `n${seed}-${all.length}`, open: true };
+            log.push(`send ${JSON.stringify(s)}`);
+            if (all.some(b => b.open && b.account === s.account && b.sim === s.sim && b.price === s.price && same(b.code, s.code))) bad.push('同一檔重送');
+            all.push(s);
+            total.sends += 1;
+            const list = (over: Partial<Row> = {}) => {
+                const as = [{ code: s.code }, { code: 'TXFR1', target_code: s.code }, { code: 'TXFR1' }][s.code === 'TXFR1' ? 0 : rnd(3)]!;
+                const r = row({ id: s.id, price: s.price, account: s.account === h.accounts.A.account_id ? 'A' : 'B', simulation: s.sim, ...as, ...over });
+                late.push(() => rows.push(r));
+            };
+            // 另一個環境剛好有相同編號的別人的單
+            if (rnd(3) === 0) rows.push(row({ id: s.id, price: 80, code: s.code, simulation: !s.sim, account: s.account === h.accounts.A.account_id ? 'A' : 'B' }));
+            const order = { id: s.id, seqno: `s-${s.id}` };
+            const kind = rnd(12);
+            return new Promise((resolve, reject) => {
+                const done = () => {
+                    log.push(`reply ${s.id} ${kind}`);
+                    if (kind < 9) { list(); resolve({ order }); return; }
+                    total.unknown += 1;
+                    if (kind === 9) { if (rnd(4)) list({ status: 'Inactive', status_code: '74010' }); reject(Object.assign(new Error('x'), { mutationOutcomeUnknown: true, orderId: s.id })); return; }
+                    if (rnd(2)) list({ id: `other-${s.id}` });
+                    if (kind === 10) reject(Object.assign(new Error('x'), { mutationOutcomeUnknown: true })); else resolve({});
+                };
+                if (rnd(3) === 0) pending = done; else done();
+            });
+        });
+        m.cancel.mockImplementation(async (id: string) => {
+            log.push(`cancel ${id}`);
+            const s = all.find(b => b.id === id && b.sim === simulation && b.account === h.selected.account_id && b.code === (started.target_code ?? started.code));
+            if (!s || s.code === 'TXFR1') { bad.push('刪到不確定的單'); return; }
+            total.cancels += 1;
+            s.open = false;
+            cancelled(id);
+        });
+        const contracts = [R1, A7, UNRESOLVED, future('TXFB7')];
+        await act(async () => { view = create(element(R1)); });
+        for (let step = 0; step < 50 && !bad.length; step += 1) {
+            const op = rnd(14);
+            log.push(`op ${op}`);
+            if (op === 0) await show(contracts[rnd(4)]!);
+            else if (op === 1) await select(rnd(2) ? 'A' : 'B');
+            else if (op === 2) { await learn(!simulation); await show(shown); }
+            else if (op === 3 && following()) await click('動態跟隨中');
+            else if (op === 4) m.close = String(98 + rnd(5));
+            else if (op === 5) await act(async () => { const done = pending; pending = null; done?.(); });
+            else if (op === 6) { for (const add of late) add(); late = []; }
+            else if (!following()) { if (btn('解鎖鋪單')) await click('解鎖鋪單'); started = shown; await click('動態跟隨現價'); }
+            if (rnd(3)) { for (const add of late) add(); late = []; }
+            await wait([2_500, 5_000, 17_500][rnd(3)]!);
+        }
+        await act(async () => { view.unmount(); });
+        expect(bad, `seed ${seed}\n${log.join('\n')}`).toEqual([]);
+    }
+    // 不是因為都沒動作才通過
+    expect(total.sends).toBeGreaterThan(200);
+    expect(total.cancels).toBeGreaterThan(20);
+    expect(total.unknown).toBeGreaterThan(30);
+}, 30_000);
