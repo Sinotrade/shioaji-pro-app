@@ -368,6 +368,7 @@ describe('連動 T 字點了別的代碼，合約還沒查到', () => {
     const keeps: Record<string, () => Promise<void>> = {
         點同一個代碼: async () => { slowly('TXO17100J6'); await pick('TXO17100J6'); },
         '點同一個代碼，查到了': () => pick('TXO17100J6'),
+        '點同一個代碼，重查失敗': async () => { slowly('TXO17100J6'); await pick('TXO17100J6'); await act(async () => failed()); },
         兩腳都鎖住: async () => {
             for (let i = 0; i < 2; i += 1) await act(async () => document.querySelector<HTMLButtonElement>('button[title="鎖定此腳"]')!.click());
             await pick(NEW);
