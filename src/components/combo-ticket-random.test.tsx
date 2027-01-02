@@ -63,7 +63,6 @@ let root: Root | undefined;
 beforeEach(async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    m.options.mockResolvedValue(OPTIONS);
     m.accounts.mockResolvedValue(accounts);
     observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
     await refreshAccounts();
@@ -74,7 +73,8 @@ afterEach(async () => {
 });
 
 const setMode = (simulation: boolean) => observeServerInfo(beginServerInfoRequest(), { simulation } as ServerInfo);
-const totals = { manual: 0, watch: 0, started: 0 };
+const totals = { manual: 0, watch: 0, started: 0, lateLists: 0 };
+let rootSeq = 0;
 
 const run = async (seed: number) => {
     let state = seed * 7919 + 17;
@@ -114,6 +114,9 @@ const run = async (seed: number) => {
     // ---- 查合約：立刻查到、晚到、失敗、或一直沒回
     let waiting: (() => void)[] = [];
     let calm = true;
+    // 快建的合約清單：初次立刻回，換成沒載入過的商品就晚到
+    let lists: (() => void)[] = [];
+    m.options.mockImplementation(async () => { if (!calm) await new Promise<void>(resolve => { lists.push(resolve); }); return OPTIONS; });
     m.lookup.mockImplementation((code: string) => new Promise((resolve, reject) => {
         const roll = calm ? 1 : random();
         if (roll < 0.05) reject(new Error('404'));
@@ -244,10 +247,34 @@ const run = async (seed: number) => {
         快建: async () => {
             const label = one(['價差', '跨式', '勒式', '轉逆']);
             log.push(label);
+            if (!builderOpen()) return;
             const at = buttons().filter(b => b.textContent === label)[0]!;
             await act(async () => at.click());
             plan(label);
             if (random() < 0.7) await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+        },
+        收合或展開快建: async () => {
+            align();
+            await act(async () => button(/策略快建/)!.click());
+            fillDefault();
+        },
+        換成清單晚到的商品: async () => {
+            const select = document.querySelector<HTMLSelectElement>('select');
+            if (!builderOpen() || !select) return;
+            const value = `R${rootSeq += 1}`;
+            await act(async () => {
+                select.append(Object.assign(document.createElement('option'), { value }));
+                select.value = value;
+                select.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+            plan('價差'); // 清單還沒回來，兩腳清空
+        },
+        清單回來: async () => {
+            if (!lists.length) return;
+            align();
+            totals.lateLists += 1;
+            await act(async () => { const list = lists; lists = []; list.forEach(f => f()); });
+            fillDefault();
         },
         履約價: async () => {
             const select = document.querySelector<HTMLSelectElement>('select[aria-label="履約價"]');
@@ -306,6 +333,14 @@ const run = async (seed: number) => {
         wantType.set(pair, to);
         changed();
     };
+    const builderOpen = () => !!button(/^勒式$/);
+    /** 不是使用者按的：兩腳都空白才會帶入快建亮著的那個策略 */
+    const fillDefault = () => {
+        if (slots.some(s => s.want || s.shown) || !document.querySelector('select[aria-label="履約價"]')) return;
+        const label = buttons().find(b => b.title && /^(價差|跨式|勒式|轉逆)$/.test(b.textContent!) && b.getAttribute('aria-pressed') === 'true')?.textContent;
+        log.push(`填入${label}`);
+        if (label) plan(label);
+    };
     /** 快建目前選的兩腳與型別 */
     const plan = (label: string) => {
         const strikes = [...document.querySelectorAll<HTMLSelectElement>('select[aria-label$="履約價"]')].map(s => Number(s.value));
@@ -330,7 +365,7 @@ const run = async (seed: number) => {
     slots = [{ want: 'TXO17200J6', shown: 'TXO17200J6' }, { want: 'TXO17100J6', shown: 'TXO17100J6' }];
 
     // 常按送出與啟動監控，才有單可以檢查
-    const names = [...Object.keys(ops), ...Object.keys(edits), ...Array<string>(9).fill('按送出'), ...Array<string>(6).fill('報價'), ...Array<string>(4).fill('查到'), '監控', '監控', '監控', '送出前檢查', '送出前檢查'];
+    const names = [...Object.keys(ops), ...Object.keys(edits), ...Array<string>(9).fill('按送出'), ...Array<string>(6).fill('報價'), ...Array<string>(4).fill('查到'), '監控', '監控', '監控', '送出前檢查', '送出前檢查', '清單回來', '清單回來', '收合或展開快建'];
     for (let step = 0; step < 60; step += 1) {
         const name = one(names), before = { changes, stops: stops(), on: watching() }, was = JSON.stringify([slots, leg(0).value, leg(1).value, locked(0), locked(1)]);
         log.push(name);
@@ -368,5 +403,5 @@ const SEEDS = Number(process.env.COMBO_SEEDS ?? 60);
 it(`${SEEDS} 組隨機操作`, async () => {
     for (let seed = Number(process.env.COMBO_FROM ?? 1), n = 0; n < SEEDS; seed += 1, n += 1) await run(seed);
     // 手動與監控都真的送出過，檢查才算數
-    expect(Math.min(totals.manual, totals.watch, totals.started)).toBeGreaterThan(SEEDS / 5);
+    expect(Math.min(totals.manual, totals.watch, totals.started, totals.lateLists)).toBeGreaterThan(SEEDS / 5);
 }, 60_000);

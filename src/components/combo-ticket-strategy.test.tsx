@@ -1102,3 +1102,117 @@ describe('送出的內容就是最後要求、畫面顯示、按過第一下的�
         });
     });
 });
+
+describe('策略快建的預設計畫只填空的兩腳', () => {
+    it.each(['T 字', '列表'])('清單載入中重選同一組，%s 應保留選取與監控', async source => {
+        const isT = source === 'T 字'
+        localStorage.setItem('sj-pro-combo-sb-root', `NEW${rootSeq}`)
+        let release!: () => void
+        m.options.mockImplementation(async (r: string) => {
+            await new Promise<void>(resolve => { release = resolve })
+            return chain(isT ? 'TXO' : 'TX4')
+        })
+        await mount()
+        if (isT) {
+            await setLeg(0, C)
+            await setLeg(1, 'TXO17000J6')
+            await click(/連動 T 字/)
+        } else {
+            await act(async () => pickCombo(FUTURES))
+        }
+        const before = legs()
+        await click(/策略快建/)
+        await act(async () => { if (isT) pickOptionLeg(C); else pickCombo(FUTURES) })
+        await watch('-10')
+        await act(async () => release())
+        await settle()
+        expect([legs(), watching(), stops()]).toEqual([before, true, []])
+    })
+
+    it('轉逆還在查，收合再打開不應讓預設價差取代它', async () => {
+        await open(/^價差$/)
+        slowly(P)
+        await click(/^轉逆$/)
+        await settle()
+        expect(legs()).toEqual([C, P])
+        await click(/策略快建/)
+        await click(/策略快建/)
+        await settle()
+        await answer(P)
+        await settle()
+        expect([legs(), pickedType()]).toEqual([[C, P], 'ConversionReversal'])
+    })
+
+    it('T 字點選正在查的同碼，改型別後換履約價仍維持轉逆', async () => {
+        await open(/^價差$/)
+        await click(/連動 T 字/)
+        slowly(C)
+        await click(/^跨式$/)
+        await settle()
+        await act(async () => pickOptionLeg(C))
+        await answer(C)
+        await act(async () => typeButton(1).click())
+        expect(pickedType()).toBe('ConversionReversal')
+        await setStrike(17200)
+        await settle()
+        await send()
+        expect(sent()).toEqual([['ConversionReversal', 'TXO17200J6', 'TXO17200V6']])
+    })
+
+    it('清單晚到：手動填了一腳、另一腳空白，預設計畫也不動', async () => {
+        localStorage.setItem('sj-pro-combo-sb-root', `NEW${rootSeq}`);
+        let release!: () => void;
+        m.options.mockImplementation(async () => { await new Promise<void>(resolve => { release = resolve; }); return chain('TXO'); });
+        await mount();
+        await click(/策略快建/);
+        await setLeg(0, 'TXFJ6');
+        await act(async () => release());
+        await settle();
+        expect(legs()).toEqual(['TXFJ6', '']);
+    });
+
+    it('兩腳都查完後單純展開快建：不換掉兩腳與確認，按了策略才換', async () => {
+        await mount();
+        await setLeg(0, 'TXFJ6');
+        await setLeg(1, 'TXFK6');
+        await act(async () => exec().click());
+        await click(/策略快建/);
+        await settle();
+        expect([legs(), strategy(), exec().textContent]).toEqual([['TXFJ6', 'TXFK6'], '', expect.stringMatching(/^確認/)]);
+        await click(/^價差$/);
+        await settle();
+        expect([legs(), strategy()]).toEqual([['TXO17200J6', C], '價差']);
+    });
+
+    it('兩腳空白時展開快建：照樣帶入預設', async () => {
+        await mount();
+        await click(/策略快建/);
+        await settle();
+        expect([legs(), strategy()]).toEqual([['TXO17200J6', C], '價差']);
+    });
+
+    describe.each(['價差', '跨式', '勒式', '轉逆', '跨月'])('%s', name => {
+        const months = ['202610', '202611', '202612'];
+        // 每個月的履約價不同，換月份時履約價一定要跟著換
+        const list = months.flatMap((month, n) => [17000, 17100, 17200, 18000].map(k => k + n * 100).flatMap(k => (['C', 'P'] as const).map(r =>
+            contract(`M${month}${k}${r}`, { security_type: 'OPT', strike_price: k, option_right: r, delivery_month: month, delivery_date: `${month.slice(0, 4)}/${month.slice(4)}/21` }))));
+        beforeEach(() => {
+            m.options.mockImplementation(async () => list);
+            m.lookup.mockImplementation(async (code: string) => list.find(c => c.code === code) ?? contracts[code]);
+        });
+        const shown = () => [document.querySelector<HTMLSelectElement>('select[aria-label="月份"]')!.value, strike().value];
+
+        it('換商品後帶入的就是快建畫面上選的，換月份也是，一次到位', async () => {
+            await open(new RegExp(`^${name}$`));
+            await chooseFreshRoot();
+            await settle();
+            expect([strategy(), shown()]).toEqual([name, ['202610', '17200']]);
+            expect(legs().every(c => c.startsWith('M'))).toBe(true);
+            const month = document.querySelector<HTMLSelectElement>('select[aria-label="月份"]')!;
+            await act(async () => { month.value = '202611'; month.dispatchEvent(new Event('change', { bubbles: true })); });
+            await settle();
+            expect([strategy(), shown()]).toEqual([name, ['202611', '17300']]);
+            expect(legs()[0]).toMatch(/^M202611/);
+        });
+    });
+});

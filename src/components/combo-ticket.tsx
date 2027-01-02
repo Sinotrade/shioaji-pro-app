@@ -265,8 +265,8 @@ export function ComboTicket() {
     const linkChainRef = useRef(false);
     const [sbOpen, setSbOpen] = useState(false); // 選擇權策略快建
     const [strategy, setStrategy] = useState<Strategy>('vertical');
-    // 兩腳最後是策略快建帶入的，還是之後又手動、T 字、列表改過；改過就不再讓晚到的快建結果蓋掉
-    const strategyOwnsLegs = useRef(true);
+    // 快建目前選的是哪兩腳。面板上的兩腳和它相同時，改型別會一起改快建的策略
+    const strategyPair = useRef('');
     // 快建剛按下、還沒把兩腳交過來：不知道會不會換，這時不能送
     const strategyPending = useRef(false);
     const [resolution, setResolution] = useState<ComboResolution | null>(null);
@@ -429,9 +429,8 @@ export function ComboTicket() {
         if (target < 0) target = cur.findIndex((l) => !l.locked);
         if (target < 0) return; // both locked
         setArmed(false);
-        // 就是這一腳現在的合約：不用重查，萬一查不到反而清掉它；兩腳沒變，快建照樣連動
+        // 就是這一腳現在的合約：不用重查，萬一查不到反而清掉它
         if (cur[target]!.contract?.code === pick.code && !lookups.current[target]) return;
-        strategyOwnsLegs.current = false;
         if ((lookups.current[target]?.code ?? cur[target]!.contract?.code) !== pick.code) requestChange('legs');
         void resolveCode(target, pick.code);
     };
@@ -448,7 +447,6 @@ export function ComboTicket() {
         // 就是現在這一組：不用重查，監控與淨價都不動
         if (contentRef.current.legs && !changedSince({ legs: contentRef.current.legs }) &&
             comboPairKey([l0.code, l1.code]) === comboPairKey(legsRef.current.map((l) => l.contract!.code))) return;
-        strategyOwnsLegs.current = false;
         requestChange('legs');
         setLegs([
             { ...EMPTY_LEG, input: l0.code },
@@ -598,9 +596,11 @@ export function ComboTicket() {
         delayMs: number,
     ) => {
         strategyPending.current = false;
-        if (byUser) strategyOwnsLegs.current = true;
-        else if (!strategyOwnsLegs.current) return;
         const pair = plan ? comboPairKey(plan.codes) : '';
+        strategyPair.current = pair;
+        // 不是使用者在快建裡按的（剛打開的預設、合約清單晚到）只能填空的：
+        // 任何一腳已經有內容或正在查，都不動
+        if (!byUser && legsRef.current.some((l, i) => l.input || l.contract || lookups.current[i])) return;
         // 已載入的腳看合約，不看還在查的：查到之前能送出的是合約那一組
         const current = legsRef.current.map((l, i) => l.contract?.code ?? lookups.current[i]?.code ?? '');
         if (plan && comboPairKey(current) === pair) {
@@ -991,8 +991,6 @@ export function ComboTicket() {
                     onClick={() => {
                         setSbOpen((v) => !v);
                         setStrategy('vertical');
-                        // 還有代碼在查（例如 T 字剛點的）：只是打開快建，不拿預設的兩腳蓋掉它
-                        if (!lookups.current.some(Boolean)) strategyOwnsLegs.current = true;
                         strategyPending.current = false;
                     }}
                     style={{ width: 'auto', padding: '2px 8px', gap: '4px' }}
@@ -1061,7 +1059,6 @@ export function ComboTicket() {
                                 style={leg.error ? { borderColor: vars.color.danger } : undefined}
                                 onChange={(e) => {
                                     lookups.current[i] = null; // 還在查的是改之前的內容
-                                    strategyOwnsLegs.current = false;
                                     requestChange('legs');
                                     setLeg(i, { input: e.target.value, contract: null, error: false });
                                 }}
@@ -1108,7 +1105,7 @@ export function ComboTicket() {
                                     changeType(legPair, t);
                                     setArmed(false);
                                     // 策略按鈕跟著改，之後換履約價才不會又變回原本的型別
-                                    if (strategyOwnsLegs.current && (strategy === 'straddle' || strategy === 'convrev')) {
+                                    if (strategyPair.current === legPair && (strategy === 'straddle' || strategy === 'convrev')) {
                                         setStrategy(t === 'Straddle' ? 'straddle' : 'convrev');
                                     }
                                 }}

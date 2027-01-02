@@ -87,8 +87,8 @@ export function OptionStrategyBuilder({
     /** 使用者按下的當下呼叫；onBuild 要等這裡算出兩腳才會呼叫 */
     onChoose: () => void;
     // codes 已是 canonical 腳序；intended 為曖昧型別（跨式/轉逆）的明確意圖；
-    // null 表示目前的選擇湊不出兩腳。byUser：由使用者在這裡的操作引起，
-    // 不是合約清單晚到。delayMs：等這麼久再查兩腳
+    // null 表示目前的選擇湊不出兩腳。byUser：由使用者在這裡的操作引起；
+    // 剛打開的預設與合約清單晚到都不算，組合單只拿它們填空的兩腳。delayMs：等這麼久再查兩腳
     onBuild: (
         plan: { codes: [string, string]; intended: ComboType | null } | null,
         byUser: boolean,
@@ -155,19 +155,21 @@ export function OptionStrategyBuilder({
     const atm =
         txf?.tick && /^TX/.test(root) ? Number(txf.tick.close) : null;
 
-    const strikes = useMemo(() => {
-        const inMonth = (contracts ?? []).filter((c) => c.month === month);
+    const strikesOf = (m: string) => {
+        const inMonth = (contracts ?? []).filter((c) => c.month === m);
         return [...new Set(inMonth.map((c) => c.strike))].sort(
             (a, b) => a - b,
         );
-    }, [contracts, month]);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const strikes = useMemo(() => strikesOf(month), [contracts, month]);
 
-    const nearestIdx = useMemo(() => {
-        if (strikes.length === 0) return -1;
-        const center = atm ?? strikes[Math.floor(strikes.length / 2)]!;
+    const nearestOf = (list: number[]) => {
+        if (list.length === 0) return -1;
+        const center = atm ?? list[Math.floor(list.length / 2)]!;
         let idx = 0;
         let best = Infinity;
-        strikes.forEach((s, i) => {
+        list.forEach((s, i) => {
             const d = Math.abs(s - center);
             if (d < best) {
                 best = d;
@@ -175,8 +177,9 @@ export function OptionStrategyBuilder({
             }
         });
         return idx;
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [strikes, atm === null ? 0 : Math.round(atm / 50)]);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const nearestIdx = useMemo(() => nearestOf(strikes), [strikes, atm === null ? 0 : Math.round(atm / 50)]);
 
     // 月份/策略/商品切換 → 履約價預設貼 ATM（價差/勒式第二腳取上一
     // 檔）。ATM 隨行情漂移「不」重設 — 開著面板時 TXF 跨 50 點就把
@@ -184,27 +187,28 @@ export function OptionStrategyBuilder({
     // nearestIdx 由 ref 讀當下值，不進 deps。
     const nearestIdxRef = useRef(nearestIdx);
     nearestIdxRef.current = nearestIdx;
-    const resetStrikes = () => {
-        const idx = nearestIdxRef.current;
+    const resetStrikes = (list = strikes, idx = nearestIdxRef.current) => {
         if (idx < 0) {
             setK1(null);
             setK2(null);
             return;
         }
-        setK1(strikes[idx] ?? null);
-        setK2(strikes[Math.min(idx + 1, strikes.length - 1)] ?? null);
+        setK1(list[idx] ?? null);
+        setK2(list[Math.min(idx + 1, list.length - 1)] ?? null);
     };
-    // 換策略的那一次在按鈕的 onClick 重設：在組合單改型別也會換策略，
-    // 那時履約價不能動
+    // 換策略、換月份的那一次在 onClick／onChange 重設：在組合單改型別也會換策略，
+    // 那時履約價不能動；換月份要一次算好，分兩次交出去，第二次就分不出是使用者選的
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    useEffect(resetStrikes, [root, month, strikes.length === 0]);
+    useEffect(() => resetStrikes(), [root, strikes.length === 0]);
 
-    useEffect(() => {
-        const later = months.filter((m) => m > month);
+    const resetFarMonth = (near: string) => {
+        const later = months.filter((m) => m > near);
         setFarMonth((f) =>
             f && later.includes(f) ? f : (later[0] ?? ''),
         );
-    }, [months, month]);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(() => resetFarMonth(month), [months, month]);
 
     const find = (m: string, strike: number, call: boolean) =>
         (contracts ?? []).find(
@@ -328,7 +332,11 @@ export function OptionStrategyBuilder({
                     aria-label='月份'
                     value={month}
                     onChange={(e) => {
-                        setMonth(e.target.value);
+                        const to = e.target.value;
+                        const list = strikesOf(to);
+                        setMonth(to);
+                        resetStrikes(list, nearestOf(list));
+                        resetFarMonth(to);
                         choose();
                     }}
                 >
