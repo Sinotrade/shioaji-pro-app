@@ -46,7 +46,9 @@ import {
 } from '../lib/types/order';
 import { unconfirmedOver } from '../lib/working-order-quantity';
 import { fmtPrice } from '../lib/utils/format';
-import { matchGridOrders, noteGridOrderNumbers, recordGridOwner, type OwnerStore } from '../lib/grid-own-orders';
+import { changedFollowParam, followChangedMessage, type FollowParams } from '../lib/grid-follow-params';
+import { gridSendText, isSurelyOwn, maySameContract, orderContract, sameGridScope, type GridScope, type GridSend } from '../lib/grid-order-scope';
+import { matchGridOrders, noteGridOrderNumbers, recordGridOwner, type GridMatch, type OwnerStore } from '../lib/grid-own-orders';
 export { gridOwnerOf, recordGridOwner } from '../lib/grid-own-orders';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, type OddBaseQuote } from '../lib/odd-lot';
 import { nextSessionChange, sessionLimits, sessionStart } from '../lib/limit-state';
@@ -66,6 +68,13 @@ const FOLLOW_INTERVAL_MS = 2500;
 const MAX_OPS_PER_CYCLE = 4;
 
 const keyOf = (p: number) => p.toFixed(2);
+const priceOf = (t: Trade) => keyOf(t.status.modified_price || t.order.price);
+
+/** 自己送出的，列表上還是空白佔位（沒有代碼也沒有訊息）：結果不明，不刪，只擋那一檔並提醒 */
+const isBlank = (t: Trade, m: GridMatch) =>
+    m.owned.has(t) && t.status.status === 'Inactive' && !t.status.status_code && !t.status.msg;
+/** 委託列可能是這個實際合約；確定是哪一筆的，用送出時記下的月份 */
+const maybeListed = (t: Trade, m: GridMatch, c: ContractInfo) => maySameContract(orderContract(t.contract, m.owned.get(t)), c);
 
 // 每個面板只撤、只取代自己記錄過的委託。沒有擁有者的網格單只用來避免重複補單，
 // 永遠不會被跟隨撤掉或取代。
@@ -153,6 +162,10 @@ export function GridTicket({
     sideRef.current = side;
     const paramsRef = useRef({ startOff, levels, step, qtyPer, odd });
     paramsRef.current = { startOff, levels, step, qtyPer, odd };
+    // 按下「動態跟隨現價」時的參數；跟隨只用這一份
+    const followedRef = useRef<FollowParams | null>(null);
+    const stopFollowRef = useRef<{ stop: (body: string) => void; account: Account; contract: ContractInfo; sim?: boolean } | null>(null);
+    const followParamChanged = () => followedRef.current ? changedFollowParam(followedRef.current, paramsRef.current) : undefined;
     const onChangedRef = useRef(onOrdersChanged);
     onChangedRef.current = onOrdersChanged;
     const cycleBusy = useRef(false);
@@ -170,17 +183,18 @@ export function GridTicket({
     const sent = useRef<OwnerStore>({});
     // 結果不確定、沒有編號可以認的檔位：可能已成立。跟隨停一次讓使用者核對，
     // 之後那一檔不再送；全撤一直提醒
-    type Unsure = { code: string; side: Action; price: string; at: number; told: boolean; sim?: boolean };
+    type Unsure = { send: GridSend; at: number; told: boolean };
     const [unsure, setUnsure] = useState<readonly Unsure[]>([]);
     const unsureRef = useRef(unsure);
     const setUnsureAll = (next: readonly Unsure[]) => { unsureRef.current = next; setUnsure(next); };
-    const markUnsure = (code: string, side: Action, price: number, told: boolean) =>
-        setUnsureAll([...unsureRef.current, { code, side, price: keyOf(price), at: Date.now(), told, sim: knownServerInfo()?.simulation }]);
-    const unsureNow = (code: string) => {
-        const sim = knownServerInfo()?.simulation;
-        return unsureRef.current.filter(u => u.code === code && (u.sim === undefined || sim === undefined || u.sim === sim)
-            && u.at >= sessionStart() - 20 * 60_000);
+    const markUnsure = (send: GridSend, told: boolean) => setUnsureAll([...unsureRef.current, { send, at: Date.now(), told }]);
+    /** 同一個帳戶、實際合約與目前環境的；買賣邊、整股／零股由呼叫端再分 */
+    const unsureNow = (account: Account, c: ContractInfo) => {
+        const scope: GridScope = { account, contract: c, sim: knownServerInfo()?.simulation };
+        return unsureRef.current.filter(u => sameGridScope(u.send, scope) && u.at >= sessionStart() - 20 * 60_000);
     };
+    /** 通知裡的那一筆；已經不是目前的帳戶或環境就寫出來 */
+    const sendText = (send: GridSend, account: Account) => gridSendText(send, !isSelectedAccountUnchanged(account), knownServerInfo()?.simulation);
     // 手動鋪單整批送出期間，跟隨不能同時補同一檔
     const laying = useRef(false);
 
@@ -208,18 +222,18 @@ export function GridTicket({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const matched = useMemo(() => matchGridOrders(trades, sent.current), [trades, sends]);
     useEffect(() => noteGridOrderNumbers(matched.owned, sent.current), [matched]);
-    const gridOrdersOf = (rows: Trade[], owned: typeof matched.owned) => rows.filter(
+    // 刪單的範圍只到這裡：委託列的代碼就是面板的商品，或是它的連續月別名
+    const shownAs = (t: Trade, c: ContractInfo) => t.contract.code === c.code || getAliasFor(t.contract.code) === c.code;
+    const gridOrdersOf = (rows: Trade[], found: GridMatch) => rows.filter(
         (t) =>
             mayBeWorking(t) && !unconfirmedOver(t) &&
-            (t.order.custom_field === GRID_TAG || owned.has(t)) &&
-            (t.contract.code === contract.code ||
-                getAliasFor(t.contract.code) === contract.code),
+            (t.order.custom_field === GRID_TAG || found.owned.has(t)) &&
+            (shownAs(t, contract) || maybeListed(t, found, contract)),
     );
-    const gridOrders = gridOrdersOf(trades, matched.owned);
+    const gridOrders = gridOrdersOf(trades, matched);
 
-    const desiredPrices = (base: number): number[] => {
+    const desiredPrices = (base: number, p: FollowParams = paramsRef.current): number[] => {
         const c = contractRef.current;
-        const p = paramsRef.current;
         const s = sideRef.current;
         const out: number[] = [];
         const limits = sessionLimits(c);
@@ -239,7 +253,7 @@ export function GridTicket({
     const placeAt = async (
         price: number,
         account: Account,
-        batch: { qtyPer: number; odd: boolean; side: Action; contract: ContractInfo; beforeDispatch: () => void },
+        batch: { qtyPer: number; odd: boolean; side: Action; contract: ContractInfo; sim: boolean | undefined; beforeDispatch: () => void },
     ) => {
         batch.beforeDispatch();
         recentPlace.current.set(keyOf(price), Date.now());
@@ -254,7 +268,7 @@ export function GridTicket({
             custom_field: GRID_TAG,
         };
         const own = (order: { id: string; seqno?: string; ordno?: string }) => {
-            recordGridOwner(account, order.id, instanceRef.current, { code: c.code, action: s, seqno: order.seqno, ordno: order.ordno,
+            recordGridOwner(account, order.id, instanceRef.current, { code: c.code, action: s, seqno: order.seqno, ordno: order.ordno, odd: p.odd, sim: p.sim,
                 ...(c.target_code ? { target: c.target_code } : {}) }, sent.current);
             setSends(n => n + 1);
         };
@@ -356,22 +370,25 @@ export function GridTicket({
         }
         let ok = 0;
         for (const price of prices) {
+            let send: GridSend | undefined;
             try {
                 if (!canTrade(gridAccount) || !usableCapturedAccount(gridAccount)) {
                     throw Object.assign(new Error(`${ACCOUNT_CHANGED_MESSAGE}；已停止後續鋪單`), { tradingGateRejected: true });
                 }
-                const id = await placeAt(price, gridAccount, { ...batch, beforeDispatch: () => {
+                send = { account: gridAccount, contract: batch.contract, side, odd, price, quantity: qtyPer, sim: knownServerInfo()?.simulation };
+                const id = await placeAt(price, gridAccount, { ...batch, sim: send.sim, beforeDispatch: () => {
                     batch.beforeDispatch();
                     if (!canTrade(gridAccount) || !usableCapturedAccount(gridAccount) || !isSelectedAccountUnchanged(gridAccount)) {
                         throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
                     }
                 } });
-                if (!id) markUnsure(batch.contract.code, side, price, false);
+                if (!id) markUnsure(send, false);
                 ok += 1;
             } catch (e) {
                 // 結果不確定就停止後續鋪單：先對帳，不在閘道異常時繼續送
-                if (reportOrderError(`鋪單 @${fmtPrice(price)} `, e, notify) === 'unknown') {
-                    if (!unknownOrderId(e)) markUnsure(batch.contract.code, side, price, false);
+                const what = send && classifyOrderError(e) === 'unknown' ? sendText(send, gridAccount) : `@${fmtPrice(price)} `;
+                if (reportOrderError(`鋪單 ${what}`, e, notify) === 'unknown') {
+                    if (send && !unknownOrderId(e)) markUnsure(send, false);
                     break;
                 }
                 // 金鑰沒有交易權限（403）：其餘價位也會被擋，不再逐筆送
@@ -389,13 +406,25 @@ export function GridTicket({
 
     // 全撤只撤「本面板擁有、目前單位、目前帳戶」的網格單（#204）。按鈕上的
     // 筆數只是提示；實際要撤的清單在按下時依當下帳戶重新計算
-    const ownOrders = (account: Account | null | undefined, rows = gridOrders, owned = matched.owned) =>
+    const ownRows = (account: Account | null | undefined, rows: Trade[], owned: typeof matched.owned) =>
         !account ? [] : rows.filter(
             (t) =>
                 owned.get(t)?.owner === instanceId &&
                 isOddLot(t.order.order_lot) === odd &&
                 accountMatches(accountOf(t), account),
         );
+    const ownOrders = (account: Account | null | undefined, rows = gridOrders, owned = matched.owned) =>
+        ownRows(account, rows, owned).filter(t => shownAs(t, contract));
+    // 全撤不刪、但要說出來的：用另一個代碼列出的，和還是空白佔位的
+    const notCancelled = (account: Account, rows: Trade[], m: GridMatch) => {
+        const at = rows.filter(t => (mayBeWorking(t) || isBlank(t, m)) && !unconfirmedOver(t)
+            && isOddLot(t.order.order_lot) === odd && accountMatches(accountOf(t), account) && maybeListed(t, m, contract));
+        const sure = at.filter(t => m.owned.get(t)?.owner === instanceId);
+        return {
+            elsewhere: sure.filter(t => !shownAs(t, contract)).length,
+            blank: sure.filter(t => shownAs(t, contract) && isBlank(t, m)).length,
+        };
+    };
     // re-render on account changes so the count follows the current account
     useAccounts();
     const accountPrompt = lastConfirmedMode() === undefined ? '帳戶載入中' : '請選擇帳戶';
@@ -403,7 +432,9 @@ export function GridTicket({
     const ownGrid = ownOrders(shownAccount);
     const otherGrid = gridOrders.length - ownGrid.length;
     // 全撤撤不到的：找不到的、結果不確定的。有這些時不能說都撤完了
-    const unmatched = shownAccount ? matched.missing(shownAccount, instanceId, contract).length : 0;
+    const shownNot = shownAccount && notCancelled(shownAccount, trades, matched);
+    const unmatched = shownAccount && shownNot ? matched.missing(shownAccount, instanceId, contract).length + shownNot.elsewhere + shownNot.blank : 0;
+    const unsureLaid = (account: Account) => unsureNow(account, contract).filter(u => u.send.odd === odd).length;
     const cancelGrid = async () => {
         const account = captureSelectedAccount(futures ? 'F' : 'S');
         if (!account) {
@@ -417,7 +448,7 @@ export function GridTicket({
         for (let i = 0; cycleBusy.current && i < 100; i += 1) await new Promise(resolve => setTimeout(resolve, 100));
         const now = () => {
             const m = matchGridOrders(tradesRef.current, sent.current);
-            return { own: ownOrders(account, gridOrdersOf(tradesRef.current, m.owned), m.owned), missing: m.missing(account, instanceId, contract) };
+            return { own: ownOrders(account, gridOrdersOf(tradesRef.current, m), m.owned), ...notCancelled(account, tradesRef.current, m), missing: m.missing(account, instanceId, contract) };
         };
         try {
             const targets = now().own;
@@ -428,9 +459,11 @@ export function GridTicket({
             const after = now();
             const later = after.own.filter(t => !asked.has(t.order.id)).length;
             const left = [
-                after.missing.length > 0 && `${after.missing.length} 筆本面板送出的委託在委託列表找不到，沒有刪除`,
+                after.missing.length > 0 && `${after.missing.length} 筆本面板送出的委託在委託列表找不到或無法確認是哪一筆，沒有刪除`,
+                after.elsewhere > 0 && `${after.elsewhere} 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除`,
+                after.blank > 0 && `${after.blank} 筆本面板送出的委託還沒有確定的狀態，沒有刪除`,
                 later > 0 && `${later} 筆在全撤期間才出現，沒有刪除`,
-                unsureNow(contract.code).length > 0 && `${unsureNow(contract.code).length} 筆鋪單送出的結果不確定，可能還在`,
+                unsureLaid(account) > 0 && `${unsureLaid(account)} 筆鋪單送出的結果不確定，可能還在`,
                 cycleBusy.current && '跟隨送出的最後一筆還沒有結果',
             ].filter((x): x is string => !!x);
             const warning = left.length ? `${left.join('；')}。請到委託面板按「更新」核對並刪單。` : '';
@@ -458,19 +491,31 @@ export function GridTicket({
         const isContextCurrent = captureContext();
         const followContract = contractRef.current;
         const followOdd = paramsRef.current.odd;
+        const followed = followedRef.current;
+        if (!followed) return;
         const followAccount = captureSelectedAccount(
             isFuturesContract(contractRef.current) ? 'F' : 'S',
         );
         const stop = (body: string) => {
             if (!active) return;
             active = false;
+            if (stopFollowRef.current?.stop === stop) stopFollowRef.current = null;
             setFollow(false);
             notify({ kind: 'err', title: '鋪單跟隨已停止', body });
+        };
+        // 等回應時這一輪已經停了，使用者可能又啟動了跟隨：同一個帳戶、實際合約與環境的也停掉（不分買賣邊
+        // 與單位，寧可多停一次）。環境用那個跟隨啟動時確認的，現在可能暫時未知。沒有這樣的就回 false
+        const stopSameScope = (send: GridSend, body: string) => {
+            const running = stopFollowRef.current;
+            if (!running || !(active || sameGridScope(send, { ...running, sim: running.sim ?? knownServerInfo()?.simulation }))) return false;
+            running.stop(body);
+            return true;
         };
         if (!followAccount) {
             stop('缺少有效的下單帳戶');
             return;
         }
+        stopFollowRef.current = { stop, account: followAccount, contract: followContract, sim: knownServerInfo()?.simulation };
         setFollowAccountShown(followAccount);
         missingSince.current.clear();
         // 換時段就停：新時段的第一筆成交可能離很遠，不自動照它撤補，由使用者重新啟動
@@ -491,21 +536,27 @@ export function GridTicket({
             // 模式未知時委託列表會先清空：恢復後重新計時
             if (mode.state() !== 'same') { missingSince.current.clear(); mode.ask(); return; }
             if (cycleBusy.current || laying.current) return;
-            if (unsureNow(followContract.code).some(u => !u.told)) {
-                setUnsureAll(unsureRef.current.map(u => u.code === followContract.code ? { ...u, told: true } : u));
-                stop('有鋪單送出的結果不確定，可能已成立，沒有再補單。請先到委託面板按「更新」核對；確認後可以重新啟動，那一檔不會再送');
+            const untold = unsureNow(followAccount, followContract).filter(u => !u.told);
+            if (untold.length > 0) {
+                setUnsureAll(unsureRef.current.map(u => untold.includes(u) ? { ...u, told: true } : u));
+                stop(`${sendText(untold[0]!.send, followAccount)}${untold.length > 1 ? `等 ${untold.length} 筆` : ''}送出的結果不確定，可能已成立，沒有再補單。請先到委託面板按「更新」核對；確認後可以重新啟動，那一檔不會再送`);
                 return;
             }
             const base = lastRef.current;
             if (base === null) return;
-            // 每個週期固定單位／數量／方向（#204）；進行中若使用者改了單位或
-            // 方向，這個週期立刻停止，不以新單位送出任何一筆
-            const cycle = { qtyPer: paramsRef.current.qtyPer, odd: paramsRef.current.odd, side: sideRef.current };
+            // 檔位與數量用啟動時的參數，單位／方向每個週期固定（#204）；進行中
+            // 若使用者改了任何一項就立刻停止，不以新的內容送出任何一筆
+            const cycle = { qtyPer: followed.qtyPer, odd: paramsRef.current.odd, side: sideRef.current };
             if (cycle.odd !== followOdd) return;
             const changed = () => {
                 if (!active || sessionOver() || mode.state() !== 'same') return true;
                 if (!isContextCurrent() || paramsRef.current.odd !== cycle.odd || sideRef.current !== cycle.side) {
                     stop(ORDER_CONTEXT_CHANGED_MESSAGE);
+                    return true;
+                }
+                const param = followParamChanged();
+                if (param) {
+                    stop(followChangedMessage(param));
                     return true;
                 }
                 if (!isSelectedAccountUnchanged(followAccount)) {
@@ -528,34 +579,46 @@ export function GridTicket({
             }
             cycleBusy.current = true;
             try {
-                const desired = new Set(desiredPrices(base).map(keyOf));
+                const desired = new Set(desiredPrices(base, followed).map(keyOf));
                 const c = followContract;
-                const { owned, missing } = matchGridOrders(tradesRef.current, sent.current);
-                // 自己送的單一定要在委託列表看得到，才知道哪些檔位已經有了。看不到就不補；
-                // 一直看不到就停止，不能當成缺單再送一次
-                const lost = missing(followAccount, instanceRef.current, c);
-                for (const id of [...missingSince.current.keys()]) if (!lost.some(e => e.key === id)) missingSince.current.delete(id);
-                for (const e of lost) if (!missingSince.current.has(e.key)) missingSince.current.set(e.key, Date.now());
-                if (lost.some(e => Date.now() - missingSince.current.get(e.key)! >= RECENT_MS)) {
-                    stop(`有 ${lost.length} 筆本面板送出的委託在委託列表找不到，沒有再補單。請到委託面板按「更新」核對並刪單；列表上仍找不到時，這個時段不能再用跟隨`);
-                    return;
-                }
+                const found = matchGridOrders(tradesRef.current, sent.current);
+                const { owned, missing } = found;
                 // 沒有標記也沒有記錄、價格和這一檔相同的期權委託：可能是認不出來的鋪單，
                 // 那一檔不再送（只避免重複，不會撤它）
                 const looksLaid = (t: Trade) => futures && !t.order.custom_field;
                 const same = tradesRef.current.filter(
                     (t) =>
-                        mayBeWorking(t) && !unconfirmedOver(t) &&
+                        (mayBeWorking(t) || isBlank(t, found)) && !unconfirmedOver(t) &&
                         (t.order.custom_field === GRID_TAG || owned.has(t) || looksLaid(t)) &&
                         t.order.action === cycle.side &&
                         isOddLot(t.order.order_lot) === followOdd &&
                         accountMatches(accountOf(t), followAccount) &&
-                        (t.contract.code === c.code ||
-                            getAliasFor(t.contract.code) === c.code),
+                        maybeListed(t, found, c),
                 );
-                // 撤單／取代只動本面板擁有的單；沒有擁有者的網格單只用來避免
-                // 重複補單，其他面板的單完全不看
-                const mine = same.filter(t => owned.get(t)?.owner === instanceRef.current);
+                // 自己送的單一定要在委託列表看得到，才知道哪些檔位已經有了。看不到、或該撤卻還是空白佔位
+                // （不知道在不在場）就不補；一直這樣就停止，不能當成缺單再送一次
+                const lost = [...missing(followAccount, instanceRef.current, c), ...same.filter(t => isBlank(t, found)
+                    && owned.get(t)!.owner === instanceRef.current && !desired.has(priceOf(t))).map(t => owned.get(t)!)];
+                for (const id of [...missingSince.current.keys()]) if (!lost.some(e => e.key === id)) missingSince.current.delete(id);
+                for (const e of lost) if (!missingSince.current.has(e.key)) missingSince.current.set(e.key, Date.now());
+                if (lost.some(e => Date.now() - missingSince.current.get(e.key)! >= RECENT_MS)) {
+                    stop(`有 ${lost.length} 筆本面板送出的委託在委託列表找不到或無法確認是哪一筆、是否有效，沒有再補單。請到委託面板按「更新」核對並刪單；仍無法確認時，這個時段不能再用跟隨`);
+                    return;
+                }
+                // 撤單／取代只動確定是本面板在這個環境、這個實際合約送出的單；沒有擁有者的
+                // 網格單只用來避免重複補單，其他面板的單完全不看
+                const own = same.filter(t => mayBeWorking(t) && owned.get(t)?.owner === instanceRef.current);
+                const sim = knownServerInfo()?.simulation;
+                const mine = own.filter(t => {
+                    const sure = owned.get(t);
+                    return !!sure && shownAs(t, c) && isSurelyOwn(sure, t.contract, c, sim);
+                });
+                // 該刪卻不能確定的：不刪，也不能多補一檔
+                const doubtful = own.filter(t => !mine.includes(t) && !desired.has(keyOf(t.status.modified_price || t.order.price)));
+                if (doubtful.length > 0) {
+                    stop(`有 ${doubtful.length} 筆本面板送出的委託無法確認是目前的合約或環境，沒有自動刪除，也沒有再補單。請到委託面板核對並刪單，再重新啟動`);
+                    return;
+                }
                 const counted = same.filter(t => {
                     const owner = owned.get(t)?.owner;
                     return owner === undefined || owner === instanceRef.current;
@@ -565,7 +628,7 @@ export function GridTicket({
                         keyOf(t.status.modified_price || t.order.price),
                     ),
                 );
-                for (const u of unsureNow(c.code)) if (u.side === cycle.side) have.add(u.price);
+                for (const { send } of unsureNow(followAccount, c)) if (send.side === cycle.side && send.odd === cycle.odd) have.add(keyOf(send.price));
                 let ops = 0;
                 let refused = false;
                 for (const t of mine) {
@@ -615,10 +678,15 @@ export function GridTicket({
                         }
                         ops += 1;
                         let id: string | undefined;
-                        const failure = await placeAt(Number(k), followAccount, { ...cycle, contract: c, beforeDispatch }).then(x => { id = x; return null; }, (e: unknown) => e);
+                        // 回應可能很晚：帳戶、合約與環境都用送出時的
+                        const send: GridSend = { account: followAccount, contract: c, side: cycle.side, odd: cycle.odd, price: Number(k), quantity: cycle.qtyPer, sim: knownServerInfo()?.simulation };
+                        const failure = await placeAt(Number(k), followAccount, { ...cycle, contract: c, sim: send.sim, beforeDispatch }).then(x => { id = x; return null; }, (e: unknown) => e);
                         if (failure === null && !id) {
-                            markUnsure(c.code, cycle.side, Number(k), true);
-                            stop(`@${fmtPrice(Number(k))} 已送出，但伺服器沒有回委託編號，之後認不出這一筆，已停止跟隨；請到委託面板核對`);
+                            markUnsure(send, true);
+                            const sentText = `${sendText(send, followAccount)}已送出，但伺服器沒有回委託編號，之後認不出這一筆`;
+                            if (!stopSameScope(send, `${sentText}，已停止跟隨；請到委託面板核對`)) {
+                                notify({ kind: 'err', title: '鋪單跟隨：沒有委託編號', body: `${sentText}；請到委託面板核對` });
+                            }
                             break;
                         }
                         // 送出前模式變成未知：沒有送，恢復後要能馬上補這一檔
@@ -627,9 +695,9 @@ export function GridTicket({
                         if (failure !== null && isNoTradePermissionError(failure)) { stop(NO_TRADE_PERMISSION_TEXT); return; }
                         // 結果不確定：委託可能已成立。停止跟隨，不然 recentPlace 過期後會把它當成缺單再補一次
                         if (failure !== null && classifyOrderError(failure) === 'unknown') {
-                            if (!unknownOrderId(failure)) markUnsure(c.code, cycle.side, Number(k), true);
-                            reportOrderError(`鋪單跟隨 @${fmtPrice(Number(k))} `, failure, notify);
-                            stop('委託結果不確定，已停止跟隨；請先核對委託');
+                            if (!unknownOrderId(failure)) markUnsure(send, true);
+                            reportOrderError(`鋪單跟隨 ${sendText(send, followAccount)}`, failure, notify);
+                            stopSameScope(send, `${sendText(send, followAccount)}結果不確定，已停止跟隨；請先核對委託`);
                             break;
                         }
                     }
@@ -641,6 +709,7 @@ export function GridTicket({
         }, FOLLOW_INTERVAL_MS);
         return () => {
             active = false;
+            stopFollowRef.current = null;
             clearInterval(timer);
             mode.stop();
             setFollowPaused(false);
@@ -648,6 +717,12 @@ export function GridTicket({
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [follow, armed, contract.code, futures, lot]);
+
+    // 參數一變更就停，不等下一輪：改了又改回也算變更
+    useEffect(() => {
+        const param = followParamChanged();
+        if (param) stopFollowRef.current?.stop(followChangedMessage(param));
+    }, [startOff, levels, step, qtyPer]);
 
     const preview = last !== null ? desiredPrices(last) : [];
     const numField = (
@@ -795,7 +870,7 @@ export function GridTicket({
                 </button>
                 <button
                     className={flash.cancelAllBtn}
-                    disabled={busy || (ownGrid.length === 0 && unmatched === 0 && unsureNow(contract.code).length === 0)}
+                    disabled={busy || (ownGrid.length === 0 && unmatched === 0 && (!shownAccount || unsureLaid(shownAccount) === 0))}
                     title={otherGrid > 0 ? `只撤本面板目前單位與帳戶的鋪單；另有 ${otherGrid} 筆其他鋪單請在委託面板處理` : '撤掉本面板送出的鋪單'}
                     onClick={() => void cancelGrid()}
                 >
@@ -807,7 +882,10 @@ export function GridTicket({
                 className={flash.followBtn[follow ? 'on' : 'off']}
                 disabled={!armed || (!follow && !shownAccount)}
                 title='價格移動時自動撤舊補新，維持與現價的相對距離'
-                onClick={() => setFollow((f) => !f)}
+                onClick={() => {
+                    if (!follow) followedRef.current = { startOff, levels, step, qtyPer };
+                    setFollow((f) => !f);
+                }}
             >
                 {follow ? (
                     <>
