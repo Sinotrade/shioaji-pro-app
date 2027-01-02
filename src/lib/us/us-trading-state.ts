@@ -399,7 +399,9 @@ function scheduleAccountRefetch(account: Account, reports: OrderEventReport[] = 
     const version = getServerModeVersion();
     const current = () => version === getServerModeVersion() && base === getApiBase() && isCurrentAccount(account);
     let pending = refetchTimers.get(k);
-    if (!pending?.current()) {
+    // 已到期的補查可能還在排隊，開始時上游未必已反映新回報。另排一輪，僅沿用同環境的編號。
+    if (!pending?.current() || pending.due) {
+        const reportIds = new Set(pending?.current() ? pending.reportIds : undefined);
         if (pending) clearTimeout(pending.timer);
         const timer = setTimeout(() => {
             const scheduled = refetchTimers.get(k);
@@ -412,7 +414,7 @@ function scheduleAccountRefetch(account: Account, reports: OrderEventReport[] = 
                 if (refetchTimers.get(k) === scheduled) refetchTimers.delete(k);
             });
         }, 400);
-        pending = { timer, due: false, current, reportIds: new Set() };
+        pending = { timer, due: false, current, reportIds };
         refetchTimers.set(k, pending);
     }
     // 補查仍可能落後於已收到的回報。保留對應列和累計量，不重播第二次成交。

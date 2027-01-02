@@ -225,12 +225,13 @@ describe('美股委託查詢期間收到本機操作回應', () => {
         expect(m.trades).toHaveBeenCalledTimes(2);
     });
 
+    const aggregate = (quantity: string) => row({ status: 'PartFilled', deal_quantity: quantity,
+        deals: [{ seq: '1', ts: 0, price: '173', quantity }] });
+
     it.each([
         { queued: false, times: [50, 400] },
         { queued: true, times: [0, 20, 405] },
     ])('彙總成交後的補查不被較早的查詢取代（排隊 $queued）', async ({ queued, times }) => {
-        const aggregate = (quantity: string) => row({ status: 'PartFilled', deal_quantity: quantity,
-            deals: [{ seq: '1', ts: 0, price: '173', quantity }] });
         us.resetUsTradingStateForTest({ trades: [aggregate('1')] });
         const start = Date.now();
         const reads: number[] = [];
@@ -253,6 +254,71 @@ describe('美股委託查詢期間收到本機操作回應', () => {
         await vi.advanceTimersByTimeAsync(5000);
         expect(reads).toEqual(times);
         expect(us.getUsTradingState().trades[0]?.status.deal_quantity).toBe('1.5');
+    });
+
+    const fill = (seq: string) => m.onEvent!(normalizeOrderEvent({
+        state: 'IntlDeal', data: { IntlDeal: { ...fx.deal.data.IntlDeal, exchange_seq: seq } },
+    }));
+
+    it('到期補查排隊期間再成交，另排補查並沿用前一輪受保護的減量編號', async () => {
+        us.resetUsTradingStateForTest({ trades: [aggregate('1'), other] });
+        const start = Date.now();
+        const reads: number[] = [];
+        m.trades.mockImplementation(() => {
+            const elapsed = Date.now() - start;
+            reads.push(elapsed);
+            const snapshot = aggregate(elapsed < 1000 ? '1.5' : '2');
+            return new Promise(resolve => setTimeout(() => resolve([snapshot, other]), 600));
+        });
+        fill('first');
+        m.onEvent!({ ...normalizeOrderEvent(fx.orderUpdateQty), id: other.order.id });
+        await vi.advanceTimersByTimeAsync(300);
+        void us.refreshUsAccount(H);
+        await vi.advanceTimersByTimeAsync(500); // 400ms 到期的補查還在排隊
+        fill('second');
+        await vi.advanceTimersByTimeAsync(8000);
+        expect(us.getUsTradingState().trades.map(t => t.status.deal_quantity)).toEqual(['2', '0']);
+        expect(us.getUsTradingState().trades[1]?.status.cancel_quantity).toBe('50');
+        expect(reads).toEqual([300, 900, 1500]);
+    });
+
+    it('固定種子交錯回報、送單回應、提前查詢和上游延遲，數量追到最大值且查詢停止', async () => {
+        let seed = 801;
+        const random = (limit: number) => {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            return Math.floor(seed / 2 ** 32 * limit);
+        };
+        for (let run = 0; run < 40; run++) {
+            us.resetUsTradingStateForTest({ trades: [aggregate('1'), other] });
+            const start = Date.now();
+            const early = 50 + random(340);
+            const duration = 500 + random(400);
+            const second = 401 + random(early + duration - 401);
+            const reduction = 1 + random(early + duration - 1);
+            const answer = 1 + random(early + duration - 1);
+            const lag = 100 + random(250);
+            const context = JSON.stringify({ run, early, duration, second, reduction, answer, lag });
+            let reads = 0;
+            m.trades.mockImplementation(() => {
+                reads++;
+                const visible = Date.now() - start - lag;
+                const snapshot = aggregate(visible < 0 ? '1' : visible < second ? '1.5' : '2');
+                const reduced = row({ cancel_quantity: visible < reduction ? '0' : '50' }, other.order);
+                return new Promise(resolve => setTimeout(() => resolve([snapshot, reduced]), duration));
+            });
+            fill('first');
+            setTimeout(() => void us.refreshUsAccount(H), early);
+            setTimeout(() => fill('second'), second);
+            setTimeout(() => m.onEvent!({ ...normalizeOrderEvent(fx.orderUpdateQty), id: other.order.id }), reduction);
+            setTimeout(() => us.observeUsTrade(row({}, { id: 'new' }), H), answer);
+            await vi.advanceTimersByTimeAsync(6000);
+            const rows = us.getUsTradingState().trades;
+            expect(rows.find(t => t.order.id === row().order.id)?.status.deal_quantity, context).toBe('2');
+            expect(rows.find(t => t.order.id === other.order.id)?.status.cancel_quantity, context).toBe('50');
+            const settled = reads;
+            await vi.advanceTimersByTimeAsync(10000);
+            expect(reads, context).toBe(settled);
+        }
     });
 
     it('補查到期時同戶還在讀取，排隊後仍保護回報且不會再查', async () => {
