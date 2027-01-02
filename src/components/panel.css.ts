@@ -84,6 +84,7 @@ export const btn = style({
 });
 
 export const refreshToolbar = style({
+    fontSize: vars.fontSize[2],
     display: 'flex',
     alignItems: 'center',
     gap: vars.space.sm,

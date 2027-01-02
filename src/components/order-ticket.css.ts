@@ -170,6 +170,7 @@ export const ruleNote = style({
 });
 
 const iconToggleBase = style({
+    fontSize: vars.fontSize[2],
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
