@@ -282,6 +282,36 @@ describe('美股委託查詢期間收到本機操作回應', () => {
         expect(reads).toEqual([300, 900, 1500]);
     });
 
+    it.each(['mode', 'base'])('到期補查排隊期間切換 %s，新補查不沿用舊環境的回報編號', async change => {
+        m.trades.mockResolvedValue([]);
+        observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        await vi.advanceTimersByTimeAsync(300);
+        us.resetUsTradingStateForTest({ trades: [aggregate('1'), other] });
+        m.trades.mockClear().mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve([]), 600)));
+        fill('first');
+        m.onEvent!({ ...normalizeOrderEvent(fx.orderUpdateQty), id: other.order.id });
+        const read = us.refreshUsAccount(H);
+        await vi.advanceTimersByTimeAsync(450);
+        expect(m.trades).toHaveBeenCalledTimes(1);
+        try {
+            if (change === 'base') m.base = 'http://b';
+            else observeServerInfo(beginServerInfoRequest(), { simulation: false } as ServerInfo);
+            // 同戶同編號，但新環境只有成交回報，沒有 other 的減量回報。
+            us.observeUsTrade(other, H);
+            us.observeUsTrade(aggregate('1'), H);
+            m.trades.mockResolvedValue([aggregate('1.5')]);
+            fill('second');
+            expect(ids()).toContain(other.order.id);
+            await vi.advanceTimersByTimeAsync(1000);
+            await read;
+            expect(ids()).toEqual([row().order.id]);
+            expect(us.getUsTradingState().trades[0]?.status.deal_quantity).toBe('1.5');
+        } finally {
+            m.base = 'http://a';
+            observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
+        }
+    });
+
     it('固定種子交錯回報、送單回應、提前查詢和上游延遲，數量追到最大值且查詢停止', async () => {
         let seed = 801;
         const random = (limit: number) => {
