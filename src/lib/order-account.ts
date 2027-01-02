@@ -7,6 +7,8 @@ import { canTrade } from './account-tradable';
 
 import { getAccountState } from './account-store';
 import { accountMatches } from './flash-account';
+import { getApiBase } from './runtime';
+import { knownServerInfo, lastConfirmedMode } from './server-info-store';
 import type { Account } from './types/portfolio';
 
 /** The currently selected, tradable account of this market (or undefined). */
@@ -57,4 +59,20 @@ export function pressedAccount(type: 'S' | 'F'): () => Account | undefined {
         if (pressed ? !accountMatches(now, pressed) : now) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { mutationNotStarted: true as const });
         return captureSelectedAccount(type);
     };
+}
+
+/** 按第一下確認時，畫面上的帳戶、伺服器位址與環境（未知時是最後確認過的；從來沒確認過是 undefined） */
+export interface ShownOrderPlace { account: Account | null; base: string; simulation: boolean | undefined }
+
+/**
+ * 直接和現在的帳戶與環境比，不等畫面更新。環境未知時和 captureServerMode 的規則相同：
+ * 用最後確認過的比；從來沒確認過時，得知是正式就不算同一個。
+ */
+export function isShownPlaceCurrent(shown: ShownOrderPlace | null, type: 'S' | 'F'): boolean {
+    if (!shown?.account || shown.base !== getApiBase()) return false;
+    const state = getAccountState();
+    const account = type === 'S' ? state.selectedStock : state.selectedFutures;
+    const simulation = knownServerInfo()?.simulation ?? lastConfirmedMode();
+    return accountMatches(account ?? undefined, shown.account)
+        && (shown.simulation === undefined ? simulation !== false : simulation === shown.simulation);
 }

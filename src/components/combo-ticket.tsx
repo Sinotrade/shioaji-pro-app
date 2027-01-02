@@ -17,6 +17,7 @@ import { useDisplayBook } from '../hooks/use-display-book';
 import { Crosshair, Link2, Lock, Unlock, Zap } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
+import { useOrderContext } from '../hooks/use-order-context';
 import { useQuery } from '../hooks/use-query';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { useAccounts } from '../lib/account-store';
@@ -24,6 +25,7 @@ import {
     COMBO_TYPE_LABEL,
     comboContractInfo,
     comboMonthsLabel,
+    comboPairKey,
     deriveOptionShape,
     legActionsFor,
     orderFuturesLegs,
@@ -46,11 +48,12 @@ import {
     type ManagedComboContract
 } from '../lib/shioaji';
 import { checkOrderAllowed } from '../lib/risk';
-import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { AUTO_SEND_MODE_CHANGED, pinAutoSendMode, type AutoSendModePin } from '../lib/auto-send-mode';
 import { assertTradingLive, notify } from '../lib/trade';
-import { captureSelectedAccount, ORDER_INPUT_CHANGED_MESSAGE, pressedAccount, usableCapturedAccount } from '../lib/order-account';
+import { captureSelectedAccount, ORDER_INPUT_CHANGED_MESSAGE, pressedAccount, usableCapturedAccount, isShownPlaceCurrent, type ShownOrderPlace } from '../lib/order-account';
+import { getApiBase } from '../lib/runtime';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
 import type { ContractInfo } from '../lib/types/contract';
@@ -60,7 +63,7 @@ import { marketTime } from '../lib/display-book';
 import { sessionOpened } from '../lib/session-price';
 import { lastOpen } from '../lib/limit-state';
 import * as dock from './bottom-dock.css';
-import { OptionStrategyBuilder } from './combo-strategy';
+import { OptionStrategyBuilder, type Strategy } from './combo-strategy';
 import * as css from './combo-ticket.css';
 import { DepthLadder } from './depth-ladder';
 import * as styles from './order-ticket.css';
@@ -82,8 +85,11 @@ const EMPTY_LEG: LegState = {
     locked: false,
 };
 
+const legKeyOf = (legs: LegState[]) => legs.map((l) => `${l.contract?.security_type ?? ''}${l.contract?.code ?? ''}`).join('|');
+
 // 兩腳解析後的組合判定結果
 interface ComboResolution {
+    legKey: string; // 是哪兩腳的結果；換腳後、重新判定前不能拿來送單
     kind: 'fut' | 'opt';
     combo: ManagedComboContract | null; // fut：server 驗證回的 canonical 合約
     comboType: ComboType | null; // opt：client 推導（曖昧時 null）
@@ -110,6 +116,73 @@ function LegQuoteRow({ contract }: { contract: ContractInfo }) {
         </span>
     );
 }
+
+// 一張組合單的內容；和啟動監控、或按第一下時不同就不送
+interface OrderContent {
+    legs: string;
+    comboType: ComboType | null;
+    action: 'Buy' | 'Sell';
+    quantity: number;
+    target: string;
+    orderType: 'IOC' | 'FOK' | 'ROD';
+    price: string | null; // 手動淨價；跟著報價自動帶入是 null
+}
+
+const WATCH_FIELD_LABEL = {
+    legs: '兩腳合約',
+    comboType: '組合型別',
+    action: '買賣方向',
+    quantity: '數量',
+    target: '目標淨價',
+};
+// 到價監控與手動送單各看哪些內容
+const WATCH_FIELDS = ['legs', 'comboType', 'action', 'quantity', 'target'] as const;
+const MANUAL_FIELDS = ['legs', 'comboType', 'action', 'quantity', 'orderType', 'price'] as const;
+const pickFields = <K extends keyof OrderContent>(content: OrderContent, fields: readonly K[]) =>
+    Object.fromEntries(fields.map((k) => [k, content[k]])) as Pick<OrderContent, K>;
+
+// 按下「啟動監控」時記下的一份
+interface WatchedOrder {
+    content: Pick<OrderContent, (typeof WATCH_FIELDS)[number]>;
+    combo: { legs: ReturnType<typeof comboLegReq>[]; combo_type: ComboType | null };
+    action: 'Buy' | 'Sell';
+    quantity: number;
+    target: number;
+    account: Account;
+    dirSummary: string;
+}
+
+// 組合單到哪裡核對（手動送單與到價監控共用）。「委託」分頁不讀組合委託；IOC 成交或取消後
+// 也不在「在途組合單」裡；口數沒變可能是沒成交或還沒更新到，所以都不能當成沒送出
+const CHECK_POSITIONS = '到「持倉」按「更新持倉」核對口數，無法確認時先不要重送；口數沒變或「在途組合單」查不到，都不代表沒送出';
+
+// 組合單送出失敗或結果不確定的通知。分類、停止與自動更新都照共用的，只換說明文字
+const reportComboError = (label: string, e: unknown, watching = false) => {
+    // 逾時的共用說明會叫人查詢委託，改寫原因；其他標記原樣保留
+    const timedOut = classifyOrderError(e) === 'unknown' && (e as { requestTimedOut?: unknown } | null)?.requestTimedOut === true;
+    return reportOrderError(label, timedOut ? Object.assign(new Error('連線逾時，沒有收到回覆'), e) : e, notify,
+        `${watching ? '到價監控已停止，' : ''}委託可能已經成立。請${CHECK_POSITIONS}。`);
+};
+
+const LEGS_PENDING_MESSAGE = '兩腳合約還在查詢，這筆沒有送出；查到後請重新確認';
+/** 確定還沒送出的錯誤 */
+const notSent = (message: string) => Object.assign(new Error(message), { mutationNotStarted: true as const });
+
+const watchChangedMessage = (what: string) => ({
+    body: `監控中${what}已變更，沒有再送單；確認後請重新啟動`,
+    sentBody: `監控中${what}已變更，已停止監控；前一筆可能已送出。請${CHECK_POSITIONS}`,
+});
+// 共用的 AUTO_SEND_MODE_CHANGED 不知道有沒有送出中的委託，這裡自己補
+const WATCH_MODE_CHANGED = {
+    body: AUTO_SEND_MODE_CHANGED,
+    sentBody: `伺服器或模擬／正式模式已變更，已停止監控；前一筆可能已在原本的環境送出。請在原本的環境${CHECK_POSITIONS}`,
+};
+
+// 手動送單與到價監控共用；空白或不是數字回 null
+const parseNetPrice = (text: string): number | null => {
+    const price = Number(text);
+    return text.trim() && Number.isFinite(price) ? price : null;
+};
 
 // 組合淨價可以是 0 或負值，價格本身不能當「這一側存在」的訊號 —
 // 用掛量判斷（空側量為 0）
@@ -167,41 +240,58 @@ function useSynthetic(
 const ACTIVE_COMBO = new Set(['PendingSubmit', 'PreSubmitted', 'Submitted', 'PartFilled']);
 
 export function ComboTicket() {
-    const [legs, setLegs] = useState<LegState[]>([
+    const [legs, renderLegs] = useState<LegState[]>([
         { ...EMPTY_LEG },
         { ...EMPTY_LEG },
     ]);
+    // 兩腳以這份為準：改的當下就更新，不等畫面；送單前的比對與 T 字連動都看它
+    const legsRef = useRef(legs);
+    const setLegs = (update: LegState[] | ((prev: LegState[]) => LegState[])) => {
+        legsRef.current = typeof update === 'function' ? update(legsRef.current) : update;
+        renderLegs(legsRef.current);
+    };
     const [action, setAction] = useState<'Buy' | 'Sell'>('Buy');
     const [price, setPrice] = useState('');
     const [qty, setQty] = useState(1);
+    // 目前的淨價是為哪兩腳、哪個型別填的；和現在的不符就不能送
+    const [priceFor, setPriceFor] = useState<{ legs: string; type: ComboType | null }>({ legs: '', type: null });
     const [armed, setArmed] = useState(false);
+    // 按第一下時的內容；之後要求改內容就清掉，要重新按第一下
+    const confirmedRef = useRef<Partial<OrderContent> | null>(null);
+    // 按第一下時畫面上的帳戶與環境
+    const confirmedPlaceRef = useRef<ShownOrderPlace | null>(null);
     const [busy, setBusy] = useState(false);
     const [orderType, setOrderType] = useState<'IOC' | 'FOK' | 'ROD'>('IOC');
     const [linkChain, setLinkChain] = useState(false); // 連動 T 字
+    const linkChainRef = useRef(false);
     const [sbOpen, setSbOpen] = useState(false); // 選擇權策略快建
-    // 策略快建帶入時的型別意圖（曖昧 C+P 直接落 pickType，不用再手選）
-    const intentRef = useRef<{ key: string; type: ComboType | null } | null>(
-        null,
-    );
+    const [strategy, setStrategy] = useState<Strategy>('vertical');
+    // 快建目前選的是哪兩腳。面板上的兩腳和它相同時，改型別會一起改快建的策略
+    const strategyPair = useRef('');
+    // 快建剛按下、還沒把兩腳交過來：不知道會不會換，這時不能送
+    const strategyPending = useRef(false);
     const [resolution, setResolution] = useState<ComboResolution | null>(null);
     const [comboError, setComboError] = useState<string | null>(null);
     // 曖昧型別（同履約價 C+P）由使用者明選 — 跨式與轉換/逆轉的腳方向
     // 完全不同，絕不能替使用者猜
-    const [pickType, setPickType] = useState<ComboType | null>(null);
+    // 選的型別連同兩腳一起記，只對那一組有效；手動選與策略快建帶入共用
+    const [typePick, setTypePick] = useState<{ pair: string; type: ComboType } | null>(null);
     const [comboSnapshot, setComboSnapshot] = useState<Snapshot | null>(null);
     const live = useTradingLive();
-    const optPick = useOptionLegPick();
+    // 點選的當下就處理，不等畫面更新
+    const optPick = useOptionLegPick((pick) => takeOptPick(pick));
 
     const { selectedFutures } = useAccounts();
     const waitingForMode = lastConfirmedMode() === undefined;
     const accountPrompt = waitingForMode ? '帳戶載入中' : '請選擇帳戶';
-    // 帳戶選擇改變就解除送單武裝（與下單面板一致），避免第二下送到新帳戶
+    // 帳戶選擇或模式（模擬／正式）改變就解除送單武裝（與下單面板一致），避免第二下送到新帳戶或另一個環境
+    const simulation = useServerInfo()?.simulation;
     const selectedFuturesKey = selectedFutures
         ? `${selectedFutures.broker_id}-${selectedFutures.account_id}`
         : '';
     useEffect(() => {
         setArmed(false);
-    }, [selectedFuturesKey]);
+    }, [selectedFuturesKey, simulation]);
     const tradesQuery = useQuery<ComboTrade[]>(
         useCallback(() => fetchComboTrades(), [selectedFutures]),
         `combo-trades:${selectedFutures?.broker_id}:${selectedFutures?.account_id}`, !!selectedFutures,
@@ -214,9 +304,26 @@ export function ComboTicket() {
     const [watchOn, setWatchOn] = useState(false);
     const [watchPrice, setWatchPrice] = useState('');
     const [attempts, setAttempts] = useState(0);
-    const watchRef = useRef({ lastFire: 0, firing: false });
-    // 監控啟動時固定的帳戶（#139）— 每次觸發都用它，不隨之後的選擇改變
-    const watchAccountRef = useRef<Account | undefined>(undefined);
+    const watchRef = useRef({ lastFire: 0, firing: false, dispatched: false }); // dispatched：請求可能已送出、還沒回覆
+    // 按下「啟動監控」時的委託內容；監控只送這一份，停止後清掉。
+    // 帳戶也固定用當時的（#139），之後改選帳戶不影響監控
+    const watchedRef = useRef<WatchedOrder | null>(null);
+    const endWatch = () => {
+        watchedRef.current = null;
+        setWatchOn(false);
+    };
+    // 停止監控並說明原因；已經停了就不重複通知。前一筆可能已送出、還沒回覆時用 sentBody
+    const stopWatch = ({ body, sentBody = body, kind = 'err' }: { body: string; sentBody?: string; kind?: 'info' | 'err' }) => {
+        if (!watchedRef.current) return;
+        endWatch();
+        notify({ kind, title: '🎯 到價監控停止', body: watchRef.current.dispatched ? sentBody : body });
+    };
+    // 使用者要求改內容的當下呼叫：就算還在查詢、之後查詢失敗，啟動監控與按第一下時的那一份都不再送
+    const requestChange = (field: keyof OrderContent) => {
+        confirmedRef.current = null;
+        setArmed(false);
+        if (field in WATCH_FIELD_LABEL) stopWatch(watchChangedMessage(WATCH_FIELD_LABEL[field as keyof typeof WATCH_FIELD_LABEL]));
+    };
     // same account, for display next to the toggle while the watch runs
     const [watchAccount, setWatchAccount] = useState<Account | undefined>(undefined);
     const priv = usePrivacyMode();
@@ -230,19 +337,20 @@ export function ComboTicket() {
         if (!watchOn) return;
         const pin = pinAutoSendMode(state => {
             setWatchPaused(state === 'unknown');
-            if (state === 'changed') {
-                setWatchOn(false);
-                notify({ kind: 'err', title: '🎯 到價監控停止', body: AUTO_SEND_MODE_CHANGED });
-            } else if (state === 'same' && watchHeldRef.current) {
+            if (state === 'changed') stopWatch(WATCH_MODE_CHANGED);
+            else if (state === 'same' && watchHeldRef.current) {
                 setWatchResumed((n) => n + 1);
             }
         });
+        const watched = watchedRef.current;
         watchModeRef.current = pin;
         watchHeldRef.current = false;
         setWatchPaused(pin.state() === 'unknown');
         return () => {
             pin.stop();
             watchModeRef.current = null;
+            // 只清自己那一份：清除之前可能已經重新啟動
+            if (watchedRef.current === watched) watchedRef.current = null;
             setWatchPaused(false);
         };
     }, [watchOn]);
@@ -254,13 +362,31 @@ export function ComboTicket() {
             prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)),
         );
 
-    // 每腳一個 epoch — 快速連按策略/列表時同腳可能有多個解析在途，
-    // 只有最新那筆能落地（否則慢的舊解析會蓋出 A/B 混腳）
-    const legEpochs = useRef([0, 0]);
-    const resolveCode = async (i: number, raw: string) => {
+    // 每腳在途的查詢 — 快速連按策略/列表、或查詢中又改打代碼時，只有最新
+    // 那筆能落地（否則慢的舊查詢會蓋掉新的輸入）；換序時跟著腳一起換
+    const lookups = useRef<({ code: string; tries: number } | null)[]>([null, null]);
+    /** 有一腳已要求換成別的合約，還沒查到；查到之前，腳上還是舊合約 */
+    const legPending = () =>
+        legsRef.current.some((l, i) => l.contract && (lookups.current[i]?.code ?? l.contract.code) !== l.contract.code);
+    const resolveCode = async (i: number, raw: string, delayMs = 0) => {
         const code = raw.trim().toUpperCase();
         if (!code) return;
-        const epoch = ++legEpochs.current[i]!;
+        // 同一個代碼還沒回就再查一次：先查到的就採用，失敗只看最後一次。
+        // 是不是真的再送一次請求由 ensureContract 決定（剛送出的會共用）
+        const current = lookups.current[i];
+        const lookup = current?.code === code ? current : { code, tries: 0 };
+        const attempt = ++lookup.tries;
+        lookups.current[i] = lookup;
+        const land = (patch: Partial<LegState>) => {
+            const at = lookups.current.indexOf(lookup);
+            if (at < 0) return; // 已被較新的查詢或輸入取代
+            lookups.current[at] = null;
+            setLeg(at, patch);
+        };
+        if (delayMs) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            if (!lookups.current.includes(lookup)) return;
+        }
         try {
             let c = await ensureContract(code);
             if (c.security_type !== 'FUT' && c.security_type !== 'OPT') {
@@ -271,54 +397,80 @@ export function ComboTicket() {
             if (/R[12]$/.test(c.code) && c.target_code) {
                 c = await ensureContract(c.target_code);
             }
-            if (epoch !== legEpochs.current[i]) return; // 已被較新解析取代
-            setLeg(i, { contract: c, error: false, input: c.code });
+            land({ contract: c, error: false, input: c.code });
         } catch {
-            if (epoch !== legEpochs.current[i]) return;
-            setLeg(i, { contract: null, error: true });
+            // 留下查不到的那個代碼；留著舊的，離開欄位會把已換掉的合約又查回來
+            if (attempt === lookup.tries) land({ contract: null, error: true, input: code });
         }
     };
-    const resolveLeg = (i: number) => resolveCode(i, legs[i]!.input);
+    const swapLegs = () => {
+        lookups.current.reverse();
+        setLegs((prev) => [prev[1]!, prev[0]!]);
+    };
+    // 按 Enter 或離開欄位都走這裡：正在查的重查同一個代碼（可能是 T 字帶入的，和欄位裡
+    // 的不同），沒在查又還沒有合約才查欄位裡的。沒改字就不會換掉要求的合約；
+    // 真的改了字，onChange 已經清掉正在查的
+    const lookUpLeg = (i: number) => {
+        const leg = legsRef.current[i]!;
+        const pending = lookups.current[i];
+        if (pending) void resolveCode(i, pending.code);
+        else if (!leg.contract) void resolveCode(i, leg.input);
+    };
 
     // 連動 T 字 (issue #1): a click in the 選擇權 T 字 fills the next
     // unlocked leg, alternating — lock a leg to pin it while you pick the
-    // other. Refs avoid re-subscribing the picker on every leg edit.
-    const legsRef = useRef(legs);
-    legsRef.current = legs;
-
-    // 組合商品列表點擊 → 兩腳整組帶入（canonical 序，明確意圖故不看
-    // locked）；解析後走既有 legKey 流程再過一次 server 驗證
-    const comboPick = useComboPick();
-    useEffect(() => {
-        if (!comboPick) return;
-        const [l0, l1] = comboPick.combo.legs;
-        if (!l0 || !l1) return;
-        setLegs([
-            { ...EMPTY_LEG, input: l0.code },
-            { ...EMPTY_LEG, input: l1.code },
-        ]);
-        setArmed(false);
-        void resolveCode(0, l0.code);
-        void resolveCode(1, l1.code);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [comboPick?.seq]);
-    useEffect(() => {
-        if (!linkChain || !optPick) return;
+    // other.
+    const takenPick = useRef(0); // 處理過的那一次點選
+    const takeOptPick = (pick: typeof optPick) => {
+        if (!linkChainRef.current || !pick || pick.seq === takenPick.current) return;
+        takenPick.current = pick.seq;
         const cur = legsRef.current;
         // prefer an empty unlocked leg, else the first unlocked leg
         let target = cur.findIndex((l) => !l.locked && !l.contract);
         if (target < 0) target = cur.findIndex((l) => !l.locked);
         if (target < 0) return; // both locked
-        void resolveCode(target, optPick.code);
         setArmed(false);
+        // 就是這一腳現在的合約：不用重查，萬一查不到反而清掉它
+        if (cur[target]!.contract?.code === pick.code && !lookups.current[target]) return;
+        if ((lookups.current[target]?.code ?? cur[target]!.contract?.code) !== pick.code) requestChange('legs');
+        void resolveCode(target, pick.code);
+    };
+
+    // 組合商品列表點擊 → 兩腳整組帶入（canonical 序，明確意圖故不看
+    // locked）；解析後走既有 legKey 流程再過一次 server 驗證
+    const takenCombo = useRef(0);
+    const takeComboPick = (pick: typeof comboPick) => {
+        if (!pick || pick.seq === takenCombo.current) return;
+        takenCombo.current = pick.seq;
+        const [l0, l1] = pick.combo.legs;
+        if (!l0 || !l1) return;
+        setArmed(false);
+        // 就是現在這一組：不用重查，監控與淨價都不動
+        if (contentRef.current.legs && !changedSince({ legs: contentRef.current.legs }) &&
+            comboPairKey([l0.code, l1.code]) === comboPairKey(legsRef.current.map((l) => l.contract!.code))) return;
+        requestChange('legs');
+        setLegs([
+            { ...EMPTY_LEG, input: l0.code },
+            { ...EMPTY_LEG, input: l1.code },
+        ]);
+        void resolveCode(0, l0.code);
+        void resolveCode(1, l1.code);
+    };
+    const comboPick = useComboPick((pick) => takeComboPick(pick));
+    useEffect(() => {
+        takeComboPick(comboPick);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [comboPick?.seq]);
+    useEffect(() => {
+        takeOptPick(optPick);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [optPick?.seq, linkChain]);
 
     // 兩腳都解析後：canonical 排序（可見的自動換序）＋型別判定。
     // 期貨走 server 驗證並訂閱原生組合報價；選擇權 client 端推導。
-    const legKey = legs
-        .map((l) => `${l.contract?.security_type ?? ''}${l.contract?.code ?? ''}`)
-        .join('|');
+    const legKey = legKeyOf(legs);
+    // 組合判定是不是這兩腳的；換腳後那一次畫面還拿著前一組的結果
+    const settled = resolution?.legKey === legKey;
     // server 說反序的自動換序每組腳只試一次（key 為無序腳對）
     const swapTried = useRef(new Set<string>());
     useEffect(() => {
@@ -344,10 +496,11 @@ export function ComboTicket() {
             }
             if (shape.swapped) {
                 // 換成 canonical 腳序（effect 會因 legKey 變動重跑一次）
-                setLegs((prev) => [prev[1]!, prev[0]!]);
+                swapLegs();
                 return;
             }
             setResolution({
+                legKey,
                 kind: 'opt',
                 combo: null,
                 comboType: shape.comboType,
@@ -358,7 +511,7 @@ export function ComboTicket() {
         // FUT：先本地近月在前，再交給 server 驗 canonical＋家族
         const { swapped } = orderFuturesLegs(a, b);
         if (swapped) {
-            setLegs((prev) => [prev[1]!, prev[0]!]);
+            swapLegs();
             return;
         }
         (async () => {
@@ -369,6 +522,7 @@ export function ComboTicket() {
                 ]);
                 if (stale) return;
                 setResolution({
+                    legKey,
                     kind: 'fut',
                     combo,
                     comboType: combo.combo_type,
@@ -386,7 +540,7 @@ export function ComboTicket() {
                     // — 每組腳只自動換一次，換過還被拒就直接顯示錯誤，
                     // 避免對無解訊息無限 ping-pong
                     swapTried.current.add(pairKey);
-                    setLegs((prev) => [prev[1]!, prev[0]!]);
+                    swapLegs();
                 } else {
                     setComboError(msg);
                 }
@@ -404,35 +558,77 @@ export function ComboTicket() {
         return retainContractQuotes({ security_type: 'FUT', exchange: 'TAIFEX', code: combo.code, target_code: null, combo } as import('../lib/types/contract').ContractBase);
     }, [resolution?.combo]);
 
+    // 兩腳都查到時的 key；還沒齊是空字串
+    const legPair = legs.every((l) => l.contract)
+        ? comboPairKey(legs.map((l) => l.contract!.code))
+        : '';
+    const pickType = legPair && typePick?.pair === legPair ? typePick.type : null;
     // 生效的組合型別：期貨由 server、選擇權由推導、曖昧由使用者選
     const effectiveType: ComboType | null =
         resolution?.comboType ??
         (resolution?.ambiguous ? pickType : null) ??
         null;
     useEffect(() => {
-        // 策略快建帶入的曖昧型別意圖：兩腳（不論順序）與意圖相符就
-        // 直接套用，使用者不用再點一次跨式/轉逆。兩腳先後解析，
-        // 過渡態（只解析一腳）不清 intent — 等兩腳齊了才判斷
-        const codes = legs
-            .map((l) => l.contract?.code)
-            .filter((c): c is string => !!c)
-            .sort();
-        const intent = intentRef.current;
-        if (intent && codes.length === 2) {
-            if (intent.key === codes.join('|')) {
-                setPickType(intent.type);
-            } else {
-                setPickType(null);
-                intentRef.current = null;
-            }
-        } else {
-            setPickType(null);
+        // 換成另一組腳就忘掉選過的型別。兩腳先後查到，只齊一腳時不清，
+        // 等兩腳齊了才判斷
+        if (legPair && typePick?.pair !== legPair) {
+            setTypePick(null);
         }
-        // 換組合後淨價回到自動帶入 — 殘留上一組的手動價會誤導
+        // 換組合後淨價回到自動帶入 — 殘留上一組的手動價會誤導；
+        // 確認的是上一組，一起解除
         setPriceTouched(false);
         setPrice('');
+        setArmed(false);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [legKey]);
+
+    // 跨式↔轉逆：策略按鈕與「型別」按鈕共用。型別不同淨價就不同，手動打的也不
+    // 沿用；第一次選（原本沒有型別）和重按同一個都不清手動打的
+    const changeType = (pair: string, type: ComboType | null) => {
+        const before = typePick?.pair === pair ? typePick.type : null;
+        if (before === type) return;
+        requestChange('comboType');
+        setTypePick(type && { pair, type });
+        if (before) setPriceTouched(false);
+    };
+    // 策略快建的選擇有變、或再按一次策略：帶入兩腳與型別。plan 是 null 表示
+    // 選的內容湊不出兩腳，清空，不留著前一組
+    const applyStrategy = (
+        plan: { codes: [string, string]; intended: ComboType | null } | null,
+        byUser: boolean,
+        delayMs: number,
+    ) => {
+        strategyPending.current = false;
+        const pair = plan ? comboPairKey(plan.codes) : '';
+        strategyPair.current = pair;
+        // 不是使用者在快建裡按的（剛打開的預設、合約清單晚到）只能填空的：
+        // 任何一腳已經有內容或正在查，都不動
+        if (!byUser && legsRef.current.some((l, i) => l.input || l.contract || lookups.current[i])) return;
+        // 已載入的腳看合約，不看還在查的：查到之前能送出的是合約那一組
+        const current = legsRef.current.map((l, i) => l.contract?.code ?? lookups.current[i]?.code ?? '');
+        if (plan && comboPairKey(current) === pair) {
+            // 兩腳相同（跨式↔轉逆、重複按同一個策略）：只換型別，手動淨價保留；
+            // 還在查的換腳撤回，還沒查到的腳再查一次
+            if (legPending()) requestChange('legs');
+            legsRef.current.forEach((l, i) => { if (l.contract) lookups.current[i] = null; });
+            changeType(pair, plan.intended);
+            if (byUser) lookups.current.forEach((lookup, i) => lookup && void resolveCode(i, lookup.code, delayMs));
+            return;
+        }
+        requestChange('legs');
+        setTypePick(plan?.intended ? { pair, type: plan.intended } : null);
+        lookups.current = [null, null];
+        setLegs([
+            { ...EMPTY_LEG, input: plan?.codes[0] ?? '' },
+            { ...EMPTY_LEG, input: plan?.codes[1] ?? '' },
+        ]);
+        plan?.codes.forEach((code, i) => void resolveCode(i, code, delayMs));
+    };
+    // 面板上的兩腳與型別，給策略快建比對要不要亮；兩腳都空白時是空字串
+    const inputPair = comboPairKey(legs.map((l) => l.input));
+    const ticketKey = legs.some((l) => l.input)
+        ? `${inputPair}:${typePick?.pair === inputPair ? typePick.type : ''}`
+        : '';
 
     const nativeQuote = useQuote(resolution?.combo?.code ?? null);
     // 即時原生 L1（雙邊都有掛量才算）— 到價監控只吃這個或合成，
@@ -474,19 +670,31 @@ export function ComboTicket() {
     const decimals = hasOpt ? 1 : 0;
     // autofill price from reference mid until the user edits it
     const [priceTouched, setPriceTouched] = useState(false);
+    // 自動帶入的淨價只對算出它的那組兩腳與型別有效：任一個變了就清掉，等新的
+    // 報價，沒有就留白。換腳的那一次更新，型別還是前一組的，算出來的不能留著，
+    // 所以型別跟著變時要再清一次。要排在帶入的 effect 前面
+    // 換了腳或型別，按過的第一下也不算
     useEffect(() => {
-        if (!priceTouched && refQuote) {
+        if (!priceTouched) setPrice('');
+        setArmed(false);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [legKey, effectiveType]);
+    useEffect(() => {
+        // 換腳後、重新判定前，型別與原生組合報價還是前一組的，不能拿來帶價
+        if (!priceTouched && refQuote && settled) {
             setPrice(((refQuote.bid + refQuote.ask) / 2).toFixed(decimals));
+            setPriceFor({ legs: legKey, type: effectiveType });
         }
-    }, [refQuote?.bid, refQuote?.ask, priceTouched, decimals]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [refQuote?.bid, refQuote?.ask, priceTouched, decimals, legKey, effectiveType, settled]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 組合五檔梯點價 → 直接帶入淨價（比照一般下單面板的點價行為）
-    const picked = usePickedPrice(resolution?.combo?.code ?? null);
+    const picked = usePickedPrice(resolution?.combo?.code ?? null, { onPick: () => requestChange('price') });
     useEffect(() => {
-        if (!picked) return;
+        if (!picked || !settled) return; // 還是前一組的梯點價
+        requestChange('price');
         setPriceTouched(true);
         setPrice(String(picked.price));
-        setArmed(false);
+        setPriceFor({ legs: legKey, type: effectiveType });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [picked?.seq]);
 
@@ -514,6 +722,7 @@ export function ComboTicket() {
         const onAction = (e: Event) => {
             const a = (e as CustomEvent).detail?.action;
             if (a === 'Buy' || a === 'Sell') {
+                if (a !== contentRef.current.action) requestChange('action');
                 setAction(a);
                 setArmed(false);
             }
@@ -550,18 +759,49 @@ export function ComboTicket() {
                   : null,
     });
 
+    const content: OrderContent = {
+        // 組合還沒判定完（或還是前一組的）就不算數，和任何一份都不相同
+        legs: settled ? legKey : '',
+        comboType: effectiveType,
+        action,
+        quantity: qty,
+        target: watchPrice,
+        orderType,
+        price: priceTouched ? price : null,
+    };
+    const contentRef = useRef(content);
+    contentRef.current = content;
+    // 能不能送的唯一判斷：手動第二下、監控首次觸發與重試、兩邊送出前的 beforeDispatch 都用它。
+    // 回傳現在的內容和記下的那一份哪裡不同；已要求換腳、還沒查到也算不同
+    const changedSince = (then: Partial<OrderContent>): keyof OrderContent | undefined => {
+        if (!then.legs || legPending() || legKeyOf(legsRef.current) !== then.legs) return 'legs';
+        const now = contentRef.current;
+        return (Object.keys(then) as (keyof OrderContent)[]).find((k) => now[k] !== then[k]);
+    };
+    const watchChanged = (w: WatchedOrder) => {
+        const field = changedSince(w.content) as keyof typeof WATCH_FIELD_LABEL | undefined;
+        return field && WATCH_FIELD_LABEL[field];
+    };
+
     // watcher: buy when the ASK drops to target; sell when the BID rises.
     // 只認即時資料（原生簿或合成）— 快照殘值絕不當觸發依據
     useEffect(() => {
-        if (!watchOn || !watchQuote || !ready) return;
-        const target = Number(watchPrice);
-        if (!Number.isFinite(target)) return;
+        const watched = watchedRef.current;
+        if (!watchOn || !watched) return;
+        const mode = watchModeRef.current;
+        if (!mode || mode.state() === 'changed' || strategyPending.current) return;
+        // 一定要在判斷到價之前
+        const changed = watchChanged(watched);
+        if (changed) {
+            stopWatch(watchChangedMessage(changed));
+            return;
+        }
+        if (!watchQuote || !ready) return;
+        const { target } = watched;
         const hit =
-            action === 'Buy'
+            watched.action === 'Buy'
                 ? watchQuote.ask <= target
                 : watchQuote.bid >= target;
-        const mode = watchModeRef.current;
-        if (!mode || mode.state() === 'changed') return;
         if (mode.state() === 'unknown') {
             // 不算一次嘗試；問一次 /info，確認後再判斷
             watchHeldRef.current = hit;
@@ -573,57 +813,62 @@ export function ComboTicket() {
         const w = watchRef.current;
         if (w.firing || Date.now() - w.lastFire < COOLDOWN_MS) return;
         if (attempts >= MAX_ATTEMPTS) {
-            setWatchOn(false);
-            notify({
-                kind: 'info',
-                title: '🎯 到價監控停止',
-                body: `已達 ${MAX_ATTEMPTS} 次嘗試上限，請確認成交狀況`,
-            });
+            stopWatch({ body: `已達 ${MAX_ATTEMPTS} 次嘗試上限。請${CHECK_POSITIONS}`, kind: 'info' });
             return;
         }
-        const watchAccount = usableCapturedAccount(watchAccountRef.current);
-        if (!watchAccount) {
-            setWatchOn(false);
-            notify({
-                kind: 'err',
-                title: '🎯 到價監控停止',
-                body: '監控啟動時的帳戶已不可用，未送單',
-            });
+        if (!usableCapturedAccount(watched.account)) {
+            stopWatch({ body: '監控啟動時的帳戶已不可用，未送單' });
             return;
         }
         // 共用風控（#150）：Kill Switch／單筆上限／當日虧損上限，被擋就停監控
-        const blocked = checkOrderAllowed(qty);
+        const blocked = checkOrderAllowed(watched.quantity);
         if (blocked) {
-            setWatchOn(false);
-            notify({
-                kind: 'err',
-                title: '🎯 到價監控停止',
-                body: `風控阻擋：${blocked}，未送單`,
-            });
+            stopWatch({ body: `風控阻擋：${blocked}，未送單` });
             return;
         }
         w.firing = true;
         w.lastFire = Date.now();
         setAttempts((a) => a + 1);
         (async () => {
+            let stopped = false;
+            let undecided = false;
             try {
-                const trade = await placeComboOrder(buildOrderCombo(), {
-                    action,
+                const trade = await placeComboOrder(watched.combo, {
+                    action: watched.action,
                     price: target,
-                    quantity: qty,
+                    quantity: watched.quantity,
                     price_type: 'LMT',
                     order_type: 'IOC',
                     octype: 'Auto',
-                }, watchAccount, { beforeDispatch: () => {
+                }, watched.account, { beforeDispatch: () => {
                     if (mode.state() !== 'same') throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+                    // 快建剛按下，還不知道會不會換腳：這次不送，也還不能說內容已變更
+                    undecided = strategyPending.current;
+                    if (undecided) throw notSent(ORDER_INPUT_CHANGED_MESSAGE);
+                    // 送出前最後一次比對：監控已停止或內容不同就不送
+                    const changedNow = watchedRef.current === watched ? watchChanged(watched) : undefined;
+                    if (changedNow) stopWatch(watchChangedMessage(changedNow));
+                    stopped = watchedRef.current !== watched;
+                    if (stopped) throw notSent(ORDER_INPUT_CHANGED_MESSAGE);
+                    w.dispatched = true;
                 } });
                 notify({
                     kind: 'ok',
                     title: `🎯 到價觸發第 ${attempts + 1} 次`,
-                    body: `${action === 'Buy' ? '買進' : '賣出'}組合（${dirSummary}）${qty} @ ${target}（${orderStatusWithNumber(trade)}）— 請確認成交，避免重複下單`,
+                    body: `${watched.action === 'Buy' ? '買進' : '賣出'}組合（${watched.dirSummary}）${watched.quantity} @ ${target}（${orderStatusWithNumber(trade)}）。請${CHECK_POSITIONS}`,
                 });
                 // Active reports update normal orders; combo state can be reconciled manually.
             } catch (e) {
+                // 監控已停止，這筆沒有送出（原因已通知）
+                if (stopped) return;
+                // 沒有送出，不算一次嘗試；確定沒換腳就馬上重新判斷，換了的話監控已經停止
+                if (undecided) {
+                    if (watchedRef.current !== watched) return;
+                    w.lastFire = 0;
+                    setAttempts((a) => Math.max(0, a - 1));
+                    setWatchResumed((n) => n + 1);
+                    return;
+                }
                 // 送出前模式變成未知或換了：沒有送出，不算一次嘗試（原因已顯示在面板或停止通知）
                 if (mode.state() !== 'same' && (e as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) {
                     watchRef.current.lastFire = 0;
@@ -633,36 +878,44 @@ export function ComboTicket() {
                 }
                 // 結果不確定：停止到價監看，避免下一個報價再觸發一次（可能重複下單）；
                 // 金鑰沒有交易權限（403）也停止：之後每次觸發都會被擋
-                if (reportOrderError('組合單到價下單', e, notify) === 'unknown' || isNoTradePermissionError(e)) setWatchOn(false);
+                if (reportComboError('組合單到價下單', e, watchedRef.current !== null) === 'unknown' || isNoTradePermissionError(e)) endWatch();
             } finally {
-                watchRef.current.firing = false;
+                w.firing = false;
+                w.dispatched = false;
             }
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [watchQuote?.bid, watchQuote?.ask, watchOn, watchPrice, action, qty, ready, attempts, watchResumed]);
+    }, [watchQuote?.bid, watchQuote?.ask, watchOn, legKey, effectiveType, action, qty, watchPrice, ready, attempts, watchResumed]);
 
-    // disarm the watcher when the combo changes
-    useEffect(() => {
-        setWatchOn(false);
-        setAttempts(0);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [legKey, effectiveType]);
-
-    // 使用者選的內容（自動帶入的淨價不算）：等 /info 期間改了就不送
-    const inputKey = [legKey, effectiveType, action, qty, orderType, priceTouched ? price : ''].join('|');
-    const inputKeyRef = useRef(inputKey);
-    inputKeyRef.current = inputKey;
+    // 畫面上的帳戶與環境；環境未知時用最後確認過的，和送出前詢問環境的規則相同
+    const shownPlace: ShownOrderPlace = { account: selectedFutures, base: getApiBase(), simulation: simulation ?? lastConfirmedMode() };
+    // 畫面顯示過別的帳戶或環境、又換回來也算換過；shownPlace 比的是現在的值。畫面沒更新前就換回的，兩個都看不到
+    const captureArmed = useOrderContext({ security_type: 'FUT', exchange: 'TAIFEX', code: legKey, target_code: null }, `${selectedFuturesKey}:${simulation}`);
+    const isArmedCurrent = useRef<() => boolean>(() => false);
     const execute = async () => {
         if (!armed) {
+            isArmedCurrent.current = captureArmed();
+            confirmedPlaceRef.current = shownPlace;
+            confirmedRef.current = pickFields(content, MANUAL_FIELDS);
             setArmed(true);
             return;
         }
         setArmed(false);
+        const confirmed = confirmedRef.current;
+        // 第二下和送出前都要還是按第一下時的那一份。自動帶入的淨價跟著報價更新不算改，
+        // 第二下照按鈕寫的送，但要是為這兩腳、這個型別算的
+        const inputChanged = () => !confirmed || confirmedRef.current !== confirmed || strategyPending.current || !!changedSince(confirmed);
+        const priceFits = priceFor.legs === legKey &&
+            (priceFor.type === effectiveType || (priceTouched && priceFor.type === null));
+        if (inputChanged() || !isArmedCurrent.current() || !isShownPlaceCurrent(confirmedPlaceRef.current, 'F') || (price && !priceFits)) {
+            reportComboError('組合單', notSent(legPending() ? LEGS_PENDING_MESSAGE : ORDER_INPUT_CHANGED_MESSAGE));
+            return;
+        }
         if (!ready) return;
         // 淨價可為 0 或負，但空白/非數字不可默默變 0 — LMT 0 在多數
         // 組合是會成交的價位
-        const p = Number(price);
-        if (!price.trim() || !Number.isFinite(p)) {
+        const p = parseNetPrice(price);
+        if (p === null) {
             notify({
                 kind: 'err',
                 title: '組合單未送出',
@@ -684,7 +937,7 @@ export function ComboTicket() {
             const comboAccountOf = pressedAccount('F');
             await ensureServerMode(sameServerMode);
             const comboAccount = comboAccountOf();
-            if (inputKeyRef.current !== inputKey) throw Object.assign(new Error(ORDER_INPUT_CHANGED_MESSAGE), { mutationNotStarted: true as const });
+            if (inputChanged()) throw notSent(ORDER_INPUT_CHANGED_MESSAGE);
             if (!comboAccount) throw new Error('缺少有效的期貨下單帳戶');
             const trade = await placeComboOrder(buildOrderCombo(), {
                 action,
@@ -695,6 +948,7 @@ export function ComboTicket() {
                 octype: 'Auto',
             }, comboAccount, { beforeDispatch: () => {
                 if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+                if (inputChanged()) throw notSent(ORDER_INPUT_CHANGED_MESSAGE);
             } });
             notify({
                 kind: 'ok',
@@ -703,7 +957,7 @@ export function ComboTicket() {
             });
             // Active reports update normal orders; combo state can be reconciled manually.
         } catch (e) {
-            reportOrderError('組合單', e, notify);
+            reportComboError('組合單', e);
         } finally {
             setBusy(false);
         }
@@ -741,7 +995,11 @@ export function ComboTicket() {
                 <button
                     className={styles.iconToggle[sbOpen ? 'on' : 'off']}
                     title='選擇權策略快建：選策略與履約價，兩腳自動帶入'
-                    onClick={() => setSbOpen((v) => !v)}
+                    onClick={() => {
+                        setSbOpen((v) => !v);
+                        setStrategy('vertical');
+                        strategyPending.current = false;
+                    }}
                     style={{ width: 'auto', padding: '2px 8px', gap: '4px' }}
                 >
                     <Zap size={11} /> 策略快建
@@ -749,7 +1007,12 @@ export function ComboTicket() {
                 <button
                     className={styles.iconToggle[linkChain ? 'on' : 'off']}
                     title='連動選擇權 T 字：點 T 字報價自動填入未鎖定的腳'
-                    onClick={() => setLinkChain((v) => !v)}
+                    onClick={() => {
+                        linkChainRef.current = !linkChain;
+                        setLinkChain(!linkChain);
+                        takenPick.current = 0; // 打開時帶入最近點的那一個
+                        takeOptPick(optPick);
+                    }}
                     style={{ width: 'auto', padding: '2px 8px', gap: '4px' }}
                 >
                     <Link2 size={11} /> 連動 T 字
@@ -762,19 +1025,11 @@ export function ComboTicket() {
             </div>
             {sbOpen && (
                 <OptionStrategyBuilder
-                    onBuild={(codes, intended) => {
-                        intentRef.current = {
-                            key: [...codes].sort().join('|'),
-                            type: intended,
-                        };
-                        setLegs([
-                            { ...EMPTY_LEG, input: codes[0] },
-                            { ...EMPTY_LEG, input: codes[1] },
-                        ]);
-                        setArmed(false);
-                        void resolveCode(0, codes[0]);
-                        void resolveCode(1, codes[1]);
-                    }}
+                    strategy={strategy}
+                    onStrategy={setStrategy}
+                    ticketKey={ticketKey}
+                    onChoose={() => { strategyPending.current = true; }}
+                    onBuild={applyStrategy}
                 />
             )}
             <div className={css.section}>
@@ -807,10 +1062,15 @@ export function ComboTicket() {
                                 className={styles.numInput}
                                 placeholder='代碼 如 TXFF6 / TX417000C6'
                                 value={leg.input}
+                                aria-invalid={leg.error}
                                 style={leg.error ? { borderColor: vars.color.danger } : undefined}
-                                onChange={(e) => setLeg(i, { input: e.target.value, contract: null })}
-                                onKeyDown={(e) => e.key === 'Enter' && resolveLeg(i)}
-                                onBlur={() => resolveLeg(i)}
+                                onChange={(e) => {
+                                    lookups.current[i] = null; // 還在查的是改之前的內容
+                                    requestChange('legs');
+                                    setLeg(i, { input: e.target.value, contract: null, error: false });
+                                }}
+                                onKeyDown={(e) => e.key === 'Enter' && lookUpLeg(i)}
+                                onBlur={() => lookUpLeg(i)}
                             />
                             {linkChain && (
                                 <button
@@ -847,9 +1107,14 @@ export function ComboTicket() {
                             <button
                                 key={t}
                                 className={styles.seg[pickType === t ? 'on' : 'off']}
+                                aria-pressed={pickType === t}
                                 onClick={() => {
-                                    setPickType(t);
+                                    changeType(legPair, t);
                                     setArmed(false);
+                                    // 策略按鈕跟著改，之後換履約價才不會又變回原本的型別
+                                    if (strategyPair.current === legPair && (strategy === 'straddle' || strategy === 'convrev')) {
+                                        setStrategy(t === 'Straddle' ? 'straddle' : 'convrev');
+                                    }
                                 }}
                             >
                                 {COMBO_TYPE_LABEL[t]}
@@ -907,6 +1172,7 @@ export function ComboTicket() {
                             key={a}
                             className={styles.seg[action === a ? 'on' : 'off']}
                             onClick={() => {
+                                if (a !== action) requestChange('action');
                                 setAction(a);
                                 setArmed(false);
                             }}
@@ -943,9 +1209,10 @@ export function ComboTicket() {
                     value={price}
                     inputMode='decimal'
                     onChange={(e) => {
+                        requestChange('price');
                         setPriceTouched(true);
                         setPrice(e.target.value);
-                        setArmed(false);
+                        setPriceFor({ legs: legKey, type: effectiveType });
                     }}
                 />
                 <span className={styles.fieldLabel}>量</span>
@@ -955,7 +1222,9 @@ export function ComboTicket() {
                     inputMode='numeric'
                     onChange={(e) => {
                         const v = Number(e.target.value);
-                        if (Number.isInteger(v) && v >= 1) setQty(v);
+                        if (!Number.isInteger(v) || v < 1) return;
+                        if (v !== qty) requestChange('quantity');
+                        setQty(v);
                     }}
                 />
             </div>
@@ -968,6 +1237,7 @@ export function ComboTicket() {
                             key={ot}
                             className={styles.seg[orderType === ot ? 'on' : 'off']}
                             onClick={() => {
+                                if (ot !== orderType) requestChange('orderType');
                                 setOrderType(ot);
                                 setArmed(false);
                             }}
@@ -1021,7 +1291,18 @@ export function ComboTicket() {
                     onClick={() => {
                         setAttempts(0);
                         if (watchOn) {
-                            setWatchOn(false);
+                            // 使用者自己停的不用說明，除非前一筆可能已送出
+                            if (watchRef.current.dispatched) stopWatch({ body: `已停止監控；前一筆可能已送出。請${CHECK_POSITIONS}`, kind: 'info' });
+                            else endWatch();
+                            return;
+                        }
+                        const target = parseNetPrice(watchPrice);
+                        if (target === null) {
+                            notify({ kind: 'err', title: '到價監控未啟動', body: '請輸入有效的目標淨價（可為 0 或負值）' });
+                            return;
+                        }
+                        if (strategyPending.current || changedSince(content)) {
+                            notify({ kind: 'err', title: '到價監控未啟動', body: '兩腳合約還在查詢；查到後請再啟動' });
                             return;
                         }
                         const account = captureSelectedAccount('F');
@@ -1034,7 +1315,15 @@ export function ComboTicket() {
                             notify({ kind: 'err', title: '到價監控未啟動', body: `風控阻擋：${blocked}` });
                             return;
                         }
-                        watchAccountRef.current = account;
+                        watchedRef.current = {
+                            content: pickFields(content, WATCH_FIELDS),
+                            combo: buildOrderCombo(),
+                            action,
+                            quantity: qty,
+                            target,
+                            account,
+                            dirSummary,
+                        };
                         setWatchAccount(account);
                         setWatchOn(true);
                     }}
