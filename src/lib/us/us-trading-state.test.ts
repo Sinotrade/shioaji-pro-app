@@ -225,10 +225,73 @@ describe('美股委託查詢期間收到本機操作回應', () => {
         expect(m.trades).toHaveBeenCalledTimes(2);
     });
 
-    it('減量和改價重下與已排隊的查詢共用補查，已取消量不退回', async () => {
+    it.each([
+        { queued: false, times: [50, 400] },
+        { queued: true, times: [0, 20, 405] },
+    ])('彙總成交後的補查不被較早的查詢取代（排隊 $queued）', async ({ queued, times }) => {
+        const aggregate = (quantity: string) => row({ status: 'PartFilled', deal_quantity: quantity,
+            deals: [{ seq: '1', ts: 0, price: '173', quantity }] });
+        us.resetUsTradingStateForTest({ trades: [aggregate('1')] });
+        const start = Date.now();
+        const reads: number[] = [];
+        m.trades.mockImplementation(() => {
+            const elapsed = Date.now() - start;
+            reads.push(elapsed);
+            const snapshot = aggregate(elapsed < 200 ? '1' : '1.5');
+            return new Promise(resolve => setTimeout(() => resolve([snapshot]), 20));
+        });
+        if (queued) {
+            void us.refreshUsAccount(H);
+            void us.refreshUsAccount(H);
+            await vi.advanceTimersByTimeAsync(5);
+        }
+        m.onEvent!(normalizeOrderEvent(fx.deal));
+        if (!queued) {
+            await vi.advanceTimersByTimeAsync(50);
+            void us.refreshUsTrades();
+        }
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(reads).toEqual(times);
+        expect(us.getUsTradingState().trades[0]?.status.deal_quantity).toBe('1.5');
+    });
+
+    it('補查到期時同戶還在讀取，排隊後仍保護回報且不會再查', async () => {
+        m.trades.mockResolvedValueOnce([]).mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve([]), 500)))
+            .mockResolvedValue([]);
+        const read = us.refreshUsAccount(H);
+        us.observeUsTrade(row(), H);
+        m.onEvent!(normalizeOrderEvent(fx.orderNew));
+        await read;
+        const early = us.refreshUsAccount(H);
+        await vi.advanceTimersByTimeAsync(400);
+        expect(m.trades).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(4600);
+        await early;
+        expect(m.trades).toHaveBeenCalledTimes(3);
+        expect(ids()).toEqual([row().order.id]);
+        await us.refreshUsAccount(H);
+        expect(ids()).toEqual([]);
+    });
+
+    it('別筆送單觸發的補查不能讓拒單退回待送，後續更新仍採用伺服器結果', async () => {
+        const pending = row({ status: 'PendingSubmit' });
+        us.resetUsTradingStateForTest({ trades: [pending] });
+        m.trades.mockResolvedValue([pending, other]);
+        const read = us.refreshUsAccount(H);
+        m.onEvent!({ ...normalizeOrderEvent(fx.orderNewFailed), id: pending.order.id });
+        us.observeUsTrade(other, H);
+        await read;
+        expect(us.getUsTradingState().trades[0]?.status.status).toBe('Failed');
+        await vi.advanceTimersByTimeAsync(400);
+        expect(us.getUsTradingState().trades[0]?.status.status).toBe('Failed');
+        await us.refreshUsAccount(H);
+        expect(us.getUsTradingState().trades[0]?.status.status).toBe('PendingSubmit');
+    });
+
+    it('減量和改價重下後，排隊查詢與延遲補查都不倒退已取消量', async () => {
         const reduced = row({ cancel_quantity: '50' });
         us.resetUsTradingStateForTest({ trades: [reduced] });
-        m.trades.mockResolvedValueOnce([row()]).mockResolvedValueOnce([row({ status: 'Cancelled', cancel_quantity: '200' }), other]);
+        m.trades.mockResolvedValueOnce([row()]).mockResolvedValue([row({ status: 'Cancelled', cancel_quantity: '200' }), other]);
         const read = us.refreshUsAccount(H);
         us.observeUsTrade(reduced, H);
         us.observeUsTrade(other, H);
@@ -238,9 +301,9 @@ describe('美股委託查詢期間收到本機操作回應', () => {
         try {
             await Promise.all([read, queued]);
             await vi.advanceTimersByTimeAsync(1000);
-            expect(seen).toEqual(['50', '200']);
+            expect(seen).toEqual(['50', '200', '200']);
             expect(ids()).toEqual([row().order.id, 'other']);
-            expect(m.trades).toHaveBeenCalledTimes(2);
+            expect(m.trades).toHaveBeenCalledTimes(3);
         } finally { stop(); }
     });
 

@@ -254,6 +254,9 @@ function keepMonotonic(merged: AccountedUsTrade[], account: Account, ids?: Reado
         const dealAhead = decCompare(dealCur, dealSnap) > 0;
         const cancelAhead = decCompare(cancelCur, cancelSnap) > 0;
         if (!dealAhead && !cancelAhead) {
+            // 補查可能還沒反映拒單。只保護已確認的拒單，仍採用新的終態與成交。
+            if (ids && (cur.status.status === 'Failed' || cur.status.status === 'Inactive') && !isResultUnknown(cur)
+                && !TERMINAL.has(t.status.status) && !decIsPositive(dealSnap) && !decIsPositive(cancelSnap)) return cur;
             // 同一筆委託的回應已成立，較早的待送快照不能把它退回待送。
             if (ids && cur.status.status === 'Submitted' && ['PendingSubmit', 'PreSubmitted'].includes(t.status.status)) return cur;
             return t;
@@ -296,12 +299,9 @@ export function refreshUsAccount(account: Account): Promise<void> {
     const version = getServerModeVersion();
     const query = { reports: [] as OrderEventReport[], answered: new Set<string>() };
     duringQuery.set(k, query);
-    // 已排隊的下一輪也能完成補查，不另外發送。只保護這一輪，不累積歷史回報。
+    // 提前更新時上游可能還沒入帳。沿用受保護的編號，等計時器到期後的查詢才清掉。
     const pending = refetchTimers.get(k);
-    if (pending) {
-        clearTimeout(pending.timer);
-        refetchTimers.delete(k);
-    }
+    if (pending?.due) refetchTimers.delete(k);
     const current = () => version === getServerModeVersion() && base === getApiBase() && isCurrentAccount(account);
     const startedAt = Date.now();
     const run = fetchUsTrades(account, true).then(rows => {
@@ -392,7 +392,7 @@ async function dealUnhealthyAccounts(accounts: Account[]): Promise<Set<string>> 
 }
 
 // 回報對不上 → 該帳戶延遲 400ms 重查一次（合併短時間內的多筆）
-const refetchTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; current: () => boolean; reportIds: Set<string> }>();
+const refetchTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; due: boolean; current: () => boolean; reportIds: Set<string> }>();
 function scheduleAccountRefetch(account: Account, reports: OrderEventReport[] = []) {
     const k = keyOf(account);
     const base = getApiBase();
@@ -402,10 +402,17 @@ function scheduleAccountRefetch(account: Account, reports: OrderEventReport[] = 
     if (!pending?.current()) {
         if (pending) clearTimeout(pending.timer);
         const timer = setTimeout(() => {
+            const scheduled = refetchTimers.get(k);
+            if (!scheduled || scheduled !== pending) return;
             if (!current() || !serverReadsReady()) { refetchTimers.delete(k); return; }
-            void refreshUsAccount(account).catch(() => undefined); // 查詢失敗已在上面提示
+            // 同戶仍有查詢時，補查會排隊，保護延續到排隊的查詢真正開始。
+            scheduled.due = true;
+            void refreshUsAccount(account).catch(() => undefined).finally(() => {
+                // 排隊期間伺服器停止，查詢未啟動時也要清掉已到期的計時器。
+                if (refetchTimers.get(k) === scheduled) refetchTimers.delete(k);
+            });
         }, 400);
-        pending = { timer, current, reportIds: new Set() };
+        pending = { timer, due: false, current, reportIds: new Set() };
         refetchTimers.set(k, pending);
     }
     // 補查仍可能落後於已收到的回報。保留對應列和累計量，不重播第二次成交。
