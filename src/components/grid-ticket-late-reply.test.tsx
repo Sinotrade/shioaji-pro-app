@@ -348,7 +348,7 @@ describe.each([['有委託編號', 'late99'], ['沒有委託編號', undefined]]
             ['列表寫連續月與實際月份', { code: 'TXFR1', target_code: 'TXFA7' }],
             ['列表只寫連續月', { code: 'TXFR1' }],
             ['列表寫實際月份', { code: 'TXFA7' }],
-        ])('%s：停一次，怎麼重新啟動都不重送那一檔，也不刪它', async (_listed, code) => {
+        ])('%s：停一次，怎麼重新啟動都不重送那一檔，也不刪它', async (_listed, code: { code: string; target_code?: string } | undefined) => {
             await sendFirst(from);
             await show(to);
             await follow();
@@ -365,7 +365,9 @@ describe.each([['有委託編號', 'late99'], ['沒有委託編號', undefined]]
             expect(at99()).toHaveLength(1);
             expect(m.cancel).not.toHaveBeenCalled();
             // 找不到的那一筆核對前整個不補；其他情況只少那一檔
-            expect(sent).toHaveLength(orderId && !code ? 1 : 5);
+            // 認不出是那一筆也算找不到：送的是 TXFA7，列表只寫 TXFR1
+            const unmatched = !code || (from === A7 && code.code === 'TXFR1' && !('target_code' in code));
+            expect(sent).toHaveLength(orderId && unmatched ? 1 : 5);
         });
     });
 });
@@ -381,6 +383,7 @@ it('列表上還是空白佔位的不明委託：那一檔不重送', async () =
     expect(at99()).toHaveLength(1);
 });
 
+const LOST = '有 1 筆本面板送出的委託在委託列表找不到或無法確認是哪一筆、是否有效，沒有再補單。請到委託面板按「更新」核對並刪單；仍無法確認時，這個時段不能再用跟隨';
 describe('自動刪單只刪確定的', () => {
     it('別的環境的舊回覆帶著相同編號：不刪目前環境的那一張，也不停；切回去仍不重送', async () => {
         await sendFirst(TMF);
@@ -429,7 +432,6 @@ describe('自動刪單只刪確定的', () => {
 
     it.each([
         ['列表用另一個代碼', R1, A7, { code: 'TXFR1', target_code: 'TXFA7' }],
-        ['列表只寫連續月，送出時是實際月', A7, R1, { code: 'TXFR1' }],
         ['不知道實際月份', UNRESOLVED, UNRESOLVED, { code: 'TXFA7' }],
     ])('%s：價格移開後不刪也不補，停下說明', async (_what, from, to, code) => {
         await sendFirst(from);
@@ -445,10 +447,23 @@ describe('自動刪單只刪確定的', () => {
         expect(stops()).toEqual(['有 1 筆本面板送出的委託無法確認是目前的合約或環境，沒有自動刪除，也沒有再補單。請到委託面板核對並刪單，再重新啟動']);
     });
 
+    it('送出時是實際月，列表只寫連續月：算找不到，價格移開後不刪也不補', async () => {
+        await sendFirst(A7);
+        rows.push(row({ id: 'late99', price: 99, code: 'TXFR1' }));
+        await fail('late99');
+        m.close = '110';
+        await show(R1);
+        await follow();
+        await wait(20_000);
+        expect(m.cancel).not.toHaveBeenCalled();
+        expect(sent).toHaveLength(1);
+        expect(stops()).toEqual([LOST]);
+    });
+
     it.each([
-        ['在實際月面板列成連續月', R1, A7, { code: 'TXFR1', target_code: 'TXFA7' }],
-        ['在連續月面板只列連續月，送出時是實際月', A7, R1, { code: 'TXFR1' }],
-    ])('全撤不刪列表用另一個代碼的，說出還有一筆：%s', async (_what, from, to, code) => {
+        ['在實際月面板列成連續月', R1, A7, { code: 'TXFR1', target_code: 'TXFA7' }, '在列表上是另一個合約代碼'],
+        ['在連續月面板只列連續月，送出時是實際月', A7, R1, { code: 'TXFR1' }, '在委託列表找不到或無法確認是哪一筆'],
+    ])('全撤不刪列表用另一個代碼的，說出還有一筆：%s', async (_what, from, to, code, said) => {
         await sendFirst(from);
         await show(to);
         rows.push(row({ id: 'late99', price: 99, ...code }));
@@ -456,7 +471,7 @@ describe('自動刪單只刪確定的', () => {
         await show(to);
         await click('全撤');
         expect(m.cancelMany).not.toHaveBeenCalled();
-        expect(notices().at(-1)).toEqual({ title: '鋪單沒有全部撤完', body: '1 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除。請到委託面板按「更新」核對並刪單。' });
+        expect(notices().at(-1)).toEqual({ title: '鋪單沒有全部撤完', body: `1 筆本面板送出的委託${said}，沒有刪除。請到委託面板按「更新」核對並刪單。` });
     });
 });
 
@@ -526,15 +541,15 @@ describe('編號相同、但只是可能的那一列（只寫連續月）', () =
         await show(A7);
     };
 
-    it.each([['在場', {}], ['已取消', { status: 'Cancelled' }], ['已成交', { status: 'Filled' }]])('%s：原本那一檔仍待核對，不重送；全撤說還有一筆', async (_what, over) => {
+    it.each([['在場', {}], ['已取消', { status: 'Cancelled' }], ['已成交', { status: 'Filled' }]])('%s：原本那一筆仍算找不到，整個不補；全撤說還有一筆', async (_what, over) => {
         await start(over);
         await follow();
         await wait(40_000);
-        expect(at99()).toHaveLength(1);
+        expect(sent).toHaveLength(1);
         expect(m.cancel).not.toHaveBeenCalled();
         await click('全撤');
         expect(m.cancelMany.mock.calls.flatMap(c => c[0])).not.toContain('late99');
-        expect(notices().at(-1)).toMatchObject({ title: '鋪單沒有全部撤完', body: expect.stringContaining('1 筆本面板送出的委託在列表上是另一個合約代碼') });
+        expect(notices().at(-1)).toMatchObject({ title: '鋪單沒有全部撤完', body: expect.stringContaining('1 筆本面板送出的委託在委託列表找不到') });
     });
 
     it('面板換成另一個月份：那一列照樣擋自己的價位，不算這個月份送出的', async () => {
@@ -580,7 +595,7 @@ describe('編號相同、但只是可能的那一列（只寫連續月）', () =
 
 describe.each([
     ['另一個代碼', { code: 'TXFR1', target_code: 'TXFA7' }, '1 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除。'],
-    ['另一個代碼、不知道月份', { code: 'TXFR1' }, '1 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除。'],
+    ['另一個代碼、不知道月份', { code: 'TXFR1' }, '1 筆本面板送出的委託在委託列表找不到或無法確認是哪一筆，沒有刪除。'],
     ['同一個代碼', { code: 'TXFA7' }, '1 筆本面板送出的委託還沒有確定的狀態，沒有刪除。'],
 ])('自己的單仍是空白佔位，%s', (_what, code, said) => {
     it.each([false, true])('全撤不刪它，但說出還有一筆（另有可刪的單：%s）', async other => {
@@ -596,7 +611,7 @@ describe.each([
         expect(btn('全撤').props.disabled).toBe(false);
         await click('全撤');
         expect(at99()).toHaveLength(1);
-        expect(m.cancelMany.mock.calls.flatMap(c => c[0])).toEqual(other ? ['id1', 'id2', 'id3', 'id4'] : []);
+        expect(m.cancelMany.mock.calls.flatMap(c => c[0])).toEqual(other && !said.includes('找不到') ? ['id1', 'id2', 'id3', 'id4'] : []);
         expect(notices().at(-1)).toEqual({ title: '鋪單沒有全部撤完', body: expect.stringContaining(said) });
     });
 });
