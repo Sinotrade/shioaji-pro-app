@@ -17,6 +17,7 @@ import { useDisplayBook } from '../hooks/use-display-book';
 import { Crosshair, Link2, Lock, Unlock, Zap } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
+import { useOrderContext } from '../hooks/use-order-context';
 import { useQuery } from '../hooks/use-query';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { useAccounts } from '../lib/account-store';
@@ -573,9 +574,11 @@ export function ComboTicket() {
         if (legPair && typePick?.pair !== legPair) {
             setTypePick(null);
         }
-        // 換組合後淨價回到自動帶入 — 殘留上一組的手動價會誤導
+        // 換組合後淨價回到自動帶入 — 殘留上一組的手動價會誤導；
+        // 確認的是上一組，一起解除
         setPriceTouched(false);
         setPrice('');
+        setArmed(false);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [legKey]);
 
@@ -886,8 +889,12 @@ export function ComboTicket() {
 
     // 畫面上的帳戶與環境；環境未知時用最後確認過的，和送出前詢問環境的規則相同
     const shownPlace: ShownOrderPlace = { account: selectedFutures, base: getApiBase(), simulation: simulation ?? lastConfirmedMode() };
+    // 畫面顯示過別的帳戶或環境、又換回來也算換過；shownPlace 比的是現在的值。畫面沒更新前就換回的，兩個都看不到
+    const captureArmed = useOrderContext({ security_type: 'FUT', exchange: 'TAIFEX', code: legKey, target_code: null }, `${selectedFuturesKey}:${simulation}`);
+    const isArmedCurrent = useRef<() => boolean>(() => false);
     const execute = async () => {
         if (!armed) {
+            isArmedCurrent.current = captureArmed();
             confirmedPlaceRef.current = shownPlace;
             confirmedRef.current = pickFields(content, MANUAL_FIELDS);
             setArmed(true);
@@ -900,7 +907,7 @@ export function ComboTicket() {
         const inputChanged = () => !confirmed || confirmedRef.current !== confirmed || strategyPending.current || !!changedSince(confirmed);
         const priceFits = priceFor.legs === legKey &&
             (priceFor.type === effectiveType || (priceTouched && priceFor.type === null));
-        if (inputChanged() || !isShownPlaceCurrent(confirmedPlaceRef.current, 'F') || (price && !priceFits)) {
+        if (inputChanged() || !isArmedCurrent.current() || !isShownPlaceCurrent(confirmedPlaceRef.current, 'F') || (price && !priceFits)) {
             reportComboError('組合單', notSent(legPending() ? LEGS_PENDING_MESSAGE : ORDER_INPUT_CHANGED_MESSAGE));
             return;
         }
