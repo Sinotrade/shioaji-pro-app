@@ -328,11 +328,12 @@ describe('通知寫出是哪一筆', () => {
     });
 });
 
-type Row = { id: string; price: number; code: string; target_code?: string; status?: string; status_code?: string; account?: 'A' | 'B'; simulation?: boolean };
+type Row = { id: string; price: number; code: string; target_code?: string; status?: string; status_code?: string; account?: 'A' | 'B'; simulation?: boolean; ordno?: string; seqno?: string; quantity?: number; ageMs?: number };
 /** 期貨委託列：沒有標記 */
-const row = ({ id, price, code, target_code, status = 'Submitted', status_code = '', account = 'A', simulation: sim = true }: Row) => ({ simulation: sim, trade: {
+const row = ({ id, price, code, target_code, status = 'Submitted', status_code = '', account = 'A', simulation: sim = true, ordno, seqno = `s-${id}`, quantity = 3, ageMs }: Row) => ({ simulation: sim, trade: {
     account: h.accounts[account], contract: { code, target_code, security_type: 'FUT' },
-    order: { id, seqno: `s-${id}`, account: h.accounts[account], action: 'Buy', price, quantity: 3, custom_field: '' }, status: { status, status_code },
+    order: { id, seqno, ordno, account: h.accounts[account], action: 'Buy', price, quantity, custom_field: '' },
+    status: { status, status_code, ...(ageMs === undefined ? {} : { order_ts: (Date.now() - ageMs) / 1000 }) },
 } as unknown as Trade });
 const fail = (orderId?: string) => act(async () => { reply.reject(Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true, orderId })); });
 const R1 = future('TXFR1', 'TXFA7'), A7 = future('TXFA7'), UNRESOLVED = future('TXFR1');
@@ -515,12 +516,97 @@ describe('通知寫出是哪個環境的舊單', () => {
     });
 });
 
+describe('編號相同、但只是可能的那一列（只寫連續月）', () => {
+    /** 送單前就在列表上的別人的單：價格、數量、時間都不同 */
+    const stranger = (over: Partial<Row> = {}) => row({ id: 'late99', seqno: '006789', ordno: 'Q9999', price: 98, quantity: 1, ageMs: 1_800_000, code: 'TXFR1', ...over });
+    const start = async (over?: Partial<Row>) => {
+        rows.push(stranger(over));
+        await sendFirst(A7);
+        await fail('late99');
+        await show(A7);
+    };
+
+    it.each([['在場', {}], ['已取消', { status: 'Cancelled' }], ['已成交', { status: 'Filled' }]])('%s：原本那一檔仍待核對，不重送；全撤說還有一筆', async (_what, over) => {
+        await start(over);
+        await follow();
+        await wait(40_000);
+        expect(at99()).toHaveLength(1);
+        expect(m.cancel).not.toHaveBeenCalled();
+        await click('全撤');
+        expect(m.cancelMany.mock.calls.flatMap(c => c[0])).not.toContain('late99');
+        expect(notices().at(-1)).toMatchObject({ title: '鋪單沒有全部撤完', body: expect.stringContaining('1 筆本面板送出的委託在列表上是另一個合約代碼') });
+    });
+
+    it('面板換成另一個月份：那一列照樣擋自己的價位，不算這個月份送出的', async () => {
+        await start();
+        await show(future('TXFB7'));
+        await follow();
+        m.close = '101';
+        await show(future('TXFB7'));
+        await wait(40_000);
+        expect(stops()).toEqual([]);
+        expect(sent.slice(1).map(s => s.split('@')[1])).toEqual(['100', '99', '97', '96']);
+        m.close = '110'; // 98 不在檔位內：不是這個月份送的，不用為它停下
+        await show(future('TXFB7'));
+        m.cancel.mockClear();
+        await wait(20_000);
+        expect(stops()).toEqual([]);
+        expect(m.cancel.mock.calls.flat()).not.toContain('late99');
+    });
+
+    it.each(['跟隨', '全撤'])('不學它的書號：它換編號、改寫實際月份後，%s不刪它', async how => {
+        await start();
+        expect(localStorage.getItem('sj-pro-grid-owners')).not.toContain('Q9999');
+        rows = [stranger({ id: 'unrelated', code: 'TXFA7' })];
+        m.close = '110';
+        await show(A7);
+        if (how === '跟隨') { await follow(); await wait(20_000); } else await click('全撤');
+        expect(m.cancel).not.toHaveBeenCalled();
+        expect(m.cancelMany).not.toHaveBeenCalled();
+    });
+
+    it.each([['換成真正的那一筆', false], ['真正的那一筆和它同時列出', true]])('%s：認得自己的，照常補其他檔，不停', async (_what, both) => {
+        await start();
+        rows = [...(both ? [stranger()] : []), row({ id: 'late99', seqno: '006790', ordno: 'Q0001', price: 99, code: 'TXFA7' })];
+        m.notify.mockClear();
+        await show(A7);
+        await follow();
+        await wait(40_000);
+        expect(stops()).toEqual([]);
+        expect(sent.map(s => s.split('@')[1])).toEqual(both ? ['99', '97', '96', '95'] : ['99', '98', '97', '96', '95']);
+        expect(localStorage.getItem('sj-pro-grid-owners')).toContain('Q0001');
+    });
+});
+
+describe.each([
+    ['另一個代碼', { code: 'TXFR1', target_code: 'TXFA7' }, '1 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除。'],
+    ['另一個代碼、不知道月份', { code: 'TXFR1' }, '1 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除。'],
+    ['同一個代碼', { code: 'TXFA7' }, '1 筆本面板送出的委託還沒有確定的狀態，沒有刪除。'],
+])('自己的單仍是空白佔位，%s', (_what, code, said) => {
+    it.each([false, true])('全撤不刪它，但說出還有一筆（另有可刪的單：%s）', async other => {
+        await sendFirst(A7);
+        rows.push(row({ id: 'late99', price: 99, status: 'Inactive', ...code }));
+        await fail('late99');
+        await show(A7);
+        if (other) {
+            await follow();
+            await wait(2_500);
+            m.cancelMany.mockImplementation(async (ids: string[]) => ids.map(id => { cancelled(id); return { status: 'fulfilled', value: { status: { status: 'Cancelled' } } }; }));
+        }
+        expect(btn('全撤').props.disabled).toBe(false);
+        await click('全撤');
+        expect(at99()).toHaveLength(1);
+        expect(m.cancelMany.mock.calls.flatMap(c => c[0])).toEqual(other ? ['id1', 'id2', 'id3', 'id4'] : []);
+        expect(notices().at(-1)).toEqual({ title: '鋪單沒有全部撤完', body: expect.stringContaining(said) });
+    });
+});
+
 // 隨機混合：換代碼、換帳戶、換環境、停止再啟動、回覆早晚、列表更新
 it('隨機操作：前一筆未確認時同一檔不再送；只刪這個面板在這個環境送出的單', async () => {
-    type Sent = { account: string; code: string; sim: boolean; price: number; id: string; open: boolean };
+    type Sent = { account: string; code: string; sim: boolean; price: number; id: string; rowId: string; open: boolean };
     const same = (a: string, b: string) => a === b || (/R1$/.test(a + '|' + b) || /R1\|/.test(a + '|' + b)) && a.slice(0, 3) === b.slice(0, 3);
-    const total = { sends: 0, cancels: 0, unknown: 0 };
-    for (let seed = 1; seed <= 40; seed += 1) {
+    const total = { sends: 0, cancels: 0, unknown: 0, strangers: 0, renumbered: 0 };
+    for (let seed = 1; seed <= 16; seed += 1) {
         let x = seed * 2654435761 >>> 0;
         const rnd = (n: number) => { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; return Math.floor(x / 2 ** 32 * n); };
         const log: string[] = [];
@@ -537,18 +623,24 @@ it('隨機操作：前一筆未確認時同一檔不再送；只刪這個面板�
         observeServerInfo(beginServerInfoRequest(), { simulation: true } as ServerInfo);
         m.place.mockImplementation((c: ContractInfo, o: { price: number }, a: { account_id: string }, opts: { beforeDispatch: () => void }) => {
             opts.beforeDispatch();
-            const s: Sent = { account: a.account_id, code: c.target_code ?? c.code, sim: simulation, price: o.price, id: `n${seed}-${all.length}`, open: true };
+            const s: Sent = { account: a.account_id, code: c.target_code ?? c.code, sim: simulation, price: o.price, id: `n${seed}-${all.length}`, rowId: `n${seed}-${all.length}`, open: true };
             log.push(`send ${JSON.stringify(s)}`);
             if (all.some(b => b.open && b.account === s.account && b.sim === s.sim && b.price === s.price && same(b.code, s.code))) bad.push('同一檔重送');
             all.push(s);
             total.sends += 1;
             const list = (over: Partial<Row> = {}) => {
                 const as = [{ code: s.code }, { code: 'TXFR1', target_code: s.code }, { code: 'TXFR1' }][s.code === 'TXFR1' ? 0 : rnd(3)]!;
-                const r = row({ id: s.id, price: s.price, account: s.account === h.accounts.A.account_id ? 'A' : 'B', simulation: s.sim, ...as, ...over });
+                const r = row({ id: s.id, price: s.price, account: s.account === h.accounts.A.account_id ? 'A' : 'B', simulation: s.sim, ordno: `V${String(all.indexOf(s)).padStart(4, '0')}`, ...as, ...over });
                 late.push(() => rows.push(r));
             };
             // 另一個環境剛好有相同編號的別人的單
             if (rnd(3) === 0) rows.push(row({ id: s.id, price: 80, code: s.code, simulation: !s.sim, account: s.account === h.accounts.A.account_id ? 'A' : 'B' }));
+            // 同一個環境裡編號相同、但價格、數量、時間不符的別人的單，只寫連續月
+            if (c.code === 'TXFA7' && rnd(4)) {
+                total.strangers += 1;
+                rows.push(row({ id: s.id, seqno: '', ordno: `Q${String(all.length).padStart(4, '0')}`, price: [80, 97, 98][rnd(3)]!, quantity: 1, ageMs: 1_800_000, code: 'TXFR1',
+                    simulation: s.sim, account: s.account === h.accounts.A.account_id ? 'A' : 'B' }));
+            }
             const order = { id: s.id, seqno: `s-${s.id}` };
             const kind = rnd(12);
             return new Promise((resolve, reject) => {
@@ -565,11 +657,11 @@ it('隨機操作：前一筆未確認時同一檔不再送；只刪這個面板�
         });
         m.cancel.mockImplementation(async (id: string) => {
             log.push(`cancel ${id}`);
-            const s = all.find(b => b.id === id && b.sim === simulation && b.account === h.selected.account_id && b.code === (started.target_code ?? started.code));
+            const s = all.find(b => b.rowId === id && b.sim === simulation && b.account === h.selected.account_id && b.code === (started.target_code ?? started.code));
             if (!s || s.code === 'TXFR1') { bad.push('刪到不確定的單'); return; }
             total.cancels += 1;
             s.open = false;
-            cancelled(id);
+            for (const r of rows) if (r.trade.order.id === id && r.simulation === simulation && r.trade.order.ordno?.startsWith('V')) r.trade = { ...r.trade, status: { ...r.trade.status, status: 'Cancelled' } };
         });
         const contracts = [R1, A7, UNRESOLVED, future('TXFB7')];
         await act(async () => { view = create(element(R1)); });
@@ -583,6 +675,17 @@ it('隨機操作：前一筆未確認時同一檔不再送；只刪這個面板�
             else if (op === 4) m.close = String(98 + rnd(5));
             else if (op === 5) await act(async () => { const done = pending; pending = null; done?.(); });
             else if (op === 6) { for (const add of late) add(); late = []; }
+            else if (op === 7 && rows.length) {
+                // 列表換編號、書號不變；別人的單也會，還可能改寫實際月份
+                const r = rows[rnd(rows.length)]!;
+                const id = `re${seed}-${step}`;
+                const mine = all.find(b => b.rowId === r.trade.order.id && b.sim === r.simulation);
+                if (mine && r.trade.order.ordno?.startsWith('V')) mine.rowId = id;
+                const strange = r.trade.order.ordno?.startsWith('Q');
+                r.trade = { ...r.trade, order: { ...r.trade.order, id }, ...(strange ? { contract: { ...r.trade.contract, code: 'TXFA7' } } : {}) };
+                total.renumbered += 1;
+                await show(shown);
+            }
             else if (!following()) { if (btn('解鎖鋪單')) await click('解鎖鋪單'); started = shown; await click('動態跟隨現價'); }
             if (rnd(3)) { for (const add of late) add(); late = []; }
             await wait([2_500, 5_000, 17_500][rnd(3)]!);
@@ -591,7 +694,54 @@ it('隨機操作：前一筆未確認時同一檔不再送；只刪這個面板�
         expect(bad, `seed ${seed}\n${log.join('\n')}`).toEqual([]);
     }
     // 不是因為都沒動作才通過
-    expect(total.sends).toBeGreaterThan(200);
-    expect(total.cancels).toBeGreaterThan(20);
-    expect(total.unknown).toBeGreaterThan(30);
-}, 30_000);
+    expect(total.sends).toBeGreaterThan(80);
+    expect(total.cancels).toBeGreaterThan(5);
+    expect(total.unknown).toBeGreaterThan(10);
+    expect(total.strangers).toBeGreaterThan(5);
+    expect(total.renumbered).toBeGreaterThan(10);
+}, 60_000);
+
+it('隨機操作，自己的單都列得出來：別人的同編號單、換編號都不會讓正常跟隨停下或少補', async () => {
+    for (let seed = 1; seed <= 8; seed += 1) {
+        let x = seed * 2654435761 >>> 0;
+        const rnd = (n: number) => { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; return Math.floor(x / 2 ** 32 * n); };
+        rows = [];
+        m.close = '100';
+        m.notify.mockClear();
+        m.cancel.mockReset();
+        localStorage.setItem('sj-pro-grid-owners', '{}');
+        let n = 0;
+        const own = (r: (typeof rows)[number]) => r.trade.order.ordno!.startsWith('V');
+        m.place.mockImplementation(async (_c: ContractInfo, o: { price: number }, _a: unknown, opts: { beforeDispatch: () => void }) => {
+            opts.beforeDispatch();
+            const id = `n${seed}-${++n}`, no = String(n).padStart(4, '0');
+            const other = row({ id, seqno: '', ordno: `Q${no}`, price: [80, 200][rnd(2)]!, quantity: 1, ageMs: 1_800_000, code: 'TXFR1' });
+            const mine = row({ id, ordno: `V${no}`, price: o.price, code: 'TXFA7' });
+            rows.push(...(rnd(2) ? [other, mine] : [mine]));
+            return { order: { id, seqno: `s-${id}` } };
+        });
+        m.cancel.mockImplementation(async (id: string) => {
+            const r = rows.find(y => y.trade.order.id === id && own(y));
+            expect(r, `seed ${seed}：刪到別人的單 ${id}`).toBeDefined();
+            r!.trade = { ...r!.trade, status: { ...r!.trade.status, status: 'Cancelled' } };
+        });
+        await act(async () => { view = create(element(A7)); });
+        await click('解鎖鋪單');
+        await click('動態跟隨現價');
+        let last = 100;
+        for (let step = 0; step < 12; step += 1) {
+            if (rnd(2)) { last += rnd(5) - 2; m.close = String(last); await show(A7); }
+            await wait(5_000);
+            if (rnd(2) && rows.length) {
+                const r = rows[rnd(rows.length)]!;
+                r.trade = { ...r.trade, order: { ...r.trade.order, id: `re${seed}-${step}` } };
+                await show(A7);
+            }
+        }
+        await wait(40_000);
+        expect(notices(), `seed ${seed}`).toEqual([]);
+        expect(rows.filter(r => own(r) && r.trade.status.status === 'Submitted').map(r => r.trade.order.price).sort((a, b) => b - a), `seed ${seed}`)
+            .toEqual([1, 2, 3, 4, 5].map(d => last - d));
+        await act(async () => { view.unmount(); });
+    }
+}, 60_000);

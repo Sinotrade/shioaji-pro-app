@@ -48,7 +48,7 @@ import { unconfirmedOver } from '../lib/working-order-quantity';
 import { fmtPrice } from '../lib/utils/format';
 import { changedFollowParam, followChangedMessage, type FollowParams } from '../lib/grid-follow-params';
 import { gridSendText, isSurelyOwn, maySameContract, orderContract, sameGridScope, type GridScope, type GridSend } from '../lib/grid-order-scope';
-import { matchGridOrders, noteGridOrderNumbers, recordGridOwner, type OwnerStore } from '../lib/grid-own-orders';
+import { matchGridOrders, noteGridOrderNumbers, recordGridOwner, type GridMatch, type OwnerStore } from '../lib/grid-own-orders';
 export { gridOwnerOf, recordGridOwner } from '../lib/grid-own-orders';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, type OddBaseQuote } from '../lib/odd-lot';
 import { nextSessionChange, sessionLimits, sessionStart } from '../lib/limit-state';
@@ -68,6 +68,17 @@ const FOLLOW_INTERVAL_MS = 2500;
 const MAX_OPS_PER_CYCLE = 4;
 
 const keyOf = (p: number) => p.toFixed(2);
+
+/** 自己送出的，列表上還是空白佔位（沒有代碼也沒有訊息）：結果不明，不刪，只擋那一檔並提醒 */
+const isBlank = (t: Trade, m: GridMatch) =>
+    (m.owned.has(t) || m.maybe.has(t)) && t.status.status === 'Inactive' && !t.status.status_code && !t.status.msg;
+/** 委託列可能是這個實際合約；確定是哪一筆的，用送出時記下的月份 */
+const maybeListed = (t: Trade, m: GridMatch, c: ContractInfo) => maySameContract(orderContract(t.contract, m.owned.get(t)), c);
+/** 可能是這個面板在這個實際合約送出的那一筆 */
+const maybeOwn = (t: Trade, m: GridMatch, owner: string, c: ContractInfo) => {
+    const e = m.maybe.get(t);
+    return e?.owner === owner && !!e.code && maySameContract({ code: e.code, target_code: e.target }, c) ? e : undefined;
+};
 
 // 每個面板只撤、只取代自己記錄過的委託。沒有擁有者的網格單只用來避免重複補單，
 // 永遠不會被跟隨撤掉或取代。
@@ -217,14 +228,13 @@ export function GridTicket({
     useEffect(() => noteGridOrderNumbers(matched.owned, sent.current), [matched]);
     // 刪單的範圍只到這裡：委託列的代碼就是面板的商品，或是它的連續月別名
     const shownAs = (t: Trade, c: ContractInfo) => t.contract.code === c.code || getAliasFor(t.contract.code) === c.code;
-    const removable = (t: Trade, c: ContractInfo, owned: typeof matched.owned) => shownAs(t, c) && !owned.get(t)?.loose;
-    const gridOrdersOf = (rows: Trade[], owned: typeof matched.owned) => rows.filter(
+    const gridOrdersOf = (rows: Trade[], found: GridMatch) => rows.filter(
         (t) =>
             mayBeWorking(t) && !unconfirmedOver(t) &&
-            (t.order.custom_field === GRID_TAG || owned.has(t)) &&
-            (shownAs(t, contract) || maySameContract(orderContract(t.contract, owned.get(t)), contract)),
+            (t.order.custom_field === GRID_TAG || found.owned.has(t) || found.maybe.has(t)) &&
+            (shownAs(t, contract) || maybeListed(t, found, contract)),
     );
-    const gridOrders = gridOrdersOf(trades, matched.owned);
+    const gridOrders = gridOrdersOf(trades, matched);
 
     const desiredPrices = (base: number, p: FollowParams = paramsRef.current): number[] => {
         const c = contractRef.current;
@@ -262,7 +272,7 @@ export function GridTicket({
             custom_field: GRID_TAG,
         };
         const own = (order: { id: string; seqno?: string; ordno?: string }) => {
-            recordGridOwner(account, order.id, instanceRef.current, { code: c.code, action: s, seqno: order.seqno, ordno: order.ordno, odd: p.odd, sim: p.sim,
+            recordGridOwner(account, order.id, instanceRef.current, { code: c.code, action: s, seqno: order.seqno, ordno: order.ordno, odd: p.odd, sim: p.sim, price,
                 ...(c.target_code ? { target: c.target_code } : {}) }, sent.current);
             setSends(n => n + 1);
         };
@@ -408,10 +418,19 @@ export function GridTicket({
                 accountMatches(accountOf(t), account),
         );
     const ownOrders = (account: Account | null | undefined, rows = gridOrders, owned = matched.owned) =>
-        ownRows(account, rows, owned).filter(t => removable(t, contract, owned));
-    // 認得是自己的，但用另一個代碼列出：全撤不刪，要說出來
-    const ownElsewhere = (account: Account | null | undefined, rows = gridOrders, owned = matched.owned) =>
-        ownRows(account, rows, owned).filter(t => !removable(t, contract, owned));
+        ownRows(account, rows, owned).filter(t => shownAs(t, contract));
+    // 全撤不刪、但要說出來的：用另一個代碼列出的（只是可能的也算），和還是空白佔位的
+    const notCancelled = (account: Account, rows: Trade[], m: GridMatch) => {
+        const at = rows.filter(t => (mayBeWorking(t) || isBlank(t, m)) && !unconfirmedOver(t)
+            && isOddLot(t.order.order_lot) === odd && accountMatches(accountOf(t), account) && maybeListed(t, m, contract));
+        const sure = at.filter(t => m.owned.get(t)?.owner === instanceId);
+        const toCheck = new Set([...at.map(t => maybeOwn(t, m, instanceId, contract)), ...m.unsettled(account, instanceId, contract).filter(e => e.odd === undefined || e.odd === odd)]
+            .flatMap(e => e ? [e.key] : []));
+        return {
+            elsewhere: sure.filter(t => !shownAs(t, contract)).length + toCheck.size,
+            blank: sure.filter(t => shownAs(t, contract) && isBlank(t, m)).length,
+        };
+    };
     // re-render on account changes so the count follows the current account
     useAccounts();
     const accountPrompt = lastConfirmedMode() === undefined ? '帳戶載入中' : '請選擇帳戶';
@@ -419,7 +438,8 @@ export function GridTicket({
     const ownGrid = ownOrders(shownAccount);
     const otherGrid = gridOrders.length - ownGrid.length;
     // 全撤撤不到的：找不到的、結果不確定的。有這些時不能說都撤完了
-    const unmatched = shownAccount ? matched.missing(shownAccount, instanceId, contract).length + ownElsewhere(shownAccount).length : 0;
+    const shownNot = shownAccount && notCancelled(shownAccount, trades, matched);
+    const unmatched = shownAccount && shownNot ? matched.missing(shownAccount, instanceId, contract).length + shownNot.elsewhere + shownNot.blank : 0;
     const unsureLaid = (account: Account) => unsureNow(account, contract).filter(u => u.send.odd === odd).length;
     const cancelGrid = async () => {
         const account = captureSelectedAccount(futures ? 'F' : 'S');
@@ -434,8 +454,7 @@ export function GridTicket({
         for (let i = 0; cycleBusy.current && i < 100; i += 1) await new Promise(resolve => setTimeout(resolve, 100));
         const now = () => {
             const m = matchGridOrders(tradesRef.current, sent.current);
-            const rows = gridOrdersOf(tradesRef.current, m.owned);
-            return { own: ownOrders(account, rows, m.owned), elsewhere: ownElsewhere(account, rows, m.owned), missing: m.missing(account, instanceId, contract) };
+            return { own: ownOrders(account, gridOrdersOf(tradesRef.current, m), m.owned), ...notCancelled(account, tradesRef.current, m), missing: m.missing(account, instanceId, contract) };
         };
         try {
             const targets = now().own;
@@ -447,7 +466,8 @@ export function GridTicket({
             const later = after.own.filter(t => !asked.has(t.order.id)).length;
             const left = [
                 after.missing.length > 0 && `${after.missing.length} 筆本面板送出的委託在委託列表找不到，沒有刪除`,
-                after.elsewhere.length > 0 && `${after.elsewhere.length} 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除`,
+                after.elsewhere > 0 && `${after.elsewhere} 筆本面板送出的委託在列表上是另一個合約代碼，沒有刪除`,
+                after.blank > 0 && `${after.blank} 筆本面板送出的委託還沒有確定的狀態，沒有刪除`,
                 later > 0 && `${later} 筆在全撤期間才出現，沒有刪除`,
                 unsureLaid(account) > 0 && `${unsureLaid(account)} 筆鋪單送出的結果不確定，可能還在`,
                 cycleBusy.current && '跟隨送出的最後一筆還沒有結果',
@@ -567,7 +587,8 @@ export function GridTicket({
             try {
                 const desired = new Set(desiredPrices(base, followed).map(keyOf));
                 const c = followContract;
-                const { owned, missing } = matchGridOrders(tradesRef.current, sent.current);
+                const found = matchGridOrders(tradesRef.current, sent.current);
+                const { owned, maybe, missing, unsettled } = found;
                 // 自己送的單一定要在委託列表看得到，才知道哪些檔位已經有了。看不到就不補；
                 // 一直看不到就停止，不能當成缺單再送一次
                 const lost = missing(followAccount, instanceRef.current, c);
@@ -580,22 +601,23 @@ export function GridTicket({
                 // 沒有標記也沒有記錄、價格和這一檔相同的期權委託：可能是認不出來的鋪單，
                 // 那一檔不再送（只避免重複，不會撤它）
                 const looksLaid = (t: Trade) => futures && !t.order.custom_field;
-                // 送出的結果不明、列表上還是空白佔位的那一筆（沒有代碼也沒有訊息）：只用來擋那一檔
-                const blank = (t: Trade) => owned.has(t) && t.status.status === 'Inactive' && !t.status.status_code && !t.status.msg;
                 const same = tradesRef.current.filter(
                     (t) =>
-                        (mayBeWorking(t) || blank(t)) && !unconfirmedOver(t) &&
-                        (t.order.custom_field === GRID_TAG || owned.has(t) || looksLaid(t)) &&
+                        (mayBeWorking(t) || isBlank(t, found)) && !unconfirmedOver(t) &&
+                        (t.order.custom_field === GRID_TAG || owned.has(t) || maybe.has(t) || looksLaid(t)) &&
                         t.order.action === cycle.side &&
                         isOddLot(t.order.order_lot) === followOdd &&
                         accountMatches(accountOf(t), followAccount) &&
-                        maySameContract(orderContract(t.contract, owned.get(t)), c),
+                        maybeListed(t, found, c),
                 );
                 // 撤單／取代只動確定是本面板在這個環境、這個實際合約送出的單；沒有擁有者的
                 // 網格單只用來避免重複補單，其他面板的單完全不看
-                const own = same.filter(t => mayBeWorking(t) && owned.get(t)?.owner === instanceRef.current);
+                const own = same.filter(t => mayBeWorking(t) && (owned.get(t)?.owner === instanceRef.current || !!maybeOwn(t, found, instanceRef.current, c)));
                 const sim = knownServerInfo()?.simulation;
-                const mine = own.filter(t => removable(t, c, owned) && isSurelyOwn(owned.get(t)!, t.contract, c, sim));
+                const mine = own.filter(t => {
+                    const sure = owned.get(t);
+                    return !!sure && shownAs(t, c) && isSurelyOwn(sure, t.contract, c, sim);
+                });
                 // 該刪卻不能確定的：不刪，也不能多補一檔
                 const doubtful = own.filter(t => !mine.includes(t) && !desired.has(keyOf(t.status.modified_price || t.order.price)));
                 if (doubtful.length > 0) {
@@ -612,6 +634,8 @@ export function GridTicket({
                     ),
                 );
                 for (const { send } of unsureNow(followAccount, c)) if (send.side === cycle.side && send.odd === cycle.odd) have.add(keyOf(send.price));
+                // 列表上只有「可能」的那一列：原本那一檔仍待核對，不送
+                for (const e of unsettled(followAccount, instanceRef.current, c)) if (e.action === cycle.side && e.odd === cycle.odd) have.add(keyOf(e.price!));
                 let ops = 0;
                 let refused = false;
                 for (const t of mine) {

@@ -11,7 +11,7 @@
 import { knownServerInfo } from './server-info-store';
 import { sessionStart } from './limit-state';
 import { getAliasFor } from './stream';
-import { maySameContract, maySameSim } from './grid-order-scope';
+import { maySameContract, maySameSim, type Maybe, type Sure } from './grid-order-scope';
 import { isOddLot } from './odd-lot';
 import { mayBeWorking } from './order-refusal';
 import { hasBookNo } from './shared-order';
@@ -33,11 +33,11 @@ interface OwnerEntry {
     target?: string; // 連續月對應的實際合約
     sim?: boolean; // 送出時的環境；當時不知道就不記
     odd?: boolean;
+    price?: number; // 送出時的價格
 }
 /** account key → order id（同一個 id 又用到時再加 `#n`）→ entry */
 export type OwnerStore = Record<string, Record<string, OwnerEntry>>;
-/** `loose`：編號相符，但列表的代碼和送出時的對不起來，只是可能同一個合約：擋送單要算，不能刪 */
-export type OwnedOrder = OwnerEntry & { key: string; id: string; unclear?: boolean; loose?: boolean };
+export type OwnedOrder = OwnerEntry & { key: string; id: string; unclear?: boolean };
 type AccountRef = Pick<Account, 'account_type' | 'broker_id' | 'account_id'>;
 type Product = { code: string; target_code?: string | null };
 
@@ -70,7 +70,7 @@ function writeOwners(change: OwnerStore): void {
 /** `order.sim`：送出時的環境。回應可能在切換模擬／正式之後才到，不能用現在的；沒給才用現在的。
  * `sent`：面板自己也記一份，存不進去或被另一個視窗蓋掉時還在 */
 export function recordGridOwner(account: AccountRef, orderId: string, owner: string,
-    order?: { code: string; action: string; seqno?: string; ordno?: string; target?: string; odd?: boolean; sim?: boolean }, sent?: OwnerStore): void {
+    order?: { code: string; action: string; seqno?: string; ordno?: string; target?: string; odd?: boolean; sim?: boolean; price?: number }, sent?: OwnerStore): void {
     const sim = order && 'sim' in order ? order.sim : knownServerInfo()?.simulation;
     const accountKey = accountKeyOf(account);
     const entry: OwnerEntry = { owner, at: Date.now(), ...order, ...(typeof sim === 'boolean' ? { sim } : {}) };
@@ -131,7 +131,12 @@ function sameNumbers(e: OwnedOrder, t: Trade): boolean {
 }
 
 export interface GridMatch {
-    owned: Map<Trade, OwnedOrder>;
+    /** 確定是哪一筆 */
+    owned: Map<Trade, Sure<OwnedOrder>>;
+    /** 只是可能是哪一筆 */
+    maybe: Map<Trade, Maybe<OwnedOrder>>;
+    /** 列表上只有「可能」的那一列、還要核對的：原價位繼續擋 */
+    unsettled: (account: AccountRef, owner: string, product: Product) => Maybe<OwnedOrder>[];
     /** 記錄了、這個時段應該在列表上，卻找不到（或分不出是哪一筆）的 */
     missing: (account: AccountRef, owner: string, product: Product) => OwnedOrder[];
 }
@@ -140,7 +145,9 @@ export interface GridMatch {
 export function matchGridOrders(trades: readonly Trade[], sent: OwnerStore = {}): GridMatch {
     const stored = readOwners();
     const sim = knownServerInfo()?.simulation;
-    const owned = new Map<Trade, OwnedOrder>();
+    const owned: GridMatch['owned'] = new Map();
+    const maybe: GridMatch['maybe'] = new Map();
+    const open = new Map<string, Maybe<OwnedOrder>[]>();
     const lost = new Map<string, OwnedOrder[]>();
     const rows = new Map<string, Trade[]>(); // account + number → rows
     const add = (key: string, t: Trade) => { const at = rows.get(key); if (at) at.push(t); else rows.set(key, [t]); };
@@ -151,6 +158,7 @@ export function matchGridOrders(trades: readonly Trade[], sent: OwnerStore = {})
     }
     for (const account of new Set([...Object.keys(stored), ...Object.keys(sent)])) {
         const pairs: [OwnedOrder, Trade][] = [];
+        const loose = new Map<string, Trade[]>(); // entry key → 可能的列
         const none: OwnedOrder[] = [];
         const doubts: [OwnedOrder, Trade[]][] = [];
         const entries = { ...stored[account] };
@@ -163,32 +171,52 @@ export function matchGridOrders(trades: readonly Trade[], sent: OwnerStore = {})
             // 模擬與正式的委託互不相干
             if (!maySameSim(entry.sim, sim)) continue;
             const e: OwnedOrder = { ...entry, key, id: key.split('#')[0]! };
-            const alike = new Set([`i${e.id}`, ...(hasBookNo(e.ordno) ? [`o${e.ordno!.slice(0, 5)}`] : [])]
+            const matching = new Set([`i${e.id}`, ...(hasBookNo(e.ordno) ? [`o${e.ordno!.slice(0, 5)}`] : [])]
                 .flatMap(k => rows.get(`${account}|${k}`) ?? []).filter(t => isOrderOf(e, t)));
+            // 確定的先認；別的列只是可能，不影響它，也不能讓它變成找不到或找到
+            const alike = new Set([...matching].filter(t => listedAsSent(e, t.contract)));
+            loose.set(key, [...matching].filter(t => !alike.has(t) && isOrderOf(e, t) === true));
             const [row] = alike;
             const doubt = [...alike].filter(t => isOrderOf(e, t) === 'unclear');
             if (doubt.length) doubts.push([e, doubt]);
             if (row && alike.size === 1 && !doubt.length) pairs.push([e, row]); else none.push(e);
         }
-        const claims = new Map<Trade, number>();
-        for (const [, row] of pairs) claims.set(row, (claims.get(row) ?? 0) + 1);
-        for (const [e, row] of pairs) if (claims.get(row) === 1) owned.set(row, listedAsSent(e, row.contract) ? e : { ...e, loose: true }); else none.push(e);
+        const claimed = (of: [OwnedOrder, Trade][]) => {
+            const claims = new Map<Trade, number>();
+            for (const [, row] of of) claims.set(row, (claims.get(row) ?? 0) + 1);
+            return (row: Trade) => claims.get(row)!;
+        };
+        const sureClaims = claimed(pairs);
+        for (const [e, row] of pairs) if (sureClaims(row) === 1) owned.set(row, { ...e, match: 'sure' }); else none.push(e);
         // 那一筆已經由別的紀錄認出來，就不是沒認出來的單
         for (const [e, rows] of doubts) e.unclear = rows.some(t => !owned.has(t));
-        lost.set(account, none);
+        // 沒有確定的列：剛好一列可能是它，就是待核對；分不出是哪一列、或沒記價格（不知道要擋哪一檔）的算找不到
+        const likely = none.flatMap((e): [OwnedOrder, Trade][] => {
+            const at = loose.get(e.key)!.filter(t => !owned.has(t));
+            return at.length === 1 && e.price !== undefined && !e.unclear ? [[e, at[0]!]] : [];
+        });
+        const maybeClaims = claimed(likely);
+        const toCheck = likely.filter(([, row]) => maybeClaims(row) === 1).map(([e, row]) => {
+            const m: Maybe<OwnedOrder> = { ...e, match: 'maybe' };
+            maybe.set(row, m);
+            return m;
+        });
+        open.set(account, toCheck);
+        lost.set(account, none.filter(e => !toCheck.some(m => m.key === e.key)));
     }
     // 期貨的列表只看這個時段（開盤前就收單，提早 20 分鐘算），證券看當天；更早的不在列表上是正常的
     const since = sessionStart() - 20 * 60_000;
     const expected = (e: OwnedOrder, stock: boolean) => e.unclear || (stock ? orderDay(e.at) === orderDay(Date.now()) : e.at >= since);
-    return { owned, missing: (account, owner, product) =>
-        (lost.get(accountKeyOf(account)) ?? []).filter(e => e.owner === owner && expected(e, account.account_type === 'S') && !!e.code
-            && maySameContract({ code: e.code, target_code: e.target }, product)) };
+    const of = <T extends OwnedOrder>(list: Map<string, T[]>) => (account: AccountRef, owner: string, product: Product) =>
+        (list.get(accountKeyOf(account)) ?? []).filter(e => e.owner === owner && expected(e, account.account_type === 'S') && !!e.code
+            && maySameContract({ code: e.code, target_code: e.target }, product));
+    return { owned, maybe, unsettled: of(open), missing: of(lost) };
 }
 
-/** 送單的回應多半還沒有書號：列表有了就補記 */
-export function noteGridOrderNumbers(owned: ReadonlyMap<Trade, OwnedOrder>, sent: OwnerStore = {}): void {
+/** 送單的回應多半還沒有書號：列表有了就補記。只收確定的 */
+export function noteGridOrderNumbers(owned: GridMatch['owned'], sent: OwnerStore = {}): void {
     const change: OwnerStore = {};
-    for (const [t, { key, id, unclear: _, loose: __, ...entry }] of owned) {
+    for (const [t, { key, id, unclear: _, match: __, ...entry }] of owned) {
         if (!entry.code || hasBookNo(entry.ordno) || !hasBookNo(bookNo(t.order.ordno, t.order.id))) continue;
         const account = accountKeyOf(accountOf(t));
         const noted = { ...entry, ordno: t.order.ordno };
