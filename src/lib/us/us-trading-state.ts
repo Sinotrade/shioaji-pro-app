@@ -145,8 +145,8 @@ export function dropExpiredDayOrders(rows: AccountedUsTrade[]): AccountedUsTrade
 
 const accountInFlight = new Map<string, Promise<void>>();
 const accountQueued = new Map<string, Promise<void>>();
-/** 查詢進行中收到的回報：快照回來後疊回去（快照邊界） */
-const duringQuery = new Map<string, OrderEventReport[]>();
+/** 即時回報依序重播，本機操作回應只記同戶的委託編號。 */
+const duringQuery = new Map<string, { reports: OrderEventReport[]; answered: Set<string> }>();
 let allInFlight: Promise<void> | null = null;
 let allQueued: Promise<void> | null = null;
 
@@ -217,12 +217,19 @@ function dropTradesFromElsewhere() {
 
 const isCurrentAccount = (account: Account) => usAccounts().some(a => keyOf(a) === keyOf(account));
 
-function mergeAccount(account: Account, rows: UsTrade[]) {
+function mergeAccount(account: Account, rows: UsTrade[], protectedIds: ReadonlySet<string>) {
     const k = keyOf(account);
     const incoming = rows
         .filter(t => !t.order.account || (t.order.account.broker_id === account.broker_id && t.order.account.account_id === account.account_id
             && (!t.order.account.account_type || t.order.account.account_type === 'H')))
         .map(t => ({ ...t, account }));
+    // 只補這次有依據的缺列，仍套用原本的帳戶與交易日篩選。
+    if (protectedIds.size) {
+        const listed = new Set(incoming.map(t => t.order.id));
+        for (const t of state.trades) {
+            if (keyOf(t.account) === k && protectedIds.has(t.order.id) && !listed.has(t.order.id)) incoming.push(t);
+        }
+    }
     // 美東換日後，快照裡昨天的 DAY 單不採用（不只看資料裡的最大日期）
     // 只留目前仍可交易的帳戶（被移除帳戶的列不會因別的帳戶重查而留下）
     const keys = new Set(usAccounts().map(keyOf));
@@ -233,11 +240,11 @@ function mergeAccount(account: Account, rows: UsTrade[]) {
  * 快照套不上期間回報時用：每筆委託的成交／取消量取目前狀態與快照的較大值
  * （數量只增不減），避免發布倒退的快照；之後再重查確認。
  */
-function keepMonotonic(merged: AccountedUsTrade[], account: Account): AccountedUsTrade[] {
+function keepMonotonic(merged: AccountedUsTrade[], account: Account, ids?: ReadonlySet<string>): AccountedUsTrade[] {
     const k = keyOf(account);
     const current = new Map(state.trades.filter(t => keyOf(t.account) === k).map(t => [t.order.id, t]));
     return merged.map(t => {
-        if (keyOf(t.account) !== k) return t;
+        if (keyOf(t.account) !== k || (ids && !ids.has(t.order.id))) return t;
         const cur = current.get(t.order.id);
         if (!cur) return t;
         const dealCur = String(cur.status.deal_quantity ?? '0');
@@ -246,7 +253,14 @@ function keepMonotonic(merged: AccountedUsTrade[], account: Account): AccountedU
         const cancelSnap = String(t.status.cancel_quantity ?? '0');
         const dealAhead = decCompare(dealCur, dealSnap) > 0;
         const cancelAhead = decCompare(cancelCur, cancelSnap) > 0;
-        if (!dealAhead && !cancelAhead) return t;
+        if (!dealAhead && !cancelAhead) {
+            // 補查可能還沒反映拒單。只保護已確認的拒單，仍採用新的終態與成交。
+            if (ids && (cur.status.status === 'Failed' || cur.status.status === 'Inactive') && !isResultUnknown(cur)
+                && !TERMINAL.has(t.status.status) && !decIsPositive(dealSnap) && !decIsPositive(cancelSnap)) return cur;
+            // 同一筆委託的回應已成立，較早的待送快照不能把它退回待送。
+            if (ids && cur.status.status === 'Submitted' && ['PendingSubmit', 'PreSubmitted'].includes(t.status.status)) return cur;
+            return t;
+        }
         const deals = dealAhead ? dealCur : dealSnap;
         const cancelled = cancelAhead ? cancelCur : cancelSnap;
         // 成交量取目前狀態時，成交明細與均價也一起取目前狀態（三者要對得上）
@@ -281,36 +295,42 @@ export function refreshUsAccount(account: Account): Promise<void> {
         return queued;
     }
     const base = getApiBase();
-    const modeAtStart = knownServerInfo()?.simulation;
     const generation = hintGeneration;
-    const buffer: OrderEventReport[] = [];
-    duringQuery.set(k, buffer);
+    const version = getServerModeVersion();
+    const query = { reports: [] as OrderEventReport[], answered: new Set<string>() };
+    duringQuery.set(k, query);
+    // 提前更新時上游可能還沒入帳。沿用受保護的編號，等計時器到期後的查詢才清掉。
+    const pending = refetchTimers.get(k);
+    if (pending?.due) refetchTimers.delete(k);
+    const current = () => version === getServerModeVersion() && base === getApiBase() && isCurrentAccount(account);
     const startedAt = Date.now();
     const run = fetchUsTrades(account, true).then(rows => {
         // 換了伺服器：結果作廢；模式穩定後的重查由 startUsTradingState 觸發
-        if (base !== getApiBase()) return;
-        const modeNow = knownServerInfo()?.simulation;
-        if (modeAtStart !== undefined && modeNow !== undefined && modeAtStart !== modeNow) return;
-        // 查詢期間帳戶被移除：結果不採用
-        if (!isCurrentAccount(account)) return;
-        let merged = mergeAccount(account, Array.isArray(rows) ? rows : []);
+        if (!current()) return;
+        const protectedIds = new Set(query.answered);
+        if (pending?.current()) for (const id of pending.reportIds) protectedIds.add(id);
+        let merged = mergeAccount(account, Array.isArray(rows) ? rows : [], protectedIds);
         let unapplied = false;
-        for (const report of buffer) {
+        for (const report of query.reports) {
             const projected = projectUsReport(merged, report, account);
             if (projected) merged = projected; else unapplied = true;
         }
         // 期間的回報有套不上的：快照可能比回報舊 → 數量取較大值不倒退，再查一次確認
-        if (unapplied) merged = keepMonotonic(merged, account);
-        tradesFrom.set(k, { base, simulation: modeNow ?? modeAtStart });
+        if (unapplied || protectedIds.size) merged = keepMonotonic(merged, account, unapplied ? undefined : protectedIds);
+        tradesFrom.set(k, { base, simulation: knownServerInfo()?.simulation });
         publish({ trades: merged, updatedAt: Date.now(), error: null });
         settleQtyChangesByUpdate(account, startedAt, id => merged.find(t => t.order.id === id)?.status.cancel_quantity);
         void fillMissingExchanges();
-        if (unapplied) scheduleAccountRefetch(account);
+        if (unapplied || query.answered.size) scheduleAccountRefetch(account, query.reports);
         // 最後一個待對帳帳戶由單一帳戶重查完成（例如全部重查曾失敗）：重算提示；
         // 全部重查進行中則由它收尾
         if (generation === hintGeneration && pendingReconcile.delete(k) && !pendingReconcile.size) onReconcileDrained();
+    }, error => {
+        if (pending?.current() && current()) publish({ error: '美股委託查詢失敗，保留上次資料；請按更新重試' });
+        if (query.answered.size && current()) scheduleAccountRefetch(account, query.reports);
+        throw error;
     }).finally(() => {
-        if (duringQuery.get(k) === buffer) duringQuery.delete(k);
+        if (duringQuery.get(k) === query) duringQuery.delete(k);
         accountInFlight.delete(k);
     });
     accountInFlight.set(k, run);
@@ -372,14 +392,33 @@ async function dealUnhealthyAccounts(accounts: Account[]): Promise<Set<string>> 
 }
 
 // 回報對不上 → 該帳戶延遲 400ms 重查一次（合併短時間內的多筆）
-const refetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
-function scheduleAccountRefetch(account: Account) {
+const refetchTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; due: boolean; current: () => boolean; reportIds: Set<string> }>();
+function scheduleAccountRefetch(account: Account, reports: OrderEventReport[] = []) {
     const k = keyOf(account);
-    if (refetchTimers.has(k)) return;
-    refetchTimers.set(k, setTimeout(() => {
-        refetchTimers.delete(k);
-        void refreshUsAccount(account).catch(() => publish({ error: '美股委託查詢失敗，保留上次資料；請按更新重試' }));
-    }, 400));
+    const base = getApiBase();
+    const version = getServerModeVersion();
+    const current = () => version === getServerModeVersion() && base === getApiBase() && isCurrentAccount(account);
+    let pending = refetchTimers.get(k);
+    // 已到期的補查可能還在排隊，開始時上游未必已反映新回報。另排一輪，僅沿用同環境的編號。
+    if (!pending?.current() || pending.due) {
+        const reportIds = new Set(pending?.current() ? pending.reportIds : undefined);
+        if (pending) clearTimeout(pending.timer);
+        const timer = setTimeout(() => {
+            const scheduled = refetchTimers.get(k);
+            if (!scheduled || scheduled !== pending) return;
+            if (!current() || !serverReadsReady()) { refetchTimers.delete(k); return; }
+            // 同戶仍有查詢時，補查會排隊，保護延續到排隊的查詢真正開始。
+            scheduled.due = true;
+            void refreshUsAccount(account).catch(() => undefined).finally(() => {
+                // 排隊期間伺服器停止，查詢未啟動時也要清掉已到期的計時器。
+                if (refetchTimers.get(k) === scheduled) refetchTimers.delete(k);
+            });
+        }, 400);
+        pending = { timer, due: false, current, reportIds };
+        refetchTimers.set(k, pending);
+    }
+    // 補查仍可能落後於已收到的回報。保留對應列和累計量，不重播第二次成交。
+    for (const r of reports) pending.reportIds.add(r.kind === 'order' ? r.id : r.tradeId);
 }
 
 // ---- 回報投影 ----
@@ -563,7 +602,11 @@ export function observeUsTrade(trade: UsTrade, account: Account) {
     if (!trade?.order?.id) return;
     // 回應晚到時帳戶可能已移除：不再收進列表
     if (!isCurrentAccount(account)) return;
-    const old = state.trades.find(t => t.order.id === trade.order.id && keyOf(t.account) === keyOf(account));
+    // HTTP 回應可能只有部分欄位，不直接覆寫較新的即時回報。
+    const k = keyOf(account);
+    duringQuery.get(k)?.answered.add(trade.order.id);
+    if (!tradesFrom.has(k)) tradesFrom.set(k, { base: getApiBase(), simulation: knownServerInfo()?.simulation });
+    const old = state.trades.find(t => t.order.id === trade.order.id && keyOf(t.account) === k);
     if (old) {
         // 回應可能比回報晚：只補缺的欄位
         publish({ trades: state.trades.map(t => t !== old ? t : { ...t,
@@ -576,7 +619,10 @@ function onUsReport(report: OrderEventReport) {
     if (report.market !== 'us') return;
     const account = accountOfReport(report);
     if (!account) return; // 不是本 App 可交易的 H 帳戶
-    duringQuery.get(keyOf(account))?.push(report);
+    const k = keyOf(account);
+    duringQuery.get(k)?.reports.push(report);
+    // 400ms 等待期間的回報也可能比補查新。
+    refetchTimers.get(k)?.reportIds.add(report.kind === 'order' ? report.id : report.tradeId);
     const projected = projectUsReport(state.trades, report, account);
     if (projected) {
         publish({ trades: projected });
@@ -1060,7 +1106,7 @@ export function startUsTradingState() {
         stopServerInfo(); clearInterval(dayTimer); if (modeTimer) clearTimeout(modeTimer);
         stopEvents(); stopTicks(); stopPnlSession(); stopGaps(); stopStatus(); stopIdentity(); stopUsTickReset(); stopAccounts(); gapTimers.forEach(clearTimeout);
         releasePositionQuotes();
-        refetchTimers.forEach(clearTimeout); refetchTimers.clear();
+        refetchTimers.forEach(p => clearTimeout(p.timer)); refetchTimers.clear();
         clearDealPositionsTimers();
         if (positionsRetry) { clearTimeout(positionsRetry); positionsRetry = null; }
         started = false;
@@ -1099,7 +1145,7 @@ export function resetUsTradingStateForTest(next: Partial<UsTradingState> = {}) {
     duringQuery.clear();
     allInFlight = null;
     allQueued = null;
-    refetchTimers.forEach(clearTimeout);
+    refetchTimers.forEach(p => clearTimeout(p.timer));
     refetchTimers.clear();
     clearDealPositionsTimers();
     pendingReconcile.clear();
